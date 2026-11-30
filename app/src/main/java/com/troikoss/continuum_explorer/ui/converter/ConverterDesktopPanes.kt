@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -214,20 +215,32 @@ fun ConverterPresetsWorkbench(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            TextField(
                                 value = customWidthInput,
                                 onValueChange = { onWidthInputChange(it.filter { ch -> ch.isDigit() }) },
                                 label = { Text("Width px") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(10.dp),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
                                 modifier = Modifier.weight(1f)
                             )
-                            OutlinedTextField(
+                            TextField(
                                 value = customHeightInput,
                                 onValueChange = { onHeightInputChange(it.filter { ch -> ch.isDigit() }) },
                                 label = { Text("Height px") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(10.dp),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
                                 modifier = Modifier.weight(1f)
                             )
                         }

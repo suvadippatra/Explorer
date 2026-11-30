@@ -85,12 +85,6 @@ fun NonEditableFileInfoSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "This binary format is not directly editable inside the text or image studio. You can inspect its properties below or choose an installed application to open it.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -124,7 +118,7 @@ fun NonEditableFileInfoSheet(
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         onDismiss()
                         shareFiles(context, scope, listOf(file))
@@ -139,7 +133,8 @@ fun NonEditableFileInfoSheet(
                     Text("Close")
                 }
             }
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     )
 }
 

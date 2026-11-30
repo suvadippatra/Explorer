@@ -174,8 +174,6 @@ fun InAppFilePickerDialog(
             Surface(
                 shape = RoundedCornerShape(if (isDesktopLayout) 16.dp else 18.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .fillMaxWidth(if (isDesktopLayout) 0.90f else 0.95f)
                     .widthIn(max = 980.dp)
@@ -307,7 +305,9 @@ fun InAppFilePickerDialog(
                                         }
                                         DropdownMenu(
                                             expanded = showSortMenu,
-                                            onDismissRequest = { showSortMenu = false }
+                                            onDismissRequest = { showSortMenu = false },
+                                            shape = RoundedCornerShape(16.dp),
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                         ) {
                                             DropdownMenuItem(
                                                 text = { Text("Name (${if (sortBy == DialogSortBy.NAME && !sortAscending) "Z-A" else "A-Z"})") },
@@ -485,8 +485,6 @@ fun InAppFilePickerDialog(
                         }
                     }
 
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
                     // =========================================================================
                     // MAIN BODY: DESKTOP SPLIT-PANE (SIDEBAR + MULTI-COLUMN GRID) OR MOBILE GRID
                     // =========================================================================
@@ -560,8 +558,6 @@ fun InAppFilePickerDialog(
                                     }
                                 }
                             }
-
-                            VerticalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         }
 
                         // Right File/Folder Multi-Column Grid Pane (Zero 1000px full-width stretched bars!)
@@ -600,11 +596,11 @@ fun InAppFilePickerDialog(
                                         val uFile = remember(file.absolutePath) { file.toUniversal() }
                                         val isSelected = selectedMultiFiles.any { it.absolutePath == file.absolutePath } ||
                                             highlightedFile?.absolutePath == file.absolutePath
-                                        OutlinedCard(
+                                        Card(
                                             shape = RoundedCornerShape(12.dp),
-                                            colors = CardDefaults.outlinedCardColors(
+                                            colors = CardDefaults.cardColors(
                                                 containerColor = if (isSelected) {
-                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                                    MaterialTheme.colorScheme.secondaryContainer
                                                 } else {
                                                     MaterialTheme.colorScheme.surfaceContainerLow
                                                 }
@@ -667,15 +663,10 @@ fun InAppFilePickerDialog(
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
                                             color = if (isMultiSelected || isHighlighted) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                                MaterialTheme.colorScheme.secondaryContainer
                                             } else {
                                                 MaterialTheme.colorScheme.surfaceContainerLow
                                             },
-                                            border = BorderStroke(
-                                                width = 1.dp,
-                                                color = if (isMultiSelected || isHighlighted) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                            ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable { handleItemClick(file) }
@@ -751,14 +742,11 @@ fun InAppFilePickerDialog(
                         }
                     }
 
-                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
                     // =========================================================================
                     // BOTTOM DESKTOP STATUS & ACTION BAR
                     // =========================================================================
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        tonalElevation = 2.dp
+                        color = MaterialTheme.colorScheme.surfaceContainer
                     ) {
                         Row(
                             modifier = Modifier

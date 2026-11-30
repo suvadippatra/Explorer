@@ -82,6 +82,8 @@ import com.troikoss.continuum_explorer.managers.UndoManager
 import com.troikoss.continuum_explorer.model.FileColumnType
 import com.troikoss.continuum_explorer.model.LibraryItem
 import com.troikoss.continuum_explorer.model.ViewMode
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
 import com.troikoss.continuum_explorer.utils.*
 import kotlinx.coroutines.launch
 
@@ -117,27 +119,17 @@ fun CommandBar(
 
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
-    val commandBarBorderColor = MaterialTheme.colorScheme.outlineVariant
+    val uiScale = LocalUiScale.current
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                val strokeWidth = 1.dp.toPx()
-                drawLine(
-                    color = commandBarBorderColor,
-                    start = Offset(0f, size.height - strokeWidth / 2),
-                    end = Offset(size.width, size.height - strokeWidth / 2),
-                    strokeWidth = strokeWidth
-                )
-            },
+        modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-                .height(48.dp)
+                .padding(horizontal = 12.dp, vertical = 2.dp)
+                .height(40.dp.scaled(uiScale))
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -152,14 +144,16 @@ fun CommandBar(
                     }
                 }
                 .horizontalScroll(scrollState),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
         ) {
             // Normal Folder UI
             if (!isSelectionMode) {
                 if (!isInVirtualStorage || (appState.libraryItem == LibraryItem.Gallery && appState.currentPath != null)) {
                     CommandDropDown(
                         text = stringResource(R.string.menu_new),
-                        icon = Icons.Default.Add
+                        icon = Icons.Default.Add,
+                        isPrimaryAccent = true
                     ) { onDismiss ->
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.folder)) },
@@ -178,7 +172,10 @@ fun CommandBar(
 
                 ViewMenuDropDown(appState)
 
-                VerticalDivider()
+                VerticalDivider(
+                    modifier = Modifier.height(22.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
 
                 CommandButton(
                     text = stringResource(R.string.shortcuts_ctrl_a_desc),
@@ -220,6 +217,7 @@ fun CommandBar(
                     CommandButton(
                         text = "Preview & Edit",
                         icon = Icons.Default.InsertDriveFile,
+                        isPrimaryAccent = true,
                         onClick = { isTouch ->
                             appState.showPreview(selectedList[0])
                             if (isTouch) selectionManager.clear()
@@ -255,7 +253,10 @@ fun CommandBar(
                 }
 
                 if (onlyOneSelected || hasArchive || hasDirectories) {
-                    VerticalDivider()
+                    VerticalDivider(
+                        modifier = Modifier.height(22.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 }
 
                 if (onlyOneSelected && selectedList.first().isDirectory && selectedList.first().fileRef != null) {
@@ -282,7 +283,10 @@ fun CommandBar(
                             if (isTouch) selectionManager.clear()
                         }
                     )
-                    VerticalDivider()
+                    VerticalDivider(
+                        modifier = Modifier.height(22.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 }
 
                 if (!isInVirtualStorage || (appState.libraryItem == LibraryItem.Gallery && appState.currentPath != null)) {
@@ -305,7 +309,10 @@ fun CommandBar(
                             if (isTouch) selectionManager.clear()
                         }
                     )
-                VerticalDivider()
+                    VerticalDivider(
+                        modifier = Modifier.height(22.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 }
 
                 CommandDropDown(text = stringResource(R.string.menu_select), icon = Icons.Default.SelectAll) { onDismiss ->
@@ -371,6 +378,7 @@ fun CommandBar(
                     CommandButton(
                         text = stringResource(R.string.menu_delete),
                         icon = Icons.Default.Delete,
+                        isDestructive = true,
                         onClick = { appState.deleteSelection() },
                     )
                 } else {
@@ -385,6 +393,7 @@ fun CommandBar(
                     CommandButton(
                         text = stringResource(R.string.menu_delete_permanently),
                         icon = Icons.Default.Delete,
+                        isDestructive = true,
                         onClick = { appState.deleteSelection(forcePermanent = true) },
                     )
                 }
@@ -403,10 +412,9 @@ fun CommandBar(
 
 @Composable
 fun SortDropDown(
-    appState: FileExplorerState, // This gives the function access to your app's data
+    appState: FileExplorerState,
     isInRecycleBin: Boolean
 ) {
-    // 1. Determine which icon to show based on current sort settings
     val sortIcon = when (appState.folderConfigs.sortParams.columnType) {
         FileColumnType.NAME -> Icons.Default.TextFormat
         FileColumnType.DATE -> Icons.Default.DateRange
@@ -416,10 +424,7 @@ fun SortDropDown(
         FileColumnType.SIZE -> Icons.AutoMirrored.Filled.List
     }
 
-    // 2. Use the existing CommandDropDown component
     CommandDropDown(text = stringResource(R.string.menu_sort), icon = sortIcon) { onDismiss ->
-
-        // Helper to handle the click logic so we don't repeat it 5 times
         val onSortClick: (FileColumnType) -> Unit = { type ->
             appState.folderConfigs.toggleSort(type, appState.getCurrentStorageKey()) {
                 appState.refresh()
@@ -441,7 +446,6 @@ fun SortDropDown(
             onClick = { onSortClick(FileColumnType.DATE) }
         )
 
-        // Only show these if we are in the Recycle Bin
         if (isInRecycleBin) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.menu_by_date_deleted)) },
@@ -471,7 +475,7 @@ fun SortDropDown(
             onClick = { onSortClick(FileColumnType.SIZE) }
         )
 
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
         DropdownMenuItem(
             text = { Text(stringResource(R.string.menu_group)) },
@@ -537,7 +541,7 @@ private fun ViewMenuDropDown(appState: FileExplorerState) {
         )
 
         if (!SettingsManager.showHiddenFiles.value) {
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.menu_show_hidden)) },
@@ -559,6 +563,7 @@ private fun ViewMenuDropDown(appState: FileExplorerState) {
 fun CommandDropDown(
     text: String,
     icon: ImageVector,
+    isPrimaryAccent: Boolean = false,
     menuItems: @Composable ColumnScope.(onDismiss: () -> Unit) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -567,10 +572,16 @@ fun CommandDropDown(
         CommandButton(
             text = text,
             icon = icon,
+            isPrimaryAccent = isPrimaryAccent,
             onClick = { expanded = true },
             trailingIcon = Icons.Default.KeyboardArrowDown
         )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
             menuItems { expanded = false }
         }
     }
@@ -581,29 +592,56 @@ fun CommandButton(
     text: String,
     icon: ImageVector,
     onClick: (isTouch: Boolean) -> Unit,
-    trailingIcon: ImageVector? = null
+    trailingIcon: ImageVector? = null,
+    isPrimaryAccent: Boolean = false,
+    isDestructive: Boolean = false
 ) {
     var lastInputWasTouch by remember { mutableStateOf(false) }
 
-    InputChip(
-        selected = false,
+    val uiScale = LocalUiScale.current
+
+    val containerColor = when {
+        isDestructive -> MaterialTheme.colorScheme.errorContainer
+        isPrimaryAccent -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = when {
+        isDestructive -> MaterialTheme.colorScheme.onErrorContainer
+        isPrimaryAccent -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val iconColor = when {
+        isDestructive -> MaterialTheme.colorScheme.onErrorContainer
+        isPrimaryAccent -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    androidx.compose.material3.AssistChip(
         onClick = { onClick(lastInputWasTouch) },
-        label = { Text(text) },
-        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)) },
+        label = { Text(text, style = MaterialTheme.typography.labelLarge) },
+        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp.scaled(uiScale))) },
         trailingIcon = {
             if (trailingIcon != null) {
-                Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(16.dp.scaled(uiScale)))
             }
         },
-        shape = SuggestionChipDefaults.shape,
-        colors = InputChipDefaults.inputChipColors(),
-        modifier = Modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent()
-                    lastInputWasTouch = event.changes.any { it.type == PointerType.Touch }
+        shape = androidx.compose.foundation.shape.CircleShape,
+        border = null,
+        colors = androidx.compose.material3.AssistChipDefaults.assistChipColors(
+            containerColor = containerColor,
+            labelColor = contentColor,
+            leadingIconContentColor = iconColor,
+            trailingIconContentColor = contentColor
+        ),
+        modifier = Modifier
+            .height(30.dp.scaled(uiScale))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        lastInputWasTouch = event.changes.any { it.type == PointerType.Touch }
+                    }
                 }
             }
-        }
     )
 }

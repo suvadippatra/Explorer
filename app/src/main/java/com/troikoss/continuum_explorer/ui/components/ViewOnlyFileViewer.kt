@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -241,21 +242,22 @@ fun ViewOnlyFileViewer(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        // Strict Single 48.dp Command Bar (Video renders its own dedicated overlay bar)
+        val uiScale = com.troikoss.continuum_explorer.ui.theme.LocalUiScale.current
+        // Strict Single 46.dp Command Bar (Video renders its own dedicated overlay bar)
         if (!isVideo) {
             SingleRowCommandBar(
                 navigationContent = {
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size((36f * uiScale).dp)
                             .testTag("viewer_back_button")
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size((20f * uiScale).dp)
                         )
                     }
                 },
@@ -280,10 +282,10 @@ fun ViewOnlyFileViewer(
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height((32f * uiScale).dp)
                                 .testTag("viewer_edit_button")
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size((15f * uiScale).dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Edit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
@@ -302,10 +304,10 @@ fun ViewOnlyFileViewer(
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height((32f * uiScale).dp)
                                 .testTag("viewer_browse_archive_button")
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size((15f * uiScale).dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Browse", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
@@ -314,53 +316,53 @@ fun ViewOnlyFileViewer(
                     IconButton(
                         onClick = { showMetadataDialog = true },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size((34f * uiScale).dp)
                             .testTag("viewer_info_button")
                     ) {
                         Icon(
                             Icons.Default.Info,
                             contentDescription = "File Info",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size((19f * uiScale).dp)
                         )
                     }
 
                     IconButton(
                         onClick = { shareFiles(context, scope, listOf(currentFile)) },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size((34f * uiScale).dp)
                             .testTag("viewer_share_button")
                     ) {
                         Icon(
                             Icons.Default.Share,
                             contentDescription = "Share",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size((18f * uiScale).dp)
                         )
                     }
 
                     IconButton(
                         onClick = { SettingsManager.toggleFullScreenTabBar() },
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size((34f * uiScale).dp)
                     ) {
                         Icon(
                             imageVector = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                             contentDescription = if (isFullScreen) "Exit Full Screen" else "Full Screen",
                             tint = if (isFullScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size((19f * uiScale).dp)
                         )
                     }
 
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size((34f * uiScale).dp)
                         ) {
                             Icon(
                                 Icons.Default.MoreVert,
                                 contentDescription = "More Options",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size((19f * uiScale).dp)
                             )
                         }
                         DropdownMenu(
@@ -609,8 +611,17 @@ private fun FileMetadataEditorDialog(
         "${Formatter.formatFileSize(context, file.length)} (${file.length} bytes)"
     }
 
+    val tonalFieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -626,7 +637,7 @@ private fun FileMetadataEditorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Name", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                OutlinedTextField(
+                TextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
                     label = { Text("Name & Extension") },
@@ -639,11 +650,10 @@ private fun FileMetadataEditorDialog(
                         }
                     },
                     shape = RoundedCornerShape(12.dp),
+                    colors = tonalFieldColors,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                HorizontalDivider(thickness = 0.5.dp)
 
                 Text("Properties", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 MetadataRowItem(label = "Path", value = fullPath, onCopy = { onCopyText("Path", fullPath) })
@@ -662,47 +672,51 @@ private fun FileMetadataEditorDialog(
                 MetadataRowItem(label = "SHA-256", value = sha256Hash, monospace = true, onCopy = { onCopyText("SHA-256", sha256Hash) })
 
                 if (canEditExif) {
-                    HorizontalDivider(thickness = 0.5.dp)
                     Text("EXIF Tags", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
 
-                    OutlinedTextField(
+                    TextField(
                         value = exifArtist,
                         onValueChange = { exifArtist = it },
                         label = { Text("Artist") },
                         shape = RoundedCornerShape(12.dp),
+                        colors = tonalFieldColors,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = exifCopyright,
                         onValueChange = { exifCopyright = it },
                         label = { Text("Copyright") },
                         shape = RoundedCornerShape(12.dp),
+                        colors = tonalFieldColors,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    TextField(
                         value = exifDescription,
                         onValueChange = { exifDescription = it },
                         label = { Text("Caption") },
                         shape = RoundedCornerShape(12.dp),
+                        colors = tonalFieldColors,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
+                        TextField(
                             value = exifMake,
                             onValueChange = { exifMake = it },
                             label = { Text("Make") },
                             shape = RoundedCornerShape(12.dp),
+                            colors = tonalFieldColors,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedTextField(
+                        TextField(
                             value = exifModel,
                             onValueChange = { exifModel = it },
                             label = { Text("Model") },
                             shape = RoundedCornerShape(12.dp),
+                            colors = tonalFieldColors,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )

@@ -91,12 +91,20 @@ object SettingsManager {
     private const val KEY_HTTP_WEBSITE_PATH = "http_website_path"
     private const val KEY_HTTP_WEBSITE_SECURE_TOKEN = "http_website_secure_token"
     private const val KEY_HTTP_WEBSITE_REQUIRE_AUTH = "http_website_require_auth"
+    private const val KEY_UI_SCALE_PERCENT = "ui_scale_percent"
+    private const val KEY_SIDEBAR_COMPRESSED_RAIL = "sidebar_compressed_rail"
 
     private val _isFullScreenTabBarHidden = mutableStateOf(false)
     val isFullScreenTabBarHidden: State<Boolean> = _isFullScreenTabBarHidden
 
     private val _isWideSidebarCollapsed = mutableStateOf(false)
     val isWideSidebarCollapsed: State<Boolean> = _isWideSidebarCollapsed
+
+    private val _isSidebarCompressedToRail = mutableStateOf(false)
+    val isSidebarCompressedToRail: State<Boolean> = _isSidebarCompressedToRail
+
+    private val _uiScalePercent = mutableIntStateOf(100)
+    val uiScalePercent: State<Int> = _uiScalePercent
 
     private val _isSubpageHeaderPinned = mutableStateOf(true)
     val isSubpageHeaderPinned: State<Boolean> = _isSubpageHeaderPinned
@@ -116,6 +124,28 @@ object SettingsManager {
 
     fun setWideSidebarCollapsed(collapsed: Boolean) {
         _isWideSidebarCollapsed.value = collapsed
+    }
+
+    fun toggleSidebarCompressedToRail(context: Context? = null) {
+        val next = !_isSidebarCompressedToRail.value
+        _isSidebarCompressedToRail.value = next
+        context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean(KEY_SIDEBAR_COMPRESSED_RAIL, next)?.apply()
+    }
+
+    fun setSidebarCompressedToRail(context: Context? = null, compressed: Boolean) {
+        _isSidebarCompressedToRail.value = compressed
+        context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean(KEY_SIDEBAR_COMPRESSED_RAIL, compressed)?.apply()
+    }
+
+    fun setUiScalePercent(context: Context, percent: Int) {
+        val clamped = percent.coerceIn(85, 130)
+        if (_uiScalePercent.intValue == clamped) return
+        _uiScalePercent.intValue = clamped
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_UI_SCALE_PERCENT, clamped).apply()
+        GlobalEvents.triggerConfigUpdate()
     }
 
     fun toggleSubpageHeaderPinned(context: Context? = null) {
@@ -434,6 +464,8 @@ object SettingsManager {
             prefs.getInt(KEY_WORKSPACE_WINDOW_MODE, WorkspaceWindowMode.ANIMATED_TABS_ALL_SCREENS.id)
         )
         _isSubpageHeaderPinned.value = prefs.getBoolean(KEY_SUBPAGE_HEADER_PINNED, true)
+        _isSidebarCompressedToRail.value = prefs.getBoolean(KEY_SIDEBAR_COMPRESSED_RAIL, false)
+        _uiScalePercent.intValue = prefs.getInt(KEY_UI_SCALE_PERCENT, 100).coerceIn(85, 130)
         _httpWebsitePath.value = prefs.getString(KEY_HTTP_WEBSITE_PATH, "") ?: ""
         _httpWebsiteRequireAuth.value = prefs.getBoolean(KEY_HTTP_WEBSITE_REQUIRE_AUTH, false)
         _httpWebsiteAccessPin.value = prefs.getString(KEY_HTTP_WEBSITE_SECURE_TOKEN, "248610") ?: "248610"

@@ -208,8 +208,7 @@ fun FullPageFilePicker(
                                 .width(240.dp)
                                 .height(34.dp),
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
                         ) {
                             Row(
                                 modifier = Modifier
@@ -378,7 +377,9 @@ fun FullPageFilePicker(
                         }
                         DropdownMenu(
                             expanded = showSortMenu,
-                            onDismissRequest = { showSortMenu = false }
+                            onDismissRequest = { showSortMenu = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Sort by Name") },
@@ -429,8 +430,6 @@ fun FullPageFilePicker(
                     }
                 }
             }
-
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
             // --- MAIN EXPLORER AREA (Split-Pane on Desktop, Single-Pane on Mobile) ---
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -490,8 +489,6 @@ fun FullPageFilePicker(
                             }
                         }
                     }
-
-                    VerticalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
                 // Right / Main File Browser Column
@@ -660,16 +657,11 @@ fun FullPageFilePicker(
                                 val isHtmlFile = file.name.endsWith(".html", ignoreCase = true) || file.name.endsWith(".htm", ignoreCase = true)
                                 val uFile = remember(file.absolutePath) { file.toUniversal() }
 
-                                OutlinedCard(
+                                Card(
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = CardDefaults.outlinedCardColors(
-                                        containerColor = if (isSelectedInBucket) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                                        else MaterialTheme.colorScheme.surface
-                                    ),
-                                    border = BorderStroke(
-                                        width = if (isSelectedInBucket) 1.5.dp else 1.dp,
-                                        color = if (isSelectedInBucket) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isSelectedInBucket) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerLow
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -801,16 +793,11 @@ fun FullPageFilePicker(
                                 val isHtmlFile = file.name.endsWith(".html", ignoreCase = true) || file.name.endsWith(".htm", ignoreCase = true)
                                 val uFile = remember(file.absolutePath) { file.toUniversal() }
 
-                                OutlinedCard(
+                                Card(
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = CardDefaults.outlinedCardColors(
-                                        containerColor = if (isSelectedInBucket) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                        else MaterialTheme.colorScheme.surface
-                                    ),
-                                    border = BorderStroke(
-                                        width = if (isSelectedInBucket) 1.5.dp else 1.dp,
-                                        color = if (isSelectedInBucket) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isSelectedInBucket) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerLow
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -901,7 +888,6 @@ fun FullPageFilePicker(
 
                     // Desktop Bottom Status Bar
                     if (isDesktopLayout) {
-                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()

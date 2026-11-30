@@ -67,13 +67,30 @@ open class ViewAreaWindow @JvmOverloads constructor(
     var onFullScreenToggle: ((Boolean) -> Unit)? = null
     var onClose: (() -> Unit)? = null
 
+    private val isNightMode: Boolean
+        get() = (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+    private val surfaceColor: Int
+        get() = if (isNightMode) Color.parseColor("#141218") else Color.parseColor("#FEF7FF")
+    private val surfaceContainerColor: Int
+        get() = if (isNightMode) Color.parseColor("#211F26") else Color.parseColor("#F3EDF7")
+    private val surfaceContainerLowColor: Int
+        get() = if (isNightMode) Color.parseColor("#1D1B20") else Color.parseColor("#F7F2FA")
+    private val onSurfaceColor: Int
+        get() = if (isNightMode) Color.parseColor("#E6E0E9") else Color.parseColor("#1D1B20")
+    private val onSurfaceVariantColor: Int
+        get() = if (isNightMode) Color.parseColor("#CAC4D0") else Color.parseColor("#49454F")
+    private val primaryColor: Int
+        get() = if (isNightMode) Color.parseColor("#D0BCFF") else Color.parseColor("#6750A4")
+
     // Command Pattern Undo / Redo Manager
     private val undoRedoManager = EditorUndoRedoManager()
 
     private val btnUndo: Button = Button(context).apply {
         text = "↺ Undo"
         textSize = 10f
-        setTextColor(Color.parseColor("#B0BEC5"))
+        setTextColor(onSurfaceVariantColor)
         setBackgroundColor(Color.TRANSPARENT)
         isEnabled = false
         setOnClickListener {
@@ -85,7 +102,7 @@ open class ViewAreaWindow @JvmOverloads constructor(
     private val btnRedo: Button = Button(context).apply {
         text = "↻ Redo"
         textSize = 10f
-        setTextColor(Color.parseColor("#B0BEC5"))
+        setTextColor(onSurfaceVariantColor)
         setBackgroundColor(Color.TRANSPARENT)
         isEnabled = false
         setOnClickListener {
@@ -96,9 +113,9 @@ open class ViewAreaWindow @JvmOverloads constructor(
 
     fun updateUndoRedoButtons() {
         btnUndo.isEnabled = undoRedoManager.canUndo
-        btnUndo.setTextColor(if (undoRedoManager.canUndo) Color.parseColor("#00E676") else Color.parseColor("#555555"))
+        btnUndo.setTextColor(if (undoRedoManager.canUndo) primaryColor else onSurfaceVariantColor)
         btnRedo.isEnabled = undoRedoManager.canRedo
-        btnRedo.setTextColor(if (undoRedoManager.canRedo) Color.parseColor("#00E676") else Color.parseColor("#555555"))
+        btnRedo.setTextColor(if (undoRedoManager.canRedo) primaryColor else onSurfaceVariantColor)
     }
 
     // Frame UI components
@@ -114,13 +131,13 @@ open class ViewAreaWindow @JvmOverloads constructor(
             LinearLayout.LayoutParams.MATCH_PARENT,
             dpToPx(40)
         )
-        setBackgroundColor(Color.parseColor("#1E1E1E"))
+        setBackgroundColor(surfaceContainerColor)
         setPadding(dpToPx(8), 0, dpToPx(8), 0)
     }
 
     private val titleText: TextView = TextView(context).apply {
         text = "View Area Workspace"
-        setTextColor(Color.parseColor("#E0E0E0"))
+        setTextColor(onSurfaceColor)
         textSize = 14f
         typeface = Typeface.DEFAULT_BOLD
         layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f)
@@ -128,11 +145,11 @@ open class ViewAreaWindow @JvmOverloads constructor(
 
     private val mimeBadge: TextView = TextView(context).apply {
         text = "[READY]"
-        setTextColor(Color.parseColor("#00E676"))
+        setTextColor(primaryColor)
         textSize = 11f
         typeface = Typeface.MONOSPACE
         setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2))
-        setBackgroundColor(Color.parseColor("#263238"))
+        setBackgroundColor(surfaceContainerLowColor)
         visibility = View.GONE
     }
 
@@ -147,7 +164,7 @@ open class ViewAreaWindow @JvmOverloads constructor(
 
     private val btnHubService: ImageButton = ImageButton(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
-        setColorFilter(Color.parseColor("#4CAF50"))
+        setColorFilter(primaryColor)
         contentDescription = "Hosting"
         setImageResource(com.troikoss.continuum_explorer.R.drawable.ic_network_server)
         layoutParams = LinearLayout.LayoutParams(dpToPx(36), dpToPx(36)).apply {
@@ -160,7 +177,7 @@ open class ViewAreaWindow @JvmOverloads constructor(
 
     private val btnFullScreen: ImageButton = ImageButton(context).apply {
         setBackgroundColor(Color.TRANSPARENT)
-        setColorFilter(Color.parseColor("#B0BEC5"))
+        setColorFilter(onSurfaceVariantColor)
         contentDescription = "Toggle Fullscreen"
         layoutParams = LinearLayout.LayoutParams(dpToPx(36), dpToPx(36)).apply {
             marginStart = dpToPx(4)
@@ -192,7 +209,7 @@ open class ViewAreaWindow @JvmOverloads constructor(
             0,
             1.0f
         )
-        setBackgroundColor(Color.parseColor("#121212"))
+        setBackgroundColor(surfaceColor)
     }
 
     private val statusBar: LinearLayout = LinearLayout(context).apply {
@@ -202,13 +219,13 @@ open class ViewAreaWindow @JvmOverloads constructor(
             LinearLayout.LayoutParams.MATCH_PARENT,
             dpToPx(28)
         )
-        setBackgroundColor(Color.parseColor("#181818"))
+        setBackgroundColor(surfaceContainerLowColor)
         setPadding(dpToPx(12), 0, dpToPx(12), 0)
     }
 
     private val statusText: TextView = TextView(context).apply {
         text = "Ready"
-        setTextColor(Color.parseColor("#888888"))
+        setTextColor(onSurfaceVariantColor)
         textSize = 11f
         typeface = Typeface.MONOSPACE
         layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f)
@@ -216,15 +233,14 @@ open class ViewAreaWindow @JvmOverloads constructor(
 
     private val pathIndicator: TextView = TextView(context).apply {
         text = ""
-        setTextColor(Color.parseColor("#666666"))
+        setTextColor(onSurfaceVariantColor)
         textSize = 10f
         typeface = Typeface.MONOSPACE
         maxLines = 1
     }
 
     init {
-        // Modern dark layout color theme (#121212)
-        setBackgroundColor(Color.parseColor("#121212"))
+        setBackgroundColor(surfaceColor)
 
         // Build header
         headerBar.addView(titleText)

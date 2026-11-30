@@ -67,6 +67,8 @@ import com.troikoss.continuum_explorer.ui.activities.SettingsActivity
 import com.troikoss.continuum_explorer.model.NavLocation
 import com.troikoss.continuum_explorer.model.ScreenSize
 import com.troikoss.continuum_explorer.model.LibraryItem
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
 import com.troikoss.continuum_explorer.utils.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -186,29 +188,23 @@ fun TopBar(
         }
     }
 
-    val topBarBorderColor = MaterialTheme.colorScheme.outlineVariant
+    val uiScale = LocalUiScale.current
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .drawBehind {
-                val strokeWidth = 1.dp.toPx()
-                drawLine(
-                    color = topBarBorderColor,
-                    start = Offset(0f, size.height - strokeWidth / 2),
-                    end = Offset(size.width, size.height - strokeWidth / 2),
-                    strokeWidth = strokeWidth
-                )
-            },
+            .height(48.dp.scaled(uiScale)),
         color = if (SettingsManager.isColorfulBarsEnabled.value) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
     ) {
         Row (modifier = Modifier.padding(horizontal = 8.dp), verticalAlignment = CenterVertically) {
             val isWideCollapsed by SettingsManager.isWideSidebarCollapsed
-            if (appState.getScreenSize() == ScreenSize.SMALL || isWideCollapsed) {
-                IconButton(onClick = onMenuClick) {
+            val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
+            if ((appState.getScreenSize() == ScreenSize.SMALL || isWideCollapsed) && isFullScreenTabHidden) {
+                IconButton(onClick = onMenuClick, modifier = Modifier.size(34.dp.scaled(uiScale))) {
                     Icon(
                         imageVector = Icons.Default.Menu,
-                        contentDescription = if (isWideCollapsed) "Expand Navigation Sidebar" else stringResource(R.string.menu)
+                        contentDescription = if (isWideCollapsed) "Expand Navigation Sidebar" else stringResource(R.string.menu),
+                        modifier = Modifier.size(19.dp.scaled(uiScale))
                     )
                 }
             }
@@ -271,7 +267,9 @@ fun TopBar(
 
                         DropdownMenu(
                             expanded = historyMenuExpanded,
-                            onDismissRequest = { historyMenuExpanded = false }
+                            onDismissRequest = { historyMenuExpanded = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             // Forward History (Latest at top)
                             appState.forwardStack.take(5)
@@ -344,15 +342,16 @@ fun TopBar(
             }
 
             // UP BUTTON
-
             if (appState.getScreenSize() != ScreenSize.SMALL){
                 IconButton(
                     onClick = { appState.goUp() },
-                    enabled = appState.canGoUp
+                    enabled = appState.canGoUp,
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ArrowUpward,
                         contentDescription = stringResource(R.string.up),
+                        modifier = Modifier.size(20.dp),
                         tint = if (appState.canGoUp) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                     )
@@ -360,22 +359,21 @@ fun TopBar(
 
                 // REFRESH / CANCEL BUTTON
                 if (showCancelButton) {
-                    IconButton(onClick = { appState.cancelLoading() }) {
-                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cancel))
+                    IconButton(onClick = { appState.cancelLoading() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cancel), modifier = Modifier.size(20.dp))
                     }
                 } else {
-                    // Show Refresh button if not loading, or if loading hasn't reached the 400ms mark yet
-                    IconButton(onClick = { if (!appState.isLoading) appState.refresh() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.menu_refresh))
+                    IconButton(onClick = { if (!appState.isLoading) appState.refresh() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.menu_refresh), modifier = Modifier.size(20.dp))
                     }
                 }
             }
 
-            // Breadcrumbs / Address Bar Area
+            // Breadcrumbs / Address Bar Area (Pure Material 3 borderless tonal pill, scaled height)
             Surface(
                 modifier = Modifier
                     .padding(start = 6.dp, end = 2.dp)
-                    .height(40.dp)
+                    .height(35.dp.scaled(uiScale))
                     .weight(1f)
                     .clickable(
                         interactionSource = interactionSource,
@@ -383,9 +381,8 @@ fun TopBar(
                     ) {
                         if (!addressBar && !searchBar) addressBar = true
                     },
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                shape = RoundedCornerShape(20.dp)
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(999.dp)
             ) {
                 if (searchBar) {
                     Row(
@@ -406,7 +403,7 @@ fun TopBar(
                                 }
                                 .onPreviewKeyEvent { event ->
                                     if (event.key == Key.DirectionUp || event.key == Key.DirectionDown) {
-                                        true // Consume Up/Down keys to prevent focus from leaving the search bar
+                                        true
                                     } else {
                                         false
                                     }
@@ -447,7 +444,9 @@ fun TopBar(
                                 onDismissRequest = { 
                                     searchOptionsMenuExpanded = false
                                     searchKindMenuExpanded = false 
-                                }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 if (searchKindMenuExpanded) {
                                     DropdownMenuItem(
@@ -455,7 +454,7 @@ fun TopBar(
                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) },
                                         onClick = { searchKindMenuExpanded = false }
                                     )
-                                    HorizontalDivider()
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                     val kinds = listOf("folder", "document", "image", "video", "audio", "archive")
                                     val kindResIds = mapOf(
                                         "folder" to R.string.kind_folder,
@@ -484,7 +483,7 @@ fun TopBar(
                                         },
                                         onClick = { searchSubfolders = !searchSubfolders }
                                     )
-                                    HorizontalDivider()
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.search_kind)) },
                                         onClick = { searchKindMenuExpanded = true },
@@ -530,7 +529,7 @@ fun TopBar(
                             searchBar = false
                             focusManager.clearFocus()
                             if (appState.isSearchMode) {
-                                appState.refresh() // Reset to normal view if search was closed
+                                appState.refresh()
                             }
                         }) {
                             Icon(
@@ -542,10 +541,6 @@ fun TopBar(
                         }
                     }
                 } else if (!addressBar) {
-                    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-                    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                    val isLargeScreen = appState.getScreenSize() != ScreenSize.SMALL || isLandscape
-
                     val rawExactPath = remember(currentPathString, appState.currentPath, appState.libraryItem) {
                         when {
                             appState.currentPath != null -> appState.currentPath!!.absolutePath
@@ -558,54 +553,123 @@ fun TopBar(
                         }
                     }
 
-                    val displayedPath = remember(rawExactPath) {
-                        val clean = rawExactPath.removePrefix("/")
-                        if (clean.startsWith("storage/emulated/0")) {
-                            val rel = clean.removePrefix("storage/emulated/0").removePrefix("/")
-                            if (rel.isEmpty()) {
-                                "storage/emulated/0"
-                            } else {
-                                "0/$rel"
-                            }
+                    val enterEditPathMode: () -> Unit = {
+                        val clickEditPath = if (rawExactPath.startsWith("/storage/emulated/0")) {
+                            val rel = rawExactPath.removePrefix("/storage/emulated/0").removePrefix("/")
+                            if (rel.isEmpty()) "storage/emulated/0" else "0/$rel"
+                        } else if (rawExactPath.startsWith("storage/emulated/0")) {
+                            val rel = rawExactPath.removePrefix("storage/emulated/0").removePrefix("/")
+                            if (rel.isEmpty()) "storage/emulated/0" else "0/$rel"
                         } else {
                             rawExactPath
                         }
+                        textPathValue = TextFieldValue(
+                            text = clickEditPath,
+                            selection = TextRange(clickEditPath.length)
+                        )
+                        addressBar = true
                     }
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .clickable(
                                 interactionSource = interactionSource,
-                                indication = null
-                            ) {
-                                val clickEditPath = if (rawExactPath.startsWith("/storage/emulated/0")) {
-                                    val rel = rawExactPath.removePrefix("/storage/emulated/0").removePrefix("/")
-                                    if (rel.isEmpty()) "storage/emulated/0" else "0/$rel"
-                                } else if (rawExactPath.startsWith("storage/emulated/0")) {
-                                    val rel = rawExactPath.removePrefix("storage/emulated/0").removePrefix("/")
-                                    if (rel.isEmpty()) "storage/emulated/0" else "0/$rel"
-                                } else {
-                                    rawExactPath
-                                }
-                                textPathValue = TextFieldValue(
-                                    text = clickEditPath,
-                                    selection = androidx.compose.ui.text.TextRange(clickEditPath.length)
-                                )
-                                addressBar = true
-                            }
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.CenterStart
+                                indication = null,
+                                onClick = enterEditPathMode
+                            )
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = CenterVertically
                     ) {
-                        Text(
-                            text = displayedPath,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(breadcrumbScrollState)
+                                .pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            if (event.type == PointerEventType.Scroll) {
+                                                val delta = event.changes.first().scrollDelta
+                                                coroutineScope.launch {
+                                                    breadcrumbScrollState.scrollBy(delta.y * 60f)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                            verticalAlignment = CenterVertically
+                        ) {
+                            if (visibleSegments.isNotEmpty() && appState.currentPath != null) {
+                                val hiddenCount = allSegments.size - visibleSegments.size
+                                visibleSegments.forEachIndexed { idx, segment ->
+                                    val isLast = idx == visibleSegments.lastIndex
+                                    val displayLabel = if (idx == 0 && segment == "0") "Internal Storage" else segment
+                                    Surface(
+                                        onClick = {
+                                            val targetSegments = allSegments.take(hiddenCount + idx + 1)
+                                            val targetFile = File("/" + targetSegments.joinToString("/"))
+                                            if (targetFile.exists() && targetFile.isDirectory) {
+                                                appState.navigateTo(targetFile, null)
+                                            } else {
+                                                enterEditPathMode()
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isLast) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = displayLabel,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium
+                                                ),
+                                                color = if (isLast) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    if (!isLast) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .padding(horizontal = 2.dp)
+                                                .size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    onClick = enterEditPathMode,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = rawExactPath,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     Row(
@@ -737,7 +801,9 @@ fun TopBar(
                 DropdownMenu(
                     expanded = viewMenuExpanded,
                     onDismissRequest = { viewMenuExpanded = false },
-                    modifier = Modifier.width(250.dp)
+                    modifier = Modifier.width(250.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Text(
                         text = "Layout Mode",
@@ -808,7 +874,7 @@ fun TopBar(
                         trailingIcon = {
                             if (appState.is3dGalleryWallEnabled) {
                                 Icon(
-                                    imageVector = Icons.Default.Check,
+                                                                        imageVector = Icons.Default.Check,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
@@ -825,7 +891,10 @@ fun TopBar(
                     if (activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GRID ||
                         activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GALLERY
                     ) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
                         androidx.compose.foundation.layout.Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -878,7 +947,10 @@ fun TopBar(
                         }
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
 
                     DropdownMenuItem(
                         text = { Text("Folders First") },
@@ -953,7 +1025,9 @@ fun TopBar(
 
                 DropdownMenu(
                     expanded = optionsMenuExpanded,
-                    onDismissRequest = { optionsMenuExpanded = false }
+                    onDismissRequest = { optionsMenuExpanded = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     DropdownMenuItem(
                         text = { Text(if (isFullScreen) "Show Tab Bar" else "Full Screen (Hide Tab Bar)") },

@@ -224,30 +224,32 @@ fun FileConverterScreen(
         )
     }
 
+    val uiScale = com.troikoss.continuum_explorer.ui.theme.LocalUiScale.current
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        val isWide = maxWidth >= 740.dp
-        val isCompactBar = maxWidth < 560.dp
+        val isWide = maxWidth >= 640.dp
+        val isCompactBar = maxWidth < 520.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Unified 48dp Single-Row Command Bar with Segmented Mode Switcher
+            // Unified 46dp Single-Row Command Bar with Segmented Mode Switcher
             SingleRowCommandBar(
                 modifier = Modifier.testTag("converter_command_bar"),
                 navigationContent = {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size((36f * uiScale).dp)
                             .testTag("converter_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size((20f * uiScale).dp)
                         )
                     }
                 },
@@ -264,7 +266,7 @@ fun FileConverterScreen(
                     if (!isCompactBar) {
                         SingleChoiceSegmentedButtonRow(
                             modifier = Modifier
-                                .height(32.dp)
+                                .height((32f * uiScale).dp)
                                 .testTag("converter_mode_segmented")
                         ) {
                             ConverterMode.entries.forEachIndexed { idx, mode ->
@@ -273,11 +275,11 @@ fun FileConverterScreen(
                                     onClick = { activeMode = mode },
                                     shape = SegmentedButtonDefaults.itemShape(index = idx, count = ConverterMode.entries.size),
                                     icon = {},
-                                    modifier = Modifier.height(32.dp)
+                                    modifier = Modifier.height((32f * uiScale).dp)
                                 ) {
                                     Text(
                                         text = mode.label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = (11.5f * uiScale).sp),
                                         maxLines = 1
                                     )
                                 }
@@ -291,7 +293,7 @@ fun FileConverterScreen(
                             shape = RoundedCornerShape(999.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
-                                .height(30.dp)
+                                .height((30f * uiScale).dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable { showCustomFolderPicker = true }
                                 .testTag("converter_output_folder_pill")
@@ -305,7 +307,7 @@ fun FileConverterScreen(
                                     imageVector = Icons.Default.Folder,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size((14f * uiScale).dp)
                                 )
                                 Text(
                                     text = when (destinationMode) {
@@ -324,9 +326,9 @@ fun FileConverterScreen(
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size((36f * uiScale).dp)
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(19.dp))
+                            Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size((19f * uiScale).dp))
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,

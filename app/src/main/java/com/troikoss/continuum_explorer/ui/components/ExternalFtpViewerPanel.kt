@@ -30,6 +30,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.troikoss.continuum_explorer.managers.ExternalFtpManager
 import com.troikoss.continuum_explorer.managers.SavedFtpServer
 import com.troikoss.continuum_explorer.managers.SettingsManager
+import com.troikoss.continuum_explorer.ui.components.suite.SingleRowCommandBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -522,23 +523,16 @@ fun ExternalFtpViewerPanel(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        // 50.dp Lockable Top Heading Bar with Triple-Line Menu Button on Left
+        // Lockable Top Heading Bar sitting cleanly inside the rounded workspace sheet
         val isHeaderPinned by SettingsManager.isSubpageHeaderPinned
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            tonalElevation = if (isHeaderPinned) 2.dp else 0.dp
-        ) {
-            val showMenuIcon = appState == null ||
-                appState.getScreenSize() == com.troikoss.continuum_explorer.model.ScreenSize.SMALL ||
-                SettingsManager.isWideSidebarCollapsed.value
+        val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
+        val showMenuIcon = appState == null ||
+            (isFullScreenTabHidden && (appState.getScreenSize() == com.troikoss.continuum_explorer.model.ScreenSize.SMALL ||
+                SettingsManager.isWideSidebarCollapsed.value))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        SingleRowCommandBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            navigationContent = {
                 if (showMenuIcon) {
                     IconButton(onClick = onMenuClick) {
                         Icon(
@@ -548,23 +542,20 @@ fun ExternalFtpViewerPanel(
                         )
                     }
                 } else {
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = activeConnectedServer?.name ?: "Remote Server",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
+            },
+            titleContent = {
+                Text(
+                    text = activeConnectedServer?.name ?: "Remote Server",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            actionsContent = {
                 IconButton(
                     onClick = { SettingsManager.toggleSubpageHeaderPinned(context) },
                     modifier = Modifier.size(36.dp)
@@ -589,11 +580,9 @@ fun ExternalFtpViewerPanel(
                     ) {
                         Text("Disconnect", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(8.dp))
                 }
             }
-        }
+        )
 
         if (activeConnectedServer == null) {
             LazyColumn(
@@ -605,8 +594,19 @@ fun ExternalFtpViewerPanel(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    OutlinedCard(
+                    val tonalInputColors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    )
+                    Card(
                         shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -622,7 +622,7 @@ fun ExternalFtpViewerPanel(
                                 color = MaterialTheme.colorScheme.primary
                             )
 
-                            OutlinedTextField(
+                            TextField(
                                 value = serverName,
                                 onValueChange = { serverName = it },
                                 label = { Text("Server Label", style = MaterialTheme.typography.bodySmall) },
@@ -630,10 +630,11 @@ fun ExternalFtpViewerPanel(
                                 leadingIcon = { Icon(Icons.Default.Label, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 singleLine = true,
                                 shape = inputShape,
+                                colors = tonalInputColors,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            OutlinedTextField(
+                            TextField(
                                 value = remoteHost,
                                 onValueChange = { remoteHost = it },
                                 label = { Text("Server IP / Hostname", style = MaterialTheme.typography.bodySmall) },
@@ -641,6 +642,7 @@ fun ExternalFtpViewerPanel(
                                 leadingIcon = { Icon(Icons.Default.Router, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 singleLine = true,
                                 shape = inputShape,
+                                colors = tonalInputColors,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -648,21 +650,23 @@ fun ExternalFtpViewerPanel(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedTextField(
+                                TextField(
                                     value = remotePort,
                                     onValueChange = { remotePort = it },
                                     label = { Text("FTP Port", style = MaterialTheme.typography.bodySmall) },
                                     singleLine = true,
                                     shape = inputShape,
+                                    colors = tonalInputColors,
                                     modifier = Modifier.weight(1f)
                                 )
 
-                                OutlinedTextField(
+                                TextField(
                                     value = webPort,
                                     onValueChange = { webPort = it },
                                     label = { Text("HTTP Web Port", style = MaterialTheme.typography.bodySmall) },
                                     singleLine = true,
                                     shape = inputShape,
+                                    colors = tonalInputColors,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -681,20 +685,22 @@ fun ExternalFtpViewerPanel(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    OutlinedTextField(
+                                    TextField(
                                         value = username,
                                         onValueChange = { username = it },
                                         label = { Text("Username", style = MaterialTheme.typography.bodySmall) },
                                         singleLine = true,
                                         shape = inputShape,
+                                        colors = tonalInputColors,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    OutlinedTextField(
+                                    TextField(
                                         value = password,
                                         onValueChange = { password = it },
                                         label = { Text("Password", style = MaterialTheme.typography.bodySmall) },
                                         singleLine = true,
                                         shape = inputShape,
+                                        colors = tonalInputColors,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -749,8 +755,11 @@ fun ExternalFtpViewerPanel(
                     }
 
                     items(ExternalFtpManager.recentServers, key = { it.id }) { server ->
-                        OutlinedCard(
+                        Card(
                             shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -904,8 +913,11 @@ fun ExternalFtpViewerPanel(
 
                 if (useBuiltInWebBrowser) {
                     // Built-in WebView Portal Renderer (renders live MJPEG screen stream, remote Mini-Apps, or custom web portals)
-                    OutlinedCard(
+                    Card(
                         shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -925,10 +937,11 @@ fun ExternalFtpViewerPanel(
                             modifier = Modifier.weight(1f)
                         ) {
                             if (parentRemotePath.isNotEmpty() || currentRemotePath.isNotEmpty()) {
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { loadDirectoryFromServer(server, parentRemotePath) },
                                     shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
                                 ) {
                                     Icon(Icons.Default.ArrowUpward, contentDescription = "Up", modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -974,8 +987,11 @@ fun ExternalFtpViewerPanel(
                             CircularProgressIndicator()
                         }
                     } else if (remoteFilesList.isEmpty()) {
-                        OutlinedCard(
+                        Card(
                             shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {
                             Column(
@@ -991,11 +1007,6 @@ fun ExternalFtpViewerPanel(
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text("No shared files in this folder", fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "If the host is sharing Live Screen or Remote Mini-Apps with 0 files, switch to 'Open in Built-in Web Browser' above.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     } else {
@@ -1004,8 +1015,11 @@ fun ExternalFtpViewerPanel(
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {
                             items(remoteFilesList, key = { it.path + it.name }) { item ->
-                                OutlinedCard(
+                                Card(
                                     shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {

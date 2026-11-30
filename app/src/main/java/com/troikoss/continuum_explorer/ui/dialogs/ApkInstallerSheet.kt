@@ -176,7 +176,7 @@ fun ApkInstallerSheet(
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         onDismiss()
                         shareFiles(context, scope, listOf(apkUniversalFile))
@@ -191,7 +191,8 @@ fun ApkInstallerSheet(
                     Text("Close")
                 }
             }
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     )
 }
 

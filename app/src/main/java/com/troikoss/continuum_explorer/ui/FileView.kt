@@ -251,33 +251,41 @@ private fun FileGalleryView(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.BottomCenter
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.90f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (appState.renamingFile == file) {
-                            InlineRenameField(
-                                file = file,
-                                appState = appState,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(color = Color.White, textAlign = TextAlign.Center)
-                            )
-                        } else {
-                            Text(
-                                text = file.name,
-                                color = Color.White,
-                                textAlign = TextAlign.Center,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.renameOnClick(file, appState.selectionManager, appState),
-                                onTextLayout = { textLayoutResult ->
-                                    isOverflowing = textLayoutResult.hasVisualOverflow
-                                }
-                            )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (appState.renamingFile == file) {
+                                InlineRenameField(
+                                    file = file,
+                                    appState = appState,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center
+                                    )
+                                )
+                            } else {
+                                Text(
+                                    text = file.name,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.renameOnClick(file, appState.selectionManager, appState),
+                                    onTextLayout = { textLayoutResult ->
+                                        isOverflowing = textLayoutResult.hasVisualOverflow
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -385,11 +393,15 @@ private fun FileContentView(
     val tooltipState = rememberTooltipState()
     var isOverflowing by remember { mutableStateOf(false) }
 
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(10.dp)
 
     val iconSelectionEnabled = SettingsManager.iconTouchSelection.value
 
-    Column (modifier = Modifier.selectionBackground(isSelected, isHovered, isLead, shape = shape)) {
+    Column(
+        modifier = Modifier
+            .padding(vertical = 1.dp)
+            .selectionBackground(isSelected, isHovered, isLead, shape = shape)
+    ) {
         ListItem(
             headlineContent = {
                 if (appState.renamingFile == file) {
@@ -434,7 +446,6 @@ private fun FileContentView(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             modifier = Modifier.padding(horizontal = 8.dp)
         )
-        HorizontalDivider()
     }
 }
 
@@ -540,7 +551,6 @@ private fun FileDetailsView(
                     )
                 }
             }
-            HorizontalDivider()
         }
     }
 }

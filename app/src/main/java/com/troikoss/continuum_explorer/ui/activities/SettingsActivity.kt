@@ -57,6 +57,9 @@ import com.troikoss.continuum_explorer.managers.TouchDragBehavior
 import com.troikoss.continuum_explorer.model.ViewMode
 import com.troikoss.continuum_explorer.model.FileColumnType
 import com.troikoss.continuum_explorer.model.SortOrder
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
+import kotlin.math.roundToInt
 
 class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,8 +167,12 @@ fun SettingsScreen(onBack: () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                ),
                 title = {
                     Text(
                         text = if (!isLargeScreen && selectedCategoryForMobile != null) masterCategories[selectedCategoryForMobile!!].title else stringResource(R.string.settings),
@@ -191,6 +198,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                             selectedCategoryIndex = 6
                             selectedCategoryForMobile = 6
                         },
+                        shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier.padding(end = 8.dp).height(34.dp)
                     ) {
@@ -236,8 +244,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     Text(stringResource(R.string.settings_default_folder_options), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-
-                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -331,8 +337,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 }
                             }
 
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
                             Text(
                                 text = "App Font",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -360,7 +364,95 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 }
                             }
 
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            val uiScalePercent by SettingsManager.uiScalePercent
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "UI Element Scale",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                explanationDialogText = Pair(
+                                                    "UI Element Scale",
+                                                    "Adjusts the size of tabs, sidebar buttons, address bar, and toolbars between Compact (85%) and Large (130%)."
+                                                )
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.HelpOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = "${uiScalePercent}%",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        if (uiScalePercent != 100) {
+                                            TextButton(
+                                                onClick = { SettingsManager.setUiScalePercent(context, 100) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) {
+                                                Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                                Slider(
+                                    value = uiScalePercent.toFloat(),
+                                    onValueChange = { SettingsManager.setUiScalePercent(context, it.roundToInt()) },
+                                    valueRange = 85f..130f,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Compact (85%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Default (100%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Large (130%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -458,14 +550,10 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
                                         color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            MaterialTheme.colorScheme.secondaryContainer
                                         } else {
-                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                            MaterialTheme.colorScheme.surfaceContainer
                                         },
-                                        border = androidx.compose.foundation.BorderStroke(
-                                            width = if (isSelected) 1.5.dp else 1.dp,
-                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                        ),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
@@ -486,7 +574,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                                                 text = mode.title,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -523,8 +611,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                                         onCheckedChange = { SettingsManager.setHoverPreviewEnabled(context, it) }
                                     )
                                 }
-
-                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                                 Row(
                                     modifier = Modifier
@@ -702,8 +788,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                                         )
                                     }
 
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
                                     // Exclusive HTTP Hosting Switch
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -728,8 +812,6 @@ fun SettingsScreen(onBack: () -> Unit) {
                                             }
                                         )
                                     }
-
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                                     Button(
                                         onClick = {
@@ -843,22 +925,26 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
 
-                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { showResetDefaultsDialog = true },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    )
                                 ) {
                                     Text(stringResource(R.string.settings_reset_folder_options))
                                 }
 
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { showResetAllDialog = true },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                    )
                                 ) {
                                     Text(stringResource(R.string.settings_reset_all))
                                 }
@@ -872,28 +958,33 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             if (isLargeScreen) {
+                val uiScale = LocalUiScale.current
                 // Material 3 Master-Detail Split-Pane for Wide Screens (Tablets / Foldables / Desktops)
-                Row(modifier = Modifier.fillMaxSize()) {
-                    // Left Master Category Panel
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                ) {
+                    // Left Master Category Panel on surfaceContainer
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
-                            .width(280.dp)
+                            .width(260.dp.scaled(uiScale))
                             .fillMaxHeight()
                     ) {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             item {
                                 Text(
-                                    text = "Settings Categories",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = "Categories",
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }
                             items(masterCategories.size) { idx ->
@@ -902,117 +993,139 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 Surface(
                                     selected = isSelected,
                                     onClick = { selectedCategoryIndex = idx },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    tonalElevation = if (isSelected) 4.dp else 1.dp,
-                                    modifier = Modifier.fillMaxWidth()
+                                    shape = CircleShape,
+                                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp.scaled(uiScale))
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            .fillMaxSize()
+                                            .padding(horizontal = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
                                             imageVector = cat.icon,
                                             contentDescription = null,
-                                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
+                                            tint = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(19.dp.scaled(uiScale))
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = cat.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = cat.subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        Text(
+                                            text = cat.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                     }
                                 }
                             }
                         }
                     }
 
-                    VerticalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-
-                    // Right Detail Panel
-                    Box(
+                    // Right Detail Panel wrapped in Smooth Rounded Workspace Sheet
+                    Surface(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        contentAlignment = Alignment.TopCenter
+                            .padding(end = 8.dp, bottom = 8.dp),
+                        shape = RoundedCornerShape(
+                            topStart = 26.dp,
+                            topEnd = 26.dp,
+                            bottomStart = 20.dp,
+                            bottomEnd = 20.dp
+                        ),
+                        color = MaterialTheme.colorScheme.surface
                     ) {
-                        Box(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
-                            RenderCategoryContent(catIndex = selectedCategoryIndex)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(20.dp),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Box(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
+                                RenderCategoryContent(catIndex = selectedCategoryIndex)
+                            }
                         }
                     }
                 }
             } else {
-                // Mobile View (<600dp)
-                if (selectedCategoryForMobile == null) {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(masterCategories.size) { idx ->
-                            val cat = masterCategories[idx]
-                            Surface(
-                                onClick = { selectedCategoryForMobile = idx },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                tonalElevation = 2.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                // Mobile View (<600dp) wrapped in smooth circular-cornered workspace sheet
+                val uiScale = com.troikoss.continuum_explorer.ui.theme.LocalUiScale.current
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                    shape = RoundedCornerShape(
+                        topStart = 24.dp,
+                        topEnd = 24.dp,
+                        bottomStart = 18.dp,
+                        bottomEnd = 18.dp
+                    ),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    if (selectedCategoryForMobile == null) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(masterCategories.size) { idx ->
+                                val cat = masterCategories[idx]
+                                Surface(
+                                    onClick = { selectedCategoryForMobile = idx },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = cat.icon,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(14.dp))
-                                    Text(
-                                        text = cat.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Icon(
-                                        Icons.Default.ChevronRight,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                horizontal = 16.dp,
+                                                vertical = (14f * uiScale).dp
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = cat.icon,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size((24f * uiScale).dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(14.dp))
+                                        Text(
+                                            text = cat.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp)
-                    ) {
-                        RenderCategoryContent(catIndex = selectedCategoryForMobile!!)
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp)
+                        ) {
+                            RenderCategoryContent(catIndex = selectedCategoryForMobile!!)
+                        }
                     }
                 }
             }
@@ -1528,9 +1641,13 @@ fun DefaultFolderOptionsPage(onBack: () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_default_folder_options)) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -1539,13 +1656,25 @@ fun DefaultFolderOptionsPage(onBack: () -> Unit) {
             )
         }
     ) { innerPadding ->
-        Column(
+        Surface(
             modifier = Modifier
                 .padding(innerPadding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
+            shape = RoundedCornerShape(
+                topStart = 24.dp,
+                topEnd = 24.dp,
+                bottomStart = 18.dp,
+                bottomEnd = 18.dp
+            ),
+            color = MaterialTheme.colorScheme.surface
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
             Text(
                 stringResource(R.string.settings_default_view_mode),
                 style = MaterialTheme.typography.labelLarge,
@@ -1746,6 +1875,7 @@ fun DefaultFolderOptionsPage(onBack: () -> Unit) {
                     onCheckedChange = { SettingsManager.setGroupingEnabled(context, it) }
                 )
             }
+            }
         }
     }
 }
@@ -1803,8 +1933,11 @@ fun DiagnosticsMemoryPanel(context: Context) {
     val usedRamMb = (totalRamMb - freeRamMb).coerceAtLeast(0L)
     val usedRatio = if (totalRamMb > 0) usedRamMb.toFloat() / totalRamMb.toFloat() else 0f
 
-    OutlinedCard(
+    Card(
         shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -1880,7 +2013,7 @@ fun DiagnosticsMemoryPanel(context: Context) {
                     Text("Clear Cache", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
 
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         try {
                             val intent = Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS)

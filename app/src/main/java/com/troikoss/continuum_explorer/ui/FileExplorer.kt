@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -37,6 +39,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +76,8 @@ import com.troikoss.continuum_explorer.ui.activities.PopUpActivity
 import com.troikoss.continuum_explorer.ui.components.*
 import com.troikoss.continuum_explorer.ui.dialogs.ApkInstallerSheet
 import com.troikoss.continuum_explorer.ui.dialogs.NonEditableFileInfoSheet
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
 import com.troikoss.continuum_explorer.utils.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -492,7 +497,10 @@ fun FileExplorer(
             gesturesEnabled = isMobileScreen && !isViewingMediaOrPdf && (SettingsManager.isSidebarSwipeEnabled.value || drawerState.isOpen),
             drawerContent = {
                 if (isMobileScreen) {
-                    ModalDrawerSheet {
+                    ModalDrawerSheet(
+                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        drawerShape = RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp)
+                    ) {
                         NavigationContent(
                             appState = appState,
                             onCloseDrawer = { scope.launch { drawerState.close() } },
@@ -504,44 +512,31 @@ fun FileExplorer(
                 }
             }
         ) {
-            Scaffold(
-                topBar = {
-                    ExplorerTopBar(
-                        tabs = tabs,
-                        selectedTabIndex = safeIndex,
-                        onTabSelected = { selectedTabIndex = it },
-                        onAddTab = {
-                            val originIdx = safeIndex
-                            val newTab = createNewTabState(context, scope).apply {
-                                originTabIndex = originIdx
-                            }
-                            tabs.add(newTab)
-                            selectedTabIndex = tabs.size - 1
-                        },
-                        onCloseTab = { index ->
-                            if (tabs.size > 1 && index in tabs.indices) {
-                                closeTabAndReturnToOrigin(tabs[index])
-                            }
-                        },
-                        onMenuClick = handleUnifiedSidebarToggle,
-                        appState = appState,
-                        isSingleAppWindow = isSingleAppWindow
-                    )
-                }
-            ) { innerPadding ->
-                ExplorerBody(
-                    modifier = Modifier.padding(innerPadding),
-                    appState = appState,
-                    isWideSidebarCollapsed = isWideSidebarCollapsed,
-                    onCollapseWideSidebar = {
-                        SettingsManager.setWideSidebarCollapsed(true)
-                    },
-                    onAddStorage = { safLauncher.launch(null) },
-                    onAddNetwork = onAddNetwork,
-                    onEditNetwork = onEditNetwork,
-                    onMenuClick = handleUnifiedSidebarToggle
-                )
-            }
+            ExplorerShell(
+                tabs = tabs,
+                selectedTabIndex = safeIndex,
+                onTabSelected = { selectedTabIndex = it },
+                onAddTab = {
+                    val originIdx = safeIndex
+                    val newTab = createNewTabState(context, scope).apply {
+                        originTabIndex = originIdx
+                    }
+                    tabs.add(newTab)
+                    selectedTabIndex = tabs.size - 1
+                },
+                onCloseTab = { index ->
+                    if (tabs.size > 1 && index in tabs.indices) {
+                        closeTabAndReturnToOrigin(tabs[index])
+                    }
+                },
+                appState = appState,
+                isSingleAppWindow = isSingleAppWindow,
+                isWideSidebarCollapsed = isWideSidebarCollapsed,
+                onAddStorage = { safLauncher.launch(null) },
+                onAddNetwork = onAddNetwork,
+                onEditNetwork = onEditNetwork,
+                onMenuClick = handleUnifiedSidebarToggle
+            )
         }
 
         // Batch Rename Dialog
@@ -644,61 +639,15 @@ private fun NavigationContent(
 }
 
 @Composable
-private fun ExplorerTopBar(
+private fun ExplorerShell(
     tabs: List<FileExplorerState>,
     selectedTabIndex: Int,
     onTabSelected: (Int) -> Unit,
     onAddTab: () -> Unit,
     onCloseTab: (Int) -> Unit,
-    onMenuClick: () -> Unit,
     appState: FileExplorerState,
-    isSingleAppWindow: Boolean = false
-) {
-    if (appState.isVideoFullScreen) return
-    val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
-
-    Column(
-        modifier = Modifier
-            .background(MaterialTheme.colorScheme.surface)
-            .statusBarsPadding()
-    ) {
-        if (!isFullScreenTabHidden && !isSingleAppWindow) {
-            val tabNames by remember(tabs) { derivedStateOf { tabs.map { it.currentName } } }
-            TabBar(
-                tabs = tabNames,
-                selectedTabIndex = selectedTabIndex,
-                onTabSelected = onTabSelected,
-                onAddTab = onAddTab,
-                onCloseTab = onCloseTab,
-                onMenuClick = onMenuClick,
-                appState = appState
-            )
-        }
-
-        val isSpecialPageOrEditor = appState.libraryItem == LibraryItem.FtpServer ||
-                appState.libraryItem == LibraryItem.VibeArea ||
-                appState.libraryItem == LibraryItem.ExternalFtp ||
-                appState.viewingFile != null ||
-                appState.isPreviewFullScreen
-
-        if (!isSpecialPageOrEditor) {
-            TopBar(
-                onMenuClick = onMenuClick,
-                appState = appState
-            )
-            if (SettingsManager.isCommandBarVisible.value) {
-                CommandBar(appState = appState)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ExplorerBody(
-    modifier: Modifier = Modifier,
-    appState: FileExplorerState,
+    isSingleAppWindow: Boolean = false,
     isWideSidebarCollapsed: Boolean,
-    onCollapseWideSidebar: () -> Unit,
     onAddStorage: () -> Unit,
     onAddNetwork: () -> Unit = {},
     onEditNetwork: (NetworkConnection) -> Unit = {},
@@ -706,192 +655,295 @@ private fun ExplorerBody(
 ) {
     val context = LocalContext.current
     val screenSize = appState.getScreenSize()
+    val isMobileScreen = screenSize == ScreenSize.SMALL
+    val uiScale = LocalUiScale.current
+    val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
+    val isSidebarCompressedToRail by SettingsManager.isSidebarCompressedToRail
     val navPaneWidth = appState.appConfigs.navPaneWidth
     val detailsPaneWidth = appState.appConfigs.detailsPaneWidth
 
-    // Show permanent collapsible sidebar on Tablet & DeX when not collapsed and not in video fullscreen
-    val showPermanentSidebar = screenSize != ScreenSize.SMALL &&
+    val showPermanentSidebar = !isMobileScreen &&
         !isWideSidebarCollapsed &&
         !appState.isVideoFullScreen
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+    val targetSidebarWidth = if (isSidebarCompressedToRail) {
+        56.dp.scaled(uiScale)
+    } else {
+        val maxExpandedWidth = if (screenSize == ScreenSize.MEDIUM) 216.dp else 310.dp
+        navPaneWidth.coerceIn(188.dp, maxExpandedWidth).scaled(uiScale)
+    }
+    val animatedSidebarWidth by animateDpAsState(
+        targetValue = targetSidebarWidth,
+        animationSpec = tween(180),
+        label = "SidebarWidthAnimation"
+    )
+
+    val isSpecialPageOrEditor = appState.libraryItem == LibraryItem.FtpServer ||
+        appState.libraryItem == LibraryItem.VibeArea ||
+        appState.libraryItem == LibraryItem.ExternalFtp ||
+        appState.viewingFile != null ||
+        appState.isPreviewFullScreen
+
+    val tabNames by remember(tabs) { derivedStateOf { tabs.map { it.currentName } } }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Left Full-Height Sidebar on Tablet & Desktop (Seamless outer surfaceContainer chrome)
+        AnimatedVisibility(
+            visible = showPermanentSidebar,
+            enter = expandHorizontally(animationSpec = tween(200)) + fadeIn(animationSpec = tween(180)),
+            exit = shrinkHorizontally(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
         ) {
-            // Single Unified Navigation Pane on Tablet & DeX (Collapsible)
-            AnimatedVisibility(
-                visible = showPermanentSidebar,
-                enter = expandHorizontally(animationSpec = tween(200)) + fadeIn(animationSpec = tween(180)),
-                exit = shrinkHorizontally(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150))
-            ) {
-                Row(modifier = Modifier.fillMaxHeight()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
-                    ) {
-                        PermanentDrawerSheet(
-                            modifier = Modifier
-                                .width(navPaneWidth)
-                                .fillMaxHeight(),
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            drawerShape = RoundedCornerShape(16.dp),
-                            drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        ) {
-                            NavigationPane(
-                                appState = appState,
-                                onItemSelected = { section ->
-                                    navigateToSection(
-                                        appState,
-                                        context,
-                                        section
-                                    )
-                                },
-                                onSafItemSelected = { appState.navigateTo(null, it) },
-                                onAddStorageClick = onAddStorage,
-                                onAddNetworkClick = onAddNetwork,
-                                onEditNetworkClick = onEditNetwork,
-                                onNavigate = {}
+            Row(modifier = Modifier.fillMaxHeight()) {
+                Surface(
+                    modifier = Modifier
+                        .width(animatedSidebarWidth)
+                        .fillMaxHeight(),
+                    color = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    NavigationPane(
+                        appState = appState,
+                        onItemSelected = { section ->
+                            navigateToSection(
+                                appState,
+                                context,
+                                section
                             )
-                        }
-                    }
+                        },
+                        onSafItemSelected = { appState.navigateTo(null, it) },
+                        onAddStorageClick = onAddStorage,
+                        onAddNetworkClick = onAddNetwork,
+                        onEditNetworkClick = onEditNetwork,
+                        onNavigate = { SettingsManager.setWideSidebarCollapsed(true) },
+                        isCompressedRail = isSidebarCompressedToRail,
+                        onToggleCompressRail = { SettingsManager.toggleSidebarCompressedToRail(context) }
+                    )
+                }
+                if (!isSidebarCompressedToRail) {
                     VerticalResizeHandle(
                         showDivider = false,
                         onResize = { delta ->
-                            appState.appConfigs.navPaneWidth = (appState.appConfigs.navPaneWidth + delta).coerceIn(200.dp, 300.dp)
+                            val maxAllowed = if (screenSize == ScreenSize.MEDIUM) 240.dp else 310.dp
+                            appState.appConfigs.navPaneWidth =
+                                (appState.appConfigs.navPaneWidth + delta).coerceIn(188.dp, maxAllowed)
                             appState.appConfigs.savePaneWidths()
                         }
                     )
                 }
             }
+        }
 
-            // Main Content Area with Smooth Transitions
-            Box(modifier = Modifier.weight(1f)) {
-                val contentKey = remember(
-                    appState.viewingFile?.absolutePath,
-                    appState.openInEditMode,
-                    appState.libraryItem,
-                    appState.activeEditorToolId
-                ) {
-                    when {
-                        appState.viewingFile != null -> "viewer:${appState.viewingFile?.absolutePath}:${appState.openInEditMode}"
-                        appState.libraryItem == LibraryItem.FtpServer -> "ftp_server"
-                        appState.libraryItem == LibraryItem.VibeArea -> "vibe_area:${appState.activeEditorToolId}"
-                        appState.libraryItem == LibraryItem.ExternalFtp -> "external_ftp"
-                        else -> "explorer_files"
-                    }
-                }
+        // Right Column: TabBar across top + Smooth Circular-Cornered Workspace Sheet below
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            if (!appState.isVideoFullScreen && !isFullScreenTabHidden && !isSingleAppWindow) {
+                TabBar(
+                    tabs = tabNames,
+                    selectedTabIndex = selectedTabIndex,
+                    onTabSelected = onTabSelected,
+                    onAddTab = onAddTab,
+                    onCloseTab = onCloseTab,
+                    onMenuClick = onMenuClick,
+                    showSidebarExpandButton = isMobileScreen || !showPermanentSidebar,
+                    appState = appState
+                )
+            }
 
-                AnimatedContent(
-                    targetState = contentKey,
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
-                    },
-                    label = "ExplorerMainContentTransition"
-                ) { stateKey ->
-                    when {
-                        stateKey.startsWith("viewer:") && appState.viewingFile != null -> {
-                            com.troikoss.continuum_explorer.ui.components.ViewOnlyFileViewer(
-                                file = appState.viewingFile!!,
-                                appState = appState,
-                                startInEditMode = appState.openInEditMode,
-                                onClose = { appState.closeViewerOrReturnToOrigin() },
-                                onMenuClick = onMenuClick,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        stateKey == "ftp_server" -> com.troikoss.continuum_explorer.ui.components.FtpServerSettingsPanel(
-                            appState = appState,
-                            onMenuClick = onMenuClick
+            // Smooth Circular-Cornered Inner Workspace Sheet matching the reference screenshot
+            val sheetShape = if (appState.isVideoFullScreen) {
+                RoundedCornerShape(0.dp)
+            } else if (isMobileScreen) {
+                RoundedCornerShape(
+                    topStart = 24.dp,
+                    topEnd = 24.dp,
+                    bottomStart = 18.dp,
+                    bottomEnd = 18.dp
+                )
+            } else {
+                RoundedCornerShape(
+                    topStart = 26.dp,
+                    topEnd = 26.dp,
+                    bottomStart = 20.dp,
+                    bottomEnd = 20.dp
+                )
+            }
+
+            val sheetModifier = if (appState.isVideoFullScreen) {
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            } else if (isMobileScreen) {
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
+            } else {
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (showPermanentSidebar) 0.dp else 8.dp,
+                        end = 8.dp,
+                        bottom = 8.dp
+                    )
+            }
+
+            Surface(
+                modifier = sheetModifier.clip(sheetShape),
+                shape = sheetShape,
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!appState.isVideoFullScreen && !isSpecialPageOrEditor) {
+                        TopBar(
+                            onMenuClick = onMenuClick,
+                            appState = appState
                         )
-                        stateKey.startsWith("vibe_area:") -> {
-                            when (appState.activeEditorToolId) {
-                                "file_converter" -> {
-                                    com.troikoss.continuum_explorer.ui.converter.FileConverterScreen(
-                                        appState = appState,
-                                        onBack = {
-                                            if (appState.isDedicatedViewerTab && appState.onCloseCurrentTabAndReturnToOrigin != null) {
-                                                appState.onCloseCurrentTabAndReturnToOrigin?.invoke()
-                                            } else {
-                                                appState.activeEditorToolId = null
-                                                appState.activeEditorToolTitle = null
-                                            }
-                                        },
-                                        onMenuClick = onMenuClick,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                        if (SettingsManager.isCommandBarVisible.value) {
+                            CommandBar(appState = appState)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        // Main Content Area with Smooth Transitions
+                        Box(modifier = Modifier.weight(1f)) {
+                            val contentKey = remember(
+                                appState.viewingFile?.absolutePath,
+                                appState.openInEditMode,
+                                appState.libraryItem,
+                                appState.activeEditorToolId
+                            ) {
+                                when {
+                                    appState.viewingFile != null -> "viewer:${appState.viewingFile?.absolutePath}:${appState.openInEditMode}"
+                                    appState.libraryItem == LibraryItem.FtpServer -> "ftp_server"
+                                    appState.libraryItem == LibraryItem.VibeArea -> "vibe_area:${appState.activeEditorToolId}"
+                                    appState.libraryItem == LibraryItem.ExternalFtp -> "external_ftp"
+                                    else -> "explorer_files"
                                 }
-                                null -> {
-                                    com.troikoss.continuum_explorer.ui.components.VibeAreaScreen(
+                            }
+
+                            AnimatedContent(
+                                targetState = contentKey,
+                                transitionSpec = {
+                                    fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(140))
+                                },
+                                label = "ExplorerMainContentTransition"
+                            ) { stateKey ->
+                                when {
+                                    stateKey.startsWith("viewer:") && appState.viewingFile != null -> {
+                                        com.troikoss.continuum_explorer.ui.components.ViewOnlyFileViewer(
+                                            file = appState.viewingFile!!,
+                                            appState = appState,
+                                            startInEditMode = appState.openInEditMode,
+                                            onClose = { appState.closeViewerOrReturnToOrigin() },
+                                            onMenuClick = onMenuClick,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    stateKey == "ftp_server" -> com.troikoss.continuum_explorer.ui.components.FtpServerSettingsPanel(
                                         appState = appState,
                                         onMenuClick = onMenuClick
                                     )
-                                }
-                                else -> {
-                                    com.troikoss.continuum_explorer.ui.editor.EditorContainer(
-                                        editorToolId = appState.activeEditorToolId,
+                                    stateKey.startsWith("vibe_area:") -> {
+                                        when (appState.activeEditorToolId) {
+                                            "file_converter" -> {
+                                                com.troikoss.continuum_explorer.ui.converter.FileConverterScreen(
+                                                    appState = appState,
+                                                    onBack = {
+                                                        if (appState.isDedicatedViewerTab && appState.onCloseCurrentTabAndReturnToOrigin != null) {
+                                                            appState.onCloseCurrentTabAndReturnToOrigin?.invoke()
+                                                        } else {
+                                                            appState.activeEditorToolId = null
+                                                            appState.activeEditorToolTitle = null
+                                                        }
+                                                    },
+                                                    onMenuClick = onMenuClick,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            null -> {
+                                                com.troikoss.continuum_explorer.ui.components.VibeAreaScreen(
+                                                    appState = appState,
+                                                    onMenuClick = onMenuClick
+                                                )
+                                            }
+                                            else -> {
+                                                com.troikoss.continuum_explorer.ui.editor.EditorContainer(
+                                                    editorToolId = appState.activeEditorToolId,
+                                                    appState = appState,
+                                                    onMenuClick = onMenuClick,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                    stateKey == "external_ftp" -> com.troikoss.continuum_explorer.ui.components.ExternalFtpViewerPanel(
                                         appState = appState,
-                                        onMenuClick = onMenuClick,
-                                        modifier = Modifier.fillMaxSize()
+                                        onMenuClick = onMenuClick
                                     )
+                                    else -> FileContent(appState = appState)
                                 }
                             }
                         }
-                        stateKey == "external_ftp" -> com.troikoss.continuum_explorer.ui.components.ExternalFtpViewerPanel(
-                            appState = appState,
-                            onMenuClick = onMenuClick
-                        )
-                        else -> FileContent(appState = appState)
+
+                        // Homepage Quick Preview Area (ViewAreaWindow on the right side)
+                        if (appState.viewingFile == null && appState.isPreviewPaneVisible && !appState.isPreviewFullScreen) {
+                            VerticalResizeHandle(
+                                showDivider = false,
+                                onResize = { delta ->
+                                    appState.previewPaneWidth =
+                                        (appState.previewPaneWidth - delta).coerceIn(280.dp, 800.dp)
+                                }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(appState.previewPaneWidth)
+                                    .padding(start = 8.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(12.dp))
+                            ) {
+                                WorkspacePreviewPane(appState = appState)
+                            }
+                        }
+
+                        // Details Pane
+                        if (appState.viewingFile == null && !appState.isPreviewPaneVisible && screenSize == ScreenSize.LARGE && SettingsManager.detailsMode.value == DetailsMode.PANE) {
+                            VerticalResizeHandle(
+                                showDivider = false,
+                                onResize = { delta ->
+                                    appState.appConfigs.detailsPaneWidth =
+                                        (appState.appConfigs.detailsPaneWidth - delta).coerceIn(200.dp, 300.dp)
+                                    appState.appConfigs.savePaneWidths()
+                                }
+                            )
+                            DetailsPane(
+                                appState = appState,
+                                modifier = Modifier
+                                    .width(detailsPaneWidth)
+                                    .padding(start = 8.dp)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
+
+                    // Details Bar (Bottom) - Borderless Material 3 tonal separation
+                    if (appState.viewingFile == null && screenSize == ScreenSize.LARGE && SettingsManager.detailsMode.value == DetailsMode.BAR) {
+                        DetailsBar(appState = appState)
                     }
                 }
             }
-
-            // Homepage Quick Preview Area (ViewAreaWindow on the right side)
-            if (appState.viewingFile == null && appState.isPreviewPaneVisible && !appState.isPreviewFullScreen) {
-                VerticalResizeHandle(
-                    showDivider = false,
-                    onResize = { delta ->
-                        appState.previewPaneWidth =
-                            (appState.previewPaneWidth - delta).coerceIn(280.dp, 800.dp)
-                    }
-                )
-                Box(
-                    modifier = Modifier
-                        .width(appState.previewPaneWidth)
-                        .padding(start = 8.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(12.dp))
-                ) {
-                    WorkspacePreviewPane(appState = appState)
-                }
-            }
-
-            // Details Pane
-            if (appState.viewingFile == null && !appState.isPreviewPaneVisible && screenSize == ScreenSize.LARGE && SettingsManager.detailsMode.value == DetailsMode.PANE) {
-                VerticalResizeHandle(
-                    showDivider = false,
-                    onResize = { delta ->
-                        appState.appConfigs.detailsPaneWidth =
-                            (appState.appConfigs.detailsPaneWidth - delta).coerceIn(200.dp, 300.dp)
-                        appState.appConfigs.savePaneWidths()
-                    }
-                )
-                DetailsPane(
-                    appState = appState,
-                    modifier = Modifier
-                        .width(detailsPaneWidth)
-                        .padding(start = 8.dp)
-                        .fillMaxHeight()
-                )
-            }
-        }
-
-        // Details Bar (Bottom)
-        if (appState.viewingFile == null && screenSize == ScreenSize.LARGE && SettingsManager.detailsMode.value == DetailsMode.BAR) {
-            HorizontalDivider()
-            DetailsBar(appState = appState)
         }
     }
 }

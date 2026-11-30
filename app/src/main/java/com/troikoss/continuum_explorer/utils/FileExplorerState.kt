@@ -825,14 +825,12 @@ class FileExplorerState(
     @Composable
     fun getScreenSize(): ScreenSize? {
         val configuration = LocalConfiguration.current
-
         val screenWidth = configuration.screenWidthDp
 
         return when {
-            screenWidth > 1000 ->ScreenSize.LARGE
-            screenWidth > 600 -> ScreenSize.MEDIUM
-            screenWidth <= 600 -> ScreenSize.SMALL
-            else -> null
+            screenWidth >= 840 -> ScreenSize.LARGE
+            screenWidth >= 600 -> ScreenSize.MEDIUM
+            else -> ScreenSize.SMALL
         }
     }
 }

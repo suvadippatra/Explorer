@@ -177,7 +177,7 @@ fun HelpDocumentationSection(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        OutlinedTextField(
+        TextField(
             value = searchFilter,
             onValueChange = { searchFilter = it },
             placeholder = {
@@ -203,6 +203,12 @@ fun HelpDocumentationSection(
             },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("help_search_input")
@@ -263,9 +269,11 @@ fun HelpDocumentationSection(
                 }
             }
 
-            OutlinedCard(
+            Card(
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {

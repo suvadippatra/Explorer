@@ -4,6 +4,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +43,7 @@ import com.troikoss.continuum_explorer.utils.FileExplorerState
 import com.troikoss.continuum_explorer.utils.VerticalResizeHandle
 import com.troikoss.continuum_explorer.utils.contextMenuDetector
 
+
 /**
  * Header row for the "Details" view mode. 
  */
@@ -52,62 +55,73 @@ fun DetailsHeader(appState: FileExplorerState, scrollState: ScrollState) {
     val nameColumnWidth = appState.folderConfigs.columnWidths.getOrElse(FileColumnType.NAME) { 210.dp }
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(scrollState)
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .contextMenuDetector(enableLongPress = true, aggressive = true) { offset: Offset ->
-                    columnMenuOffset = with(density) { DpOffset(offset.x.toDp(), offset.y.toDp()) }
-                    showColumnMenu = true
-                },
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
-            Spacer(Modifier.width(34.dp))
-
-            SortableHeaderLabel(
-                label = stringResource(R.string.details_header_name),
-                modifier = Modifier.width(nameColumnWidth),
-                isActive = appState.folderConfigs.sortParams.columnType == FileColumnType.NAME,
-                order = appState.folderConfigs.sortParams.order,
-                onClick = { appState.folderConfigs.toggleSort(FileColumnType.NAME, appState.getCurrentStorageKey()) { appState.refresh() } }
-            )
-
-            appState.folderConfigs.visibleColumns.forEachIndexed { index, column ->
-                val currentWidth = appState.folderConfigs.columnWidths[column.type] ?: column.minWidth
-
-                // Each handle resizes the column to its LEFT:
-                // handle at index 0 → resizes Name; handle at index N → resizes visibleColumns[N-1]
-                val prevColumnType = if (index == 0) FileColumnType.NAME
-                                     else appState.folderConfigs.visibleColumns[index - 1].type
-                val prevMinWidth = if (index == 0) 90.dp
-                                   else appState.folderConfigs.visibleColumns[index - 1].minWidth
-
-                VerticalResizeHandle(
-                    onResize = { delta ->
-                        val w = appState.folderConfigs.columnWidths[prevColumnType] ?: prevMinWidth
-                        appState.folderConfigs.columnWidths[prevColumnType] = (w + delta).coerceIn(70.dp, 800.dp)
-                        appState.folderConfigs.saveColumnWidths(appState.getCurrentStorageKey())
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .contextMenuDetector(enableLongPress = true, aggressive = true) { offset: Offset ->
+                        columnMenuOffset = with(density) { DpOffset(offset.x.toDp(), offset.y.toDp()) }
+                        showColumnMenu = true
                     },
-                    modifier = Modifier.height(22.dp)
-                )
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Spacer(Modifier.width(34.dp))
 
                 SortableHeaderLabel(
-                    label = column.label,
-                    modifier = Modifier
-                        .width(currentWidth)
-                        .padding(start = 6.dp),
-                    isActive = appState.folderConfigs.sortParams.columnType == column.type,
+                    label = stringResource(R.string.details_header_name),
+                    modifier = Modifier.width(nameColumnWidth),
+                    isActive = appState.folderConfigs.sortParams.columnType == FileColumnType.NAME,
                     order = appState.folderConfigs.sortParams.order,
-                    onClick = { appState.folderConfigs.toggleSort(column.type, appState.getCurrentStorageKey()) { appState.refresh() } }
+                    onClick = { appState.folderConfigs.toggleSort(FileColumnType.NAME, appState.getCurrentStorageKey()) { appState.refresh() } }
                 )
+
+                appState.folderConfigs.visibleColumns.forEachIndexed { index, column ->
+                    val currentWidth = appState.folderConfigs.columnWidths[column.type] ?: column.minWidth
+
+                    // Each handle resizes the column to its LEFT:
+                    // handle at index 0 → resizes Name; handle at index N → resizes visibleColumns[N-1]
+                    val prevColumnType = if (index == 0) FileColumnType.NAME
+                                         else appState.folderConfigs.visibleColumns[index - 1].type
+                    val prevMinWidth = if (index == 0) 90.dp
+                                       else appState.folderConfigs.visibleColumns[index - 1].minWidth
+
+                    VerticalResizeHandle(
+                        onResize = { delta ->
+                            val w = appState.folderConfigs.columnWidths[prevColumnType] ?: prevMinWidth
+                            appState.folderConfigs.columnWidths[prevColumnType] = (w + delta).coerceIn(70.dp, 800.dp)
+                            appState.folderConfigs.saveColumnWidths(appState.getCurrentStorageKey())
+                        },
+                        modifier = Modifier.height(22.dp),
+                        showDivider = false
+                    )
+
+                    SortableHeaderLabel(
+                        label = column.label,
+                        modifier = Modifier
+                            .width(currentWidth)
+                            .padding(start = 6.dp),
+                        isActive = appState.folderConfigs.sortParams.columnType == column.type,
+                        order = appState.folderConfigs.sortParams.order,
+                        onClick = { appState.folderConfigs.toggleSort(column.type, appState.getCurrentStorageKey()) { appState.refresh() } }
+                    )
+                }
             }
         }
 
         DropdownMenu(
             expanded = showColumnMenu,
             onDismissRequest = { showColumnMenu = false },
-            offset = columnMenuOffset
+            offset = columnMenuOffset,
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             appState.folderConfigs.extraColumns.forEach { column ->
                 val isVisible = column.type !in appState.folderConfigs.hiddenColumns

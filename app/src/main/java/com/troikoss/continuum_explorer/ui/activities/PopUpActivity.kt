@@ -20,26 +20,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -118,9 +122,8 @@ class PopUpActivity : ComponentActivity() {
                         modifier = Modifier
                             .fillMaxWidth(0.95f)
                             .padding(vertical = 24.dp),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 6.dp
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         val popupType by FileOperationsManager.popupType
                         
@@ -304,8 +307,6 @@ fun PropertiesContent(onClose: () -> Unit) {
                     Text(stringResource(R.string.prop_loading_metadata), style = MaterialTheme.typography.bodySmall)
                 }
             } else if (extraRes != null || extraDur != null) {
-                Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
                 if (extraRes != null) PropertyRow(stringResource(R.string.prop_resolution), extraRes!!)
                 if (extraDur != null) PropertyRow(stringResource(R.string.prop_duration), extraDur!!)
@@ -509,7 +510,6 @@ fun ShortcutsContent(onClose: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
-        HorizontalDivider()
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Button(onClick = onClose) {
                 Text(stringResource(R.string.close))
@@ -517,6 +517,16 @@ fun ShortcutsContent(onClose: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun popUpTextFieldColors() = TextFieldDefaults.colors(
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+    focusedIndicatorColor = Color.Transparent,
+    unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent
+)
 
 
 
@@ -563,11 +573,13 @@ fun ArchiveOptionsContent(onClose: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(16.dp))
 
-        OutlinedTextField(
+        TextField(
             value = nameState,
             onValueChange = { nameState = it },
             label = { Text(stringResource(R.string.archive_name)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onConfirm() })
@@ -581,12 +593,14 @@ fun ArchiveOptionsContent(onClose: () -> Unit) {
             onExpandedChange = { expCompMethod = !expCompMethod },
             modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedTextField(
+            TextField(
                 value = compressionMethod.name,
                 onValueChange = {},
                 readOnly = true,
                 label = { Text(stringResource(R.string.archive_comp_method)) },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expCompMethod) },
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
             )
             ExposedDropdownMenu(
@@ -613,13 +627,15 @@ fun ArchiveOptionsContent(onClose: () -> Unit) {
             onExpandedChange = { expCompLevel = !expCompLevel },
             modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedTextField(
+            TextField(
                 value = compressionLevel.name,
                 onValueChange = {},
                 readOnly = true,
                 enabled = compressionMethod == CompressionMethod.DEFLATE,
                 label = { Text(stringResource(R.string.archive_comp_level)) },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expCompLevel) },
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
             )
             ExposedDropdownMenu(
@@ -646,12 +662,14 @@ fun ArchiveOptionsContent(onClose: () -> Unit) {
             onExpandedChange = { expEncMethod = !expEncMethod },
             modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedTextField(
+            TextField(
                 value = encryptionMethod.name,
                 onValueChange = {},
                 readOnly = true,
                 label = { Text(stringResource(R.string.archive_enc_method)) },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expEncMethod) },
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
             )
             ExposedDropdownMenu(
@@ -672,11 +690,13 @@ fun ArchiveOptionsContent(onClose: () -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         if (encryptionMethod != EncryptionMethod.NONE) {
-            OutlinedTextField(
+            TextField(
                 value = password,
                 onValueChange = { password = it },
                 label = { Text(stringResource(R.string.archive_password)) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -756,9 +776,7 @@ fun ExtractOptionsContent(onClose: () -> Unit) {
             )
         }
         
-        Spacer(modifier = Modifier.height(8.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(
@@ -823,11 +841,13 @@ fun PasswordInputContent(onClose: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium
         )
         Spacer(modifier = Modifier.height(16.dp))
-        OutlinedTextField(
+        TextField(
             value = password,
             onValueChange = { password = it },
             label = { Text(stringResource(R.string.archive_password)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -885,11 +905,13 @@ fun InputContent(onClose: () -> Unit) {
     Column(modifier = Modifier.padding(16.dp)) {
         Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(16.dp))
-        OutlinedTextField(
+        TextField(
             value = textState,
             onValueChange = { textState = it },
             label = { Text(stringResource(R.string.archive_name)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onConfirm() })
@@ -1117,12 +1139,12 @@ fun ProgressContent (onClose: () -> Unit) {
     Column(modifier = Modifier.padding(16.dp)) {
         Text(text = FileOperationsManager.getTitleText(context), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(16.dp))
-        Box(modifier = Modifier.fillMaxWidth().height(18.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant)) {
-            Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
-        }
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(10.dp),
+            strokeCap = StrokeCap.Round
+        )
         Spacer(modifier = Modifier.height(16.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(8.dp))
         DetailRow(label = stringResource(R.string.prop_name), value = currentFileName)
         DetailRow(label = stringResource(R.string.op_time_remaining), value = timeString)
         DetailRow(label = stringResource(R.string.op_items_remaining), value = "$itemsRemaining ($sizeRemainingString)")
@@ -1243,12 +1265,14 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
             onExpandedChange = { expProtocol = !expProtocol },
             modifier = Modifier.fillMaxWidth()
         ) {
-            OutlinedTextField(
+            TextField(
                 value = protocol.name.replace('_', ' '),
                 onValueChange = {},
                 readOnly = true,
                 label = { Text(stringResource(R.string.nav_network_protocol)) },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expProtocol) },
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
             )
             ExposedDropdownMenu(
@@ -1269,18 +1293,20 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
         }
         Spacer(modifier = Modifier.height(12.dp))
 
-        OutlinedTextField(
+        TextField(
             value = displayName,
             onValueChange = { displayName = it; displayNameEdited = true },
             label = { Text(stringResource(R.string.nav_network_display_name)) },
             placeholder = { Text(stringResource(R.string.placeholder_display_name), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
         )
 
         Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
+        TextField(
             value = host,
             onValueChange = {
                 host = it
@@ -1289,34 +1315,42 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
             label = { Text(stringResource(R.string.nav_network_host)) },
             placeholder = { Text(stringResource(R.string.placeholder_host), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
         )
         Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
+        TextField(
             value = port,
             onValueChange = { port = it },
             label = { Text(stringResource(R.string.nav_network_port)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next)
         )
         Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
+        TextField(
             value = username,
             onValueChange = { username = it },
             label = { Text(stringResource(R.string.nav_network_username)) },
-                placeholder = { Text(if (isFtp) stringResource(R.string.placeholder_anonymous) else stringResource(R.string.placeholder_username), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
+            placeholder = { Text(if (isFtp) stringResource(R.string.placeholder_anonymous) else stringResource(R.string.placeholder_username), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
         )
         Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
+        TextField(
             value = password,
             onValueChange = { password = it },
             label = { Text(stringResource(R.string.nav_network_password)) },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { showPassword = !showPassword }) {
@@ -1331,21 +1365,25 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
         )
         if (isSftp) {
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
+            TextField(
                 value = sftpPrivateKeyUri,
                 onValueChange = { sftpPrivateKeyUri = it },
                 label = { Text(stringResource(R.string.label_private_key_uri)) },
                 placeholder = { Text(stringResource(R.string.placeholder_private_key_uri), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
             )
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
+            TextField(
                 value = sftpPrivateKeyPassphrase,
                 onValueChange = { sftpPrivateKeyPassphrase = it },
                 label = { Text(stringResource(R.string.label_private_key_passphrase)) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 visualTransformation = if (showSftpKeyPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showSftpKeyPassphrase = !showSftpKeyPassphrase }) {
@@ -1359,13 +1397,15 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
             )
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
+            TextField(
                 value = sftpPrivateKey,
                 onValueChange = { sftpPrivateKey = it },
                 label = { Text(stringResource(R.string.label_private_key_text)) },
                 placeholder = { Text(stringResource(R.string.placeholder_private_key_text), color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
                 singleLine = false,
                 minLines = 4,
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 visualTransformation = if (showPastedPrivateKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showPastedPrivateKey = !showPastedPrivateKey }) {
@@ -1381,23 +1421,27 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
         }
         if (isSmb) {
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
+            TextField(
                 value = smbDomain,
                 onValueChange = { smbDomain = it },
                 label = { Text(stringResource(R.string.label_domain)) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
             )
         }
         Spacer(modifier = Modifier.height(12.dp))
-        OutlinedTextField(
+        TextField(
             value = remotePath,
             onValueChange = { remotePath = it },
             label = { Text(stringResource(R.string.nav_network_remote_path)) },
             placeholder = { Text(remotePathPlaceholder, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)) },
             supportingText = remotePathHint?.let { hint -> { Text(hint, style = MaterialTheme.typography.bodySmall) } },
             singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = popUpTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (displayName.isNotBlank()) onSave() })
@@ -1414,11 +1458,13 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
             }
         }
         if (isWebDav) {
-            OutlinedTextField(
+            TextField(
                 value = rootUrl,
                 onValueChange = { rootUrl = it },
                 label = { Text(stringResource(R.string.nav_network_root_url)) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = popUpTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
             )
@@ -1435,7 +1481,7 @@ fun NetworkConnectionContent(onClose: () -> Unit) {
             Spacer(modifier = Modifier.height(8.dp))
             val canTest = (host.isNotBlank() || rootUrl.isNotBlank()) && !isTesting
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         isTesting = true
                         testResult = null

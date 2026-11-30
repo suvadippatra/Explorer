@@ -23,6 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
 
 /**
  * Shared Ultra-Clean Tonal Flat Material 3 Desktop Chrome Primitives.
@@ -32,13 +34,14 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun SingleRowCommandBar(
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
     showBottomHairline: Boolean = true,
     navigationContent: @Composable RowScope.() -> Unit = {},
     titleContent: @Composable RowScope.() -> Unit = {},
     centerContent: @Composable RowScope.() -> Unit = {},
     actionsContent: @Composable RowScope.() -> Unit = {}
 ) {
+    val uiScale = LocalUiScale.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -47,7 +50,7 @@ fun SingleRowCommandBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(46.dp.scaled(uiScale))
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -100,6 +103,7 @@ fun SlimStatusStrip(
     modifier: Modifier = Modifier,
     centerContent: (@Composable RowScope.() -> Unit)? = null
 ) {
+    val uiScale = LocalUiScale.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -112,14 +116,14 @@ fun SlimStatusStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp)
+                .height(26.dp.scaled(uiScale))
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = leftText,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = (11f * uiScale).sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -140,7 +144,7 @@ fun SlimStatusStrip(
                 Text(
                     text = rightText,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
+                        fontSize = (11f * uiScale).sp,
                         fontFamily = FontFamily.Monospace
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -176,11 +180,12 @@ fun TonalSearchPill(
     modifier: Modifier = Modifier,
     testTagName: String = "tonal_search_pill"
 ) {
+    val uiScale = LocalUiScale.current
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
-            .height(32.dp)
+            .height(32.dp.scaled(uiScale))
             .testTag(testTagName)
     ) {
         Row(
@@ -194,7 +199,7 @@ fun TonalSearchPill(
                 imageVector = Icons.Default.Search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier.size(15.dp.scaled(uiScale))
             )
             Box(
                 modifier = Modifier.weight(1f),
@@ -203,7 +208,7 @@ fun TonalSearchPill(
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = (12f * uiScale).sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -214,7 +219,7 @@ fun TonalSearchPill(
                     onValueChange = onValueChange,
                     singleLine = true,
                     textStyle = TextStyle(
-                        fontSize = 12.sp,
+                        fontSize = (12f * uiScale).sp,
                         color = MaterialTheme.colorScheme.onSurface
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -224,13 +229,13 @@ fun TonalSearchPill(
             if (value.isNotEmpty()) {
                 IconButton(
                     onClick = { onValueChange("") },
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(20.dp.scaled(uiScale))
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Clear",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
+                        modifier = Modifier.size(14.dp.scaled(uiScale))
                     )
                 }
             }
@@ -254,11 +259,12 @@ fun TonalFloatingFindOverlay(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val uiScale = LocalUiScale.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = modifier
-            .widthIn(min = 270.dp, max = 360.dp)
+            .widthIn(min = 270.dp.scaled(uiScale), max = 360.dp.scaled(uiScale))
             .shadow(8.dp, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .testTag("floating_find_overlay")
@@ -282,7 +288,7 @@ fun TonalFloatingFindOverlay(
                     Text(
                         text = matchCountLabel,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
+                            fontSize = (10f * uiScale).sp,
                             fontFamily = FontFamily.Monospace
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -291,23 +297,23 @@ fun TonalFloatingFindOverlay(
                 if (onFindNext != null) {
                     IconButton(
                         onClick = onFindNext,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(28.dp.scaled(uiScale))
                     ) {
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = "Next",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(18.dp.scaled(uiScale))
                         )
                     }
                 }
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(28.dp.scaled(uiScale))
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(16.dp.scaled(uiScale))
                     )
                 }
             }
@@ -321,7 +327,7 @@ fun TonalFloatingFindOverlay(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .weight(1f)
-                        .height(32.dp)
+                        .height(32.dp.scaled(uiScale))
                 ) {
                     Box(
                         modifier = Modifier
@@ -332,7 +338,7 @@ fun TonalFloatingFindOverlay(
                         if (replaceQuery.isEmpty()) {
                             Text(
                                 text = "Replace",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = (12f * uiScale).sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 maxLines = 1
                             )
@@ -342,7 +348,7 @@ fun TonalFloatingFindOverlay(
                             onValueChange = onReplaceChange,
                             singleLine = true,
                             textStyle = TextStyle(
-                                fontSize = 12.sp,
+                                fontSize = (12f * uiScale).sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -354,10 +360,14 @@ fun TonalFloatingFindOverlay(
                 FilledTonalButton(
                     onClick = onReplaceAll,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(32.dp),
+                    modifier = Modifier.height(32.dp.scaled(uiScale)),
                     shape = RoundedCornerShape(999.dp)
                 ) {
-                    Text("All", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "All",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = (11f * uiScale).sp),
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }

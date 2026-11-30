@@ -60,11 +60,18 @@ fun BatchRenameDialog(
         }
     }
 
+    val tonalInputColors = TextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+        disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+    )
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(4.dp)
@@ -102,23 +109,25 @@ fun BatchRenameDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TextField(
                         value = prefix,
                         onValueChange = { prefix = it },
                         label = { Text("Prefix", style = MaterialTheme.typography.bodySmall) },
                         placeholder = { Text("e.g. Photo_") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
+                        colors = tonalInputColors,
                         modifier = Modifier.weight(1f)
                     )
 
-                    OutlinedTextField(
+                    TextField(
                         value = suffix,
                         onValueChange = { suffix = it },
                         label = { Text("Suffix", style = MaterialTheme.typography.bodySmall) },
                         placeholder = { Text("e.g. _vacation") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
+                        colors = tonalInputColors,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -139,22 +148,24 @@ fun BatchRenameDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
+                        TextField(
                             value = startNumberInput,
                             onValueChange = { startNumberInput = it },
                             label = { Text("Start At", style = MaterialTheme.typography.bodySmall) },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
+                            colors = tonalInputColors,
                             modifier = Modifier.weight(1f)
                         )
 
-                        OutlinedTextField(
+                        TextField(
                             value = numberPaddingInput,
                             onValueChange = { numberPaddingInput = it },
                             label = { Text("Digits Padding", style = MaterialTheme.typography.bodySmall) },
                             placeholder = { Text("3 -> 001") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
+                            colors = tonalInputColors,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -169,8 +180,8 @@ fun BatchRenameDialog(
 
                 // Preview list
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 160.dp)

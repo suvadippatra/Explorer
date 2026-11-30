@@ -422,17 +422,11 @@ fun FtpServerSettingsPanel(
             isRunning -> cs.onSurface
             else -> cs.onSurfaceVariant
         }
-        val border = when {
-            isRunning -> BorderStroke(1.dp, liveGreen.copy(alpha = if (selected) 0.7f else 0.45f))
-            selected -> BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.45f))
-            else -> null
-        }
 
         Surface(
             onClick = onClick,
             shape = RoundedCornerShape(12.dp),
             color = bgColor,
-            border = border,
             modifier = modifier
                 .heightIn(min = 48.dp)
                 .testTag(testTag)
@@ -536,10 +530,12 @@ fun FtpServerSettingsPanel(
 
     @Composable
     fun HostingTopBar(isWide: Boolean) {
+        val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
         SingleRowCommandBar(
             navigationContent = {
-                val showMenuIcon = appState.getScreenSize() == ScreenSize.SMALL ||
-                    SettingsManager.isWideSidebarCollapsed.value
+                val showMenuIcon = isFullScreenTabHidden &&
+                    (appState.getScreenSize() == ScreenSize.SMALL ||
+                        SettingsManager.isWideSidebarCollapsed.value)
                 if (showMenuIcon) {
                     IconButton(
                         onClick = onMenuClick,

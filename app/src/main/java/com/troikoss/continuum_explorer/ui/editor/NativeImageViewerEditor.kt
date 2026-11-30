@@ -459,7 +459,7 @@ fun NativeImageViewerEditor(
             onDismissRequest = { showAddTextDialog = false },
             title = { Text("Add Text Overlay", fontWeight = FontWeight.Bold) },
             text = {
-                OutlinedTextField(
+                TextField(
                     value = newOverlayText,
                     onValueChange = { newOverlayText = it },
                     label = { Text("Overlay Text") },
@@ -474,6 +474,12 @@ fun NativeImageViewerEditor(
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
             },

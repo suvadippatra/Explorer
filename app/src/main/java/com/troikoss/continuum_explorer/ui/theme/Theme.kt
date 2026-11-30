@@ -13,12 +13,19 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.troikoss.continuum_explorer.managers.SettingsManager
 import com.troikoss.continuum_explorer.managers.ThemeMode
+
+val LocalUiScale = compositionLocalOf { 1.0f }
+
+fun Dp.scaled(scale: Float): Dp = (this.value * scale).dp
 
 private val DarkColorScheme = darkColorScheme(
     primary = Purple80,
@@ -73,6 +80,8 @@ fun FileExplorerTheme(
 ) {
     val themeMode = SettingsManager.themeMode.value
     val selectedFont = SettingsManager.appFontFamily.value
+    val uiScalePercent = SettingsManager.uiScalePercent.value.coerceIn(85, 130)
+    val uiScale = uiScalePercent / 100f
     val isSystemDark = isSystemInDarkTheme()
 
     val darkTheme = when (themeMode) {
@@ -103,9 +112,9 @@ fun FileExplorerTheme(
             Shapes(
                 extraSmall = RoundedCornerShape(6.dp),
                 small = RoundedCornerShape(10.dp),
-                medium = RoundedCornerShape(12.dp),
-                large = RoundedCornerShape(16.dp),
-                extraLarge = RoundedCornerShape(20.dp)
+                medium = RoundedCornerShape(14.dp),
+                large = RoundedCornerShape(20.dp),
+                extraLarge = RoundedCornerShape(26.dp)
             )
         } else {
             Shapes(
@@ -113,7 +122,7 @@ fun FileExplorerTheme(
                 small = RoundedCornerShape(12.dp),
                 medium = RoundedCornerShape(16.dp),
                 large = RoundedCornerShape(20.dp),
-                extraLarge = RoundedCornerShape(24.dp)
+                extraLarge = RoundedCornerShape(26.dp)
             )
         }
     }
@@ -137,10 +146,12 @@ fun FileExplorerTheme(
         onDispose {}
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = activeTypography,
-        shapes = activeShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalUiScale provides uiScale) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = activeTypography,
+            shapes = activeShapes,
+            content = content
+        )
+    }
 }

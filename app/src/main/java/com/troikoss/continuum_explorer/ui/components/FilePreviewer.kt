@@ -489,7 +489,7 @@ fun FilePreviewer(
                                 ) {
                                     Text("Open in Tab", fontSize = 11.sp)
                                 }
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { appState?.viewingFile = file },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                     modifier = Modifier.height(30.dp)
@@ -791,7 +791,7 @@ fun FilePreviewer(
                 }
 
                 // Share Button
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         shareFiles(context, coroutineScope, listOf(file))
                     },
@@ -803,7 +803,7 @@ fun FilePreviewer(
                 }
 
                 // Copy Button
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { showCopyDialog = true },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
@@ -813,7 +813,7 @@ fun FilePreviewer(
                 }
 
                 // Move Button
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { showMoveDialog = true },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
@@ -823,9 +823,12 @@ fun FilePreviewer(
                 }
 
                 // Move to Bin Button
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = { showDeleteConfirmDialog = true },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -834,10 +837,7 @@ fun FilePreviewer(
                 }
             }
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            Spacer(modifier = Modifier.height(8.dp))
 
             // File Details Section
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {

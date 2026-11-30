@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -253,31 +254,34 @@ fun MiniAppLandingScreen(
         )
     }
 
+    val uiScale = com.troikoss.continuum_explorer.ui.theme.LocalUiScale.current
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
         val containerWidth = maxWidth
-        val isDesktop = containerWidth >= 680.dp
-        val isNarrow = containerWidth < 520.dp
+        val isDesktop = containerWidth >= 580.dp
+        val isNarrow = containerWidth < 500.dp
+        val leftRailWidth = if (containerWidth >= 720.dp) 268.dp else 232.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Single 48dp Command Bar
+            // Single 46dp Command Bar
             SingleRowCommandBar(
                 modifier = Modifier.testTag("studio_landing_command_bar"),
                 navigationContent = {
                     IconButton(
                         onClick = onBackToSuite,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size((36f * uiScale).dp)
                             .testTag("studio_landing_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to Suite",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size((20f * uiScale).dp)
                         )
                     }
                 },
@@ -296,21 +300,21 @@ fun MiniAppLandingScreen(
                         IconButton(
                             onClick = { showFilePicker = true },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size((36f * uiScale).dp)
                                 .testTag("studio_landing_open_button")
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "Open", modifier = Modifier.size(19.dp))
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Open", modifier = Modifier.size((19f * uiScale).dp))
                         }
                     } else {
                         FilledTonalButton(
                             onClick = { showFilePicker = true },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height((32f * uiScale).dp)
                                 .testTag("studio_landing_open_button"),
                             shape = RoundedCornerShape(999.dp)
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size((15f * uiScale).dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Open", style = MaterialTheme.typography.labelMedium)
                         }
@@ -319,27 +323,29 @@ fun MiniAppLandingScreen(
                     IconButton(
                         onClick = { isGridView = !isGridView },
                         modifier = Modifier
-                            .size(36.dp)
+                            .size((36f * uiScale).dp)
                             .testTag("studio_landing_view_toggle")
                     ) {
                         Icon(
                             imageVector = if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
                             contentDescription = if (isGridView) "Table View" else "Grid View",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size((19f * uiScale).dp)
                         )
                     }
 
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size((36f * uiScale).dp)
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(19.dp))
+                            Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size((19f * uiScale).dp))
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false }
+                            onDismissRequest = { showOverflowMenu = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             DropdownMenuItem(
                                 text = { Text("Save Folder") },
@@ -367,17 +373,17 @@ fun MiniAppLandingScreen(
                 }
             )
 
-            // Main Workspace: 2-Pane Desktop Start Layout vs Single-Column Mobile Layout
+            // Main Workspace: 2-Pane Desktop/Tablet Start Layout vs Single-Column Mobile Layout
             if (isDesktop) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    // Left 268dp Tonal Template & Inline-Create Rail
+                    // Left Adaptive Tonal Template & Inline-Create Rail
                     Column(
                         modifier = Modifier
-                            .width(268.dp)
+                            .width(leftRailWidth)
                             .fillMaxHeight()
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
                             .padding(16.dp)
@@ -391,12 +397,19 @@ fun MiniAppLandingScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        OutlinedTextField(
+                        TextField(
                             value = newFileName,
                             onValueChange = { newFileName = it },
                             placeholder = { Text("File name") },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent
+                            ),
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -592,12 +605,19 @@ fun MiniAppLandingScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    OutlinedTextField(
+                                    TextField(
                                         value = newFileName,
                                         onValueChange = { newFileName = it },
                                         placeholder = { Text("File name") },
                                         singleLine = true,
                                         shape = RoundedCornerShape(10.dp),
+                                        colors = TextFieldDefaults.colors(
+                                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            focusedIndicatorColor = Color.Transparent,
+                                            unfocusedIndicatorColor = Color.Transparent,
+                                            disabledIndicatorColor = Color.Transparent
+                                        ),
                                         modifier = Modifier.weight(1f)
                                     )
                                     Button(

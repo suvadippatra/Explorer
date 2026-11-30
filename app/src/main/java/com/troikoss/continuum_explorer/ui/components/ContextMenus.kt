@@ -66,18 +66,46 @@ import com.troikoss.continuum_explorer.model.ViewMode
 import com.troikoss.continuum_explorer.utils.*
 
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+
 @Composable
 private fun CtrlShortcut(key: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            painter = painterResource(id = R.drawable.ic_control),
-            contentDescription = null,
-            modifier = Modifier.size(12.dp)
-        )
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_control),
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "+ $key",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuShortcutBadge(label: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(6.dp)
+    ) {
         Text(
-            text = "+ $key",
+            text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
 }
@@ -112,7 +140,9 @@ fun ItemContextMenu(
 
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         if (onlyOneSelected) {
             val item = selectedItems.first()
@@ -256,13 +286,7 @@ fun ItemContextMenu(
                     appState.openInNewTab(selectedItems)
                 },
                 leadingIcon = { Icon(Icons.Default.Tab, null) },
-                trailingIcon = {
-                    Text(
-                        text = "MMB",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                trailingIcon = { MenuShortcutBadge("MMB") }
             )
 
             DropdownMenuItem(
@@ -394,13 +418,7 @@ fun ItemContextMenu(
                         onDismiss()
                     },
                     leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
-                    trailingIcon = {
-                        Text(
-                            text = "F2",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    trailingIcon = { MenuShortcutBadge("F2") }
                 )
             }
         }
@@ -423,13 +441,7 @@ fun ItemContextMenu(
                     onDismiss()
                 },
                 leadingIcon = { Icon(Icons.Default.Delete, null) },
-                trailingIcon = {
-                    Text(
-                        text = "DEL",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                trailingIcon = { MenuShortcutBadge("DEL") }
             )
         } else {
             DropdownMenuItem(
@@ -494,7 +506,9 @@ fun BackgroundContextMenu(
 
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         when (currentScreen) {
             "MAIN" -> {
@@ -538,13 +552,7 @@ fun BackgroundContextMenu(
                         appState.refresh()
                         onDismiss()
                     },
-                    trailingIcon = {
-                        Text(
-                            text = "F5",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    trailingIcon = { MenuShortcutBadge("F5") }
                 )
 
                 if (hasClipboardItems && (!isInVirtualStorage || (appState.libraryItem == LibraryItem.Gallery && appState.currentPath != null))) {

@@ -57,12 +57,20 @@ import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.ViewSidebar
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.StrokeCap
 import com.troikoss.continuum_explorer.managers.ExternalFtpManager
 import com.troikoss.continuum_explorer.ui.activities.SettingsActivity
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontFamily
@@ -145,8 +153,36 @@ private data class StorageVolumeInfo(
     val section: NavSection
 )
 
+private fun isNavTargetSelected(
+    appState: FileExplorerState,
+    section: NavSection? = null,
+    path: String? = null,
+    uri: Uri? = null
+): Boolean {
+    if (appState.viewingFile != null) return false
+    return when {
+        section is NavSection.Gallery -> appState.libraryItem == LibraryItem.Gallery
+        section is NavSection.Recent -> appState.libraryItem == LibraryItem.Recent
+        section is NavSection.RecycleBin -> appState.libraryItem == LibraryItem.RecycleBin
+        section is NavSection.VibeArea -> appState.libraryItem == LibraryItem.VibeArea
+        section is NavSection.FtpServer -> appState.libraryItem == LibraryItem.FtpServer
+        section is NavSection.ExternalFtp -> appState.libraryItem == LibraryItem.ExternalFtp
+        section is NavSection.NetworkStorage ->
+            appState.libraryItem == LibraryItem.None && appState.currentNetworkConnectionId == section.connectionId
+        path != null ->
+            appState.libraryItem == LibraryItem.None &&
+                appState.currentNetworkConnectionId == null &&
+                appState.currentSafUri == null &&
+                appState.currentPath?.absolutePath == path
+        uri != null ->
+            appState.libraryItem == LibraryItem.None &&
+                appState.currentSafUri == uri
+        else -> false
+    }
+}
+
 /**
- * A revamped navigation sidebar with section headers and organized locations.
+ * A revamped navigation sidebar with section headers, organized locations, and compressible icon-rail mode.
  */
 @Composable
 fun NavigationPane(
@@ -156,10 +192,13 @@ fun NavigationPane(
     onAddStorageClick: () -> Unit,
     onAddNetworkClick: () -> Unit = {},
     onEditNetworkClick: (NetworkConnection) -> Unit = {},
-    onNavigate: () -> Unit = {}
+    onNavigate: () -> Unit = {},
+    isCompressedRail: Boolean = false,
+    onToggleCompressRail: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val uiScale = LocalUiScale.current
 
     val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as StorageManager
     val isRecycleBinEnabled by SettingsManager.isRecycleBinEnabled
@@ -267,7 +306,6 @@ fun NavigationPane(
     }
 
     Column(modifier = Modifier.fillMaxHeight()) {
-        // Top row with Dark/Light toggle on left and Hide button on right
         val currentThemeMode = SettingsManager.themeMode.value
         val isSystemDark = isSystemInDarkTheme()
         val isDarkTheme = when (currentThemeMode) {
@@ -276,39 +314,86 @@ fun NavigationPane(
             ThemeMode.SYSTEM, ThemeMode.MATERIAL_UI -> isSystemDark
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = {
-                    val nextMode = if (isDarkTheme) ThemeMode.LIGHT else ThemeMode.DARK
-                    SettingsManager.setThemeMode(context, nextMode)
-                },
-                modifier = Modifier.size(36.dp)
+        // Top Header Row: Compress / Expand Icon Rail button on left (matching reference screenshot), Hide button on right
+        if (isCompressedRail) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                    contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    onClick = { onToggleCompressRail?.invoke() ?: onNavigate() },
+                    shape = RoundedCornerShape(10.dp.scaled(uiScale)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
+                    modifier = Modifier.size(34.dp.scaled(uiScale))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.ViewSidebar,
+                            contentDescription = "Expand Sidebar",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp.scaled(uiScale))
+                        )
+                    }
+                }
             }
-
-            IconButton(
-                onClick = onNavigate,
-                modifier = Modifier.size(36.dp)
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.ChevronLeft,
-                    contentDescription = "Collapse Sidebar",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    onClick = { onToggleCompressRail?.invoke() ?: onNavigate() },
+                    shape = RoundedCornerShape(10.dp.scaled(uiScale)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
+                    modifier = Modifier.size(34.dp.scaled(uiScale))
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.ViewSidebar,
+                            contentDescription = if (onToggleCompressRail != null) "Compress Sidebar to Icon Rail" else "Close Sidebar",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp.scaled(uiScale))
+                        )
+                    }
+                }
+
+                if (onToggleCompressRail != null) {
+                    IconButton(
+                        onClick = onNavigate,
+                        modifier = Modifier.size(32.dp.scaled(uiScale))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ChevronLeft,
+                            contentDescription = "Hide Sidebar Completely",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp.scaled(uiScale))
+                        )
+                    }
+                }
             }
         }
 
+        if (isCompressedRail) {
+            CompressedNavigationRailContent(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                appState = appState,
+                storageVolumes = storageVolumes,
+                visibleLibraryItems = visibleLibraryItems,
+                allBookmarks = allBookmarks,
+                uiScale = uiScale,
+                isDarkTheme = isDarkTheme,
+                onItemSelected = onItemSelected,
+                onSafItemSelected = onSafItemSelected,
+                onNavigate = onNavigate
+            )
+        } else {
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -323,7 +408,7 @@ fun NavigationPane(
                         showBgMenu = true
                     }
             ) {
-                item { Spacer(modifier = Modifier.height(8.dp)) }
+                item { Spacer(modifier = Modifier.height(4.dp)) }
 
                 // Section: Favorites
                 item { NavSectionHeader(stringResource(R.string.nav_favorites)) }
@@ -460,8 +545,6 @@ fun NavigationPane(
                 if (allBookmarks.isNotEmpty()) {
                     item {
                         Spacer(modifier = Modifier.height(12.dp))
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                        Spacer(modifier = Modifier.height(12.dp))
                         NavSectionHeader(stringResource(R.string.nav_bookmarks))
                     }
 
@@ -513,9 +596,7 @@ fun NavigationPane(
 
             if (visibleLibraryItems.isNotEmpty()) {
                 item {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     NavSectionHeader(stringResource(R.string.nav_library))
                 }
 
@@ -633,9 +714,7 @@ fun NavigationPane(
             }
 
             item {
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             // Section: Storage
@@ -659,15 +738,16 @@ fun NavigationPane(
                     // Connected external FTP servers shown just below internal storage
                     val connectedServers = ExternalFtpManager.recentServers.filter { it.isConnected }
                     connectedServers.forEach { srv ->
-                        Box(modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+                        val isExternalFtpSelected = isNavTargetSelected(appState, section = NavSection.ExternalFtp)
+                        Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                             NavigationDrawerItem(
                                 label = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             text = srv.name,
                                             style = MaterialTheme.typography.labelLarge.copy(
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium
+                                                fontSize = (13.5f * uiScale).sp,
+                                                fontWeight = if (isExternalFtpSelected) FontWeight.SemiBold else FontWeight.Medium
                                             ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -675,58 +755,62 @@ fun NavigationPane(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Box(
                                             modifier = Modifier
-                                                .size(7.dp)
+                                                .size(7.dp.scaled(uiScale))
                                                 .clip(CircleShape)
                                                 .background(Color(0xFF4CAF50))
                                         )
                                     }
                                 },
-                                selected = false,
+                                selected = isExternalFtpSelected,
                                 onClick = {
                                     onItemSelected(NavSection.ExternalFtp)
                                     onNavigate()
                                 },
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                                modifier = Modifier.height(44.dp)
+                                shape = CircleShape,
+                                colors = NavigationDrawerItemDefaults.colors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    unselectedContainerColor = Color.Transparent,
+                                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.height(38.dp.scaled(uiScale))
                             )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
 
                     NavFtpItem(
                         appState = appState,
                         onClick = { onItemSelected(NavSection.FtpServer); onNavigate() }
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     NavItem(
                         label = stringResource(R.string.nav_vibe_area),
-                        // icon = Icons.Default.Explore,
-                        icon = null,
+                        icon = Icons.Default.AutoAwesome,
                         onClick = { onItemSelected(NavSection.VibeArea); onNavigate() },
                         appState = appState,
                         section = NavSection.VibeArea
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     NavItem(
                         label = "Add FTP server",
-                        // icon = Icons.Default.Lan,
-                        icon = null,
+                        icon = Icons.Default.Dns,
                         onClick = { onItemSelected(NavSection.ExternalFtp); onNavigate() },
                         appState = appState,
                         section = NavSection.ExternalFtp
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                 }
             }
 
             // Section: Added Locations (SAF)
             if (appState.appConfigs.addedSafUris.isNotEmpty()) {
                 item {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     NavSectionHeader(stringResource(R.string.nav_added_locations))
                 }
 
@@ -802,9 +886,7 @@ fun NavigationPane(
             // Section: Network
             if (appState.appConfigs.networkConnections.isNotEmpty()) {
                 item {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     NavSectionHeader(stringResource(R.string.nav_network))
                 }
 
@@ -887,27 +969,324 @@ fun NavigationPane(
                 onAddNetworkClick = onAddNetworkClick
             )
         }
-    }
+        }
 
-    // Fixed bottom Settings item
-    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-    Box(modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding).padding(vertical = 4.dp)) {
-        NavigationDrawerItem(
-            label = { Text(stringResource(R.string.settings), fontWeight = FontWeight.Medium) },
-            icon = { Icon(Icons.Default.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
-            selected = false,
-            onClick = {
-                val intent = Intent(context, SettingsActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Fixed bottom Settings + Theme Footer matching reference screenshot
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(
+                onClick = {
+                    val intent = Intent(context, SettingsActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                },
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp.scaled(uiScale))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = stringResource(R.string.settings),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp.scaled(uiScale))
+                    )
+                    Spacer(modifier = Modifier.width(12.dp.scaled(uiScale)))
+                    Text(
+                        text = stringResource(R.string.settings),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = (13.5f * uiScale).sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                context.startActivity(intent)
-                onNavigate()
-            },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-            modifier = Modifier.height(44.dp)
-        )
+            }
+
+            IconButton(
+                onClick = {
+                    val nextMode = if (isDarkTheme) ThemeMode.LIGHT else ThemeMode.DARK
+                    SettingsManager.setThemeMode(context, nextMode)
+                },
+                modifier = Modifier.size(34.dp.scaled(uiScale))
+            ) {
+                Icon(
+                    imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                    contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp.scaled(uiScale))
+                )
+            }
+        }
+        }
     }
 }
+
+@Composable
+private fun CompressedNavigationRailContent(
+    modifier: Modifier = Modifier,
+    appState: FileExplorerState,
+    storageVolumes: List<StorageVolumeInfo>,
+    visibleLibraryItems: List<String>,
+    allBookmarks: List<String>,
+    uiScale: Float,
+    isDarkTheme: Boolean,
+    onItemSelected: (NavSection) -> Unit,
+    onSafItemSelected: (Uri) -> Unit,
+    onNavigate: () -> Unit
+) {
+    val context = LocalContext.current
+    val pillSize = 40.dp.scaled(uiScale)
+    val iconSize = 19.dp.scaled(uiScale)
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Storage drives first in icon rail for fast switching
+            itemsIndexed(storageVolumes) { _, volume ->
+                val isSelected = isNavTargetSelected(appState, path = volume.path?.absolutePath)
+                CompressedRailIconPill(
+                    icon = volume.icon,
+                    contentDescription = volume.label,
+                    selected = isSelected,
+                    pillSize = pillSize,
+                    iconSize = iconSize,
+                    onClick = { onItemSelected(volume.section) }
+                )
+            }
+
+            // Library items (Gallery, Recent, Recycle Bin)
+            if (visibleLibraryItems.isNotEmpty()) {
+                item {
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                }
+                itemsIndexed(visibleLibraryItems) { _, id ->
+                    when (id) {
+                        "gallery" -> {
+                            CompressedRailIconPill(
+                                icon = Icons.Default.Image,
+                                contentDescription = stringResource(R.string.nav_gallery),
+                                selected = isNavTargetSelected(appState, section = NavSection.Gallery),
+                                pillSize = pillSize,
+                                iconSize = iconSize,
+                                onClick = { onItemSelected(NavSection.Gallery) }
+                            )
+                        }
+                        "recent" -> {
+                            CompressedRailIconPill(
+                                icon = Icons.Default.History,
+                                contentDescription = stringResource(R.string.nav_recent),
+                                selected = isNavTargetSelected(appState, section = NavSection.Recent),
+                                pillSize = pillSize,
+                                iconSize = iconSize,
+                                onClick = { onItemSelected(NavSection.Recent) }
+                            )
+                        }
+                        "trash" -> {
+                            CompressedRailIconPill(
+                                icon = Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.nav_trash),
+                                selected = isNavTargetSelected(appState, section = NavSection.RecycleBin),
+                                pillSize = pillSize,
+                                iconSize = iconSize,
+                                onClick = { onItemSelected(NavSection.RecycleBin) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Hosting, My Suite, External FTP
+            item {
+                HorizontalDivider(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+            }
+            item {
+                CompressedRailIconPill(
+                    icon = Icons.Default.Router,
+                    contentDescription = "Hosting",
+                    selected = isNavTargetSelected(appState, section = NavSection.FtpServer),
+                    pillSize = pillSize,
+                    iconSize = iconSize,
+                    onClick = { onItemSelected(NavSection.FtpServer) }
+                )
+            }
+            item {
+                CompressedRailIconPill(
+                    icon = Icons.Default.AutoAwesome,
+                    contentDescription = stringResource(R.string.nav_vibe_area),
+                    selected = isNavTargetSelected(appState, section = NavSection.VibeArea),
+                    pillSize = pillSize,
+                    iconSize = iconSize,
+                    onClick = { onItemSelected(NavSection.VibeArea) }
+                )
+            }
+            item {
+                CompressedRailIconPill(
+                    icon = Icons.Default.Dns,
+                    contentDescription = "Add FTP server",
+                    selected = isNavTargetSelected(appState, section = NavSection.ExternalFtp),
+                    pillSize = pillSize,
+                    iconSize = iconSize,
+                    onClick = { onItemSelected(NavSection.ExternalFtp) }
+                )
+            }
+
+            // Top Bookmarks
+            if (allBookmarks.isNotEmpty()) {
+                item {
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                }
+                itemsIndexed(allBookmarks.take(5)) { _, path ->
+                    val file = File(path)
+                    val icon = when (file.name.lowercase()) {
+                        "pictures", "dcim" -> Icons.Default.Image
+                        "download", "downloads" -> Icons.Default.FolderSpecial
+                        else -> Icons.Default.Folder
+                    }
+                    CompressedRailIconPill(
+                        icon = icon,
+                        contentDescription = file.name.ifBlank { path },
+                        selected = isNavTargetSelected(appState, path = path),
+                        pillSize = pillSize,
+                        iconSize = iconSize,
+                        onClick = { appState.navigateTo(file, null) }
+                    )
+                }
+            }
+
+            // SAF & Network
+            if (appState.appConfigs.addedSafUris.isNotEmpty() || appState.appConfigs.networkConnections.isNotEmpty()) {
+                item {
+                    HorizontalDivider(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+                }
+                itemsIndexed(appState.appConfigs.addedSafUris) { _, uri ->
+                    CompressedRailIconPill(
+                        icon = Icons.Default.FolderSpecial,
+                        contentDescription = appState.getSafDisplayName(uri),
+                        selected = isNavTargetSelected(appState, uri = uri),
+                        pillSize = pillSize,
+                        iconSize = iconSize,
+                        onClick = { onSafItemSelected(uri) }
+                    )
+                }
+                itemsIndexed(appState.appConfigs.networkConnections) { _, conn ->
+                    CompressedRailIconPill(
+                        icon = Icons.Default.Lan,
+                        contentDescription = conn.displayName,
+                        selected = isNavTargetSelected(appState, section = NavSection.NetworkStorage(conn.id)),
+                        pillSize = pillSize,
+                        iconSize = iconSize,
+                        onClick = { onItemSelected(NavSection.NetworkStorage(conn.id)) }
+                    )
+                }
+            }
+        }
+
+        // Pinned Bottom Rail Footer: Theme Switch & Settings
+        Column(
+            modifier = Modifier.padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = {
+                    val nextMode = if (isDarkTheme) ThemeMode.LIGHT else ThemeMode.DARK
+                    SettingsManager.setThemeMode(context, nextMode)
+                },
+                modifier = Modifier.size(34.dp.scaled(uiScale))
+            ) {
+                Icon(
+                    imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                    contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp.scaled(uiScale))
+                )
+            }
+
+            CompressedRailIconPill(
+                icon = Icons.Default.Settings,
+                contentDescription = stringResource(R.string.settings),
+                selected = false,
+                pillSize = pillSize,
+                iconSize = iconSize,
+                onClick = {
+                    val intent = Intent(context, SettingsActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompressedRailIconPill(
+    icon: ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    pillSize: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(pillSize)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
 }
 
 @Composable
@@ -1000,13 +1379,15 @@ private fun NavBackgroundContextMenu(
 
 @Composable
 private fun NavSectionHeader(text: String) {
+    val uiScale = LocalUiScale.current
     Text(
-        text = text.uppercase(),
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        style = MaterialTheme.typography.labelSmall,
+        text = text,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp.scaled(uiScale)),
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontSize = (12f * uiScale).sp
+        ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontWeight = FontWeight.Medium,
-        letterSpacing = 0.5.sp
+        fontWeight = FontWeight.Bold
     )
 }
 
@@ -1181,30 +1562,48 @@ private fun NavItem(
     var expanded by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero)}
     val density = LocalDensity.current
+    val uiScale = LocalUiScale.current
+    val isSelected = isNavTargetSelected(appState, section = section)
 
-    Box(modifier = modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+    Box(modifier = modifier.padding(horizontal = 10.dp, vertical = 1.dp)) {
         NavigationDrawerItem(
             label = {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
+                        fontSize = (13.5f * uiScale).sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             },
-            selected = false,
+            selected = isSelected,
             onClick = onClick,
-            icon = if (icon != null) { { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) } } else null,
+            icon = if (icon != null) {
+                {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp.scaled(uiScale))
+                    )
+                }
+            } else null,
+            colors = NavigationDrawerItemDefaults.colors(
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedContainerColor = Color.Transparent,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurface
+            ),
             modifier = Modifier
-                .height(44.dp)
+                .height(38.dp.scaled(uiScale))
                 .contextMenuDetector(enableLongPress = true, aggressive = true) { offset ->
                     menuOffset = with(density) { DpOffset(offset.x.toDp(), offset.y.toDp()) }
                     expanded = true
                 },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+            shape = CircleShape
         )
 
         Box(modifier = Modifier.offset(menuOffset.x, menuOffset.y)) {
@@ -1234,16 +1633,42 @@ private fun NavFavoriteItem(
     var expanded by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero)}
     val density = LocalDensity.current
+    val uiScale = LocalUiScale.current
+    val isSelected = isNavTargetSelected(appState, path = path)
 
-    Box(modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 1.dp)) {
         NavigationDrawerItem(
-            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            selected = false,
+            label = {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = (13.5f * uiScale).sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            selected = isSelected,
             onClick = onClick,
-            icon = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            icon = {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp.scaled(uiScale))
+                )
+            },
+            colors = NavigationDrawerItemDefaults.colors(
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedContainerColor = Color.Transparent,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurface
+            ),
+            shape = CircleShape,
             modifier = Modifier
-                .height(36.dp)
+                .height(36.dp.scaled(uiScale))
                 .contextMenuDetector(enableLongPress = true, aggressive = true) { offset ->
                     menuOffset = with(density) {
                         DpOffset(offset.x.toDp(), offset.y.toDp())
@@ -1280,16 +1705,42 @@ private fun NavSafItem(
     var expanded by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero)}
     val density = LocalDensity.current
+    val uiScale = LocalUiScale.current
+    val isSelected = isNavTargetSelected(appState, uri = uri)
 
-    Box(modifier = modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+    Box(modifier = modifier.padding(horizontal = 10.dp, vertical = 1.dp)) {
         NavigationDrawerItem(
-            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            selected = false,
+            label = {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = (13.5f * uiScale).sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            selected = isSelected,
             onClick = onClick,
-            icon = { Icon(Icons.Default.FolderSpecial, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            icon = {
+                Icon(
+                    Icons.Default.FolderSpecial,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp.scaled(uiScale))
+                )
+            },
+            colors = NavigationDrawerItemDefaults.colors(
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedContainerColor = Color.Transparent,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurface
+            ),
+            shape = CircleShape,
             modifier = Modifier
-                .height(36.dp)
+                .height(36.dp.scaled(uiScale))
                 .contextMenuDetector(enableLongPress = true, aggressive = true) { offset ->
                     menuOffset = with(density) {
                         DpOffset(offset.x.toDp(), offset.y.toDp())
@@ -1345,7 +1796,10 @@ private fun NavNetworkItem(
         }
     }
 
-    Box(modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+    val uiScale = LocalUiScale.current
+    val isSelected = isNavTargetSelected(appState, section = NavSection.NetworkStorage(connection.id))
+
+    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 1.dp)) {
         NavigationDrawerItem(
             label = {
                 if (isSmb && diskInfo != null) {
@@ -1354,47 +1808,58 @@ private fun NavNetworkItem(
                     val progress = if (totalSpace > 0) usedSpace.toFloat() / totalSpace.toFloat() else 0f
                     val totalFormatted = Formatter.formatFileSize(context, totalSpace)
                     val freeFormatted = Formatter.formatFileSize(context, freeSpace)
-                    Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
                         Text(
                             text = connection.displayName,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Box(
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(progress)
-                                    .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
+                                .height(5.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            strokeCap = StrokeCap.Round
+                        )
+                        Spacer(modifier = Modifier.height(5.dp))
                         Text(
                             text = stringResource(R.string.nav_storage_usage_label, freeFormatted, totalFormatted),
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = (11f * uiScale).sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 } else {
-                    Text(connection.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        connection.displayName,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = (13.5f * uiScale).sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
-            selected = false,
+            selected = isSelected,
             onClick = onClick,
-            icon = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp.scaled(uiScale))) },
+            colors = NavigationDrawerItemDefaults.colors(
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedContainerColor = Color.Transparent,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurface
+            ),
+            shape = if (!isSmb || diskInfo == null) CircleShape else RoundedCornerShape(18.dp),
             modifier = Modifier
-                .then(if (!isSmb || diskInfo == null) Modifier.height(36.dp) else Modifier)
+                .then(if (!isSmb || diskInfo == null) Modifier.height(36.dp.scaled(uiScale)) else Modifier)
                 .contextMenuDetector(enableLongPress = true, aggressive = true) { offset ->
                     menuOffset = with(density) { DpOffset(offset.x.toDp(), offset.y.toDp()) }
                     expanded = true
@@ -1434,6 +1899,7 @@ private fun NavStorageItem(
     var expandedMenu by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(DpOffset.Zero)}
     val density = LocalDensity.current
+    val uiScale = LocalUiScale.current
 
     var expandedTree by remember { mutableStateOf(false) }
     var subDirs by remember { mutableStateOf<List<File>>(emptyList()) }
@@ -1456,45 +1922,41 @@ private fun NavStorageItem(
 
     val usedSpace = totalSpace - freeSpace
     val progress = if (totalSpace > 0) usedSpace.toFloat() / totalSpace.toFloat() else 0f
+    val isSelected = isNavTargetSelected(appState, path = path?.absolutePath)
 
     Column {
-        Box(modifier = modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+        Box(modifier = modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
             NavigationDrawerItem(
                 label = {
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium
+                                fontSize = (13.5f * uiScale).sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        Box(
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(MaterialTheme.shapes.small)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(progress)
-                                    .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        }
+                                .height(5.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            strokeCap = StrokeCap.Round
+                        )
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(5.dp))
 
                         Text(
                             text = stringResource(R.string.nav_storage_usage_label, freeFormatted, totalFormatted),
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 11.sp,
-                                lineHeight = 13.sp
+                                fontSize = (11f * uiScale).sp,
+                                lineHeight = (13f * uiScale).sp
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1502,14 +1964,22 @@ private fun NavStorageItem(
                         )
                     }
                 },
-                selected = false,
+                selected = isSelected,
                 onClick = onClick,
-                // icon = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp.scaled(uiScale))) },
+                colors = NavigationDrawerItemDefaults.colors(
+                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    unselectedContainerColor = Color.Transparent,
+                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                ),
                 badge = {
                     if (path != null) {
                         IconButton(
                             onClick = { expandedTree = !expandedTree },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(28.dp.scaled(uiScale))
                         ) {
                             Icon(
                                 imageVector = if (expandedTree) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1523,7 +1993,7 @@ private fun NavStorageItem(
                     menuOffset = with(density) { DpOffset(offset.x.toDp(), offset.y.toDp()) }
                     expandedMenu = true
                 },
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(18.dp)
             )
 
             Box(modifier = Modifier.offset(menuOffset.x, menuOffset.y)) {
@@ -1578,7 +2048,7 @@ private fun StorageFolderTreeItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = (16 + level * 16).dp, end = 16.dp, top = 2.dp, bottom = 2.dp)
-                .clip(MaterialTheme.shapes.small)
+                .clip(CircleShape)
                 .clickable { appState.navigateTo(folder, null); onNavigate() }
                 .fileDropTarget(appState, destPath = folder),
             verticalAlignment = Alignment.CenterVertically
@@ -1596,8 +2066,8 @@ private fun StorageFolderTreeItem(
             Icon(
                 imageVector = Icons.Default.Folder,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(20.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -1639,19 +2109,20 @@ private fun NavFtpItem(
     }
 
     val selected = appState.libraryItem == LibraryItem.FtpServer
+    val uiScale = LocalUiScale.current
 
-    Box(modifier = modifier.padding(NavigationDrawerItemDefaults.ItemPadding)) {
+    Box(modifier = modifier.padding(horizontal = 10.dp, vertical = 1.dp)) {
         NavigationDrawerItem(
             label = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    modifier = Modifier.padding(vertical = 2.dp)
                 ) {
                     Text(
                         text = "Hosting",
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            fontSize = (13.5f * uiScale).sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1669,8 +2140,23 @@ private fun NavFtpItem(
             },
             selected = selected,
             onClick = onClick,
-            modifier = Modifier.height(44.dp),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
+            icon = {
+                Icon(
+                    Icons.Default.Router,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp.scaled(uiScale))
+                )
+            },
+            colors = NavigationDrawerItemDefaults.colors(
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                unselectedContainerColor = Color.Transparent,
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                unselectedTextColor = MaterialTheme.colorScheme.onSurface
+            ),
+            modifier = Modifier.height(38.dp.scaled(uiScale)),
+            shape = CircleShape
         )
     }
 }

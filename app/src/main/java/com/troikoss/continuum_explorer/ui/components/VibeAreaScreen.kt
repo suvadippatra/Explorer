@@ -186,16 +186,25 @@ fun VibeAreaScreen(
         val cleanName = newFileNameInput.trim()
         AlertDialog(
             onDismissRequest = { showCreateFileDialog = false },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("New File", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
+                    TextField(
                         value = newFileNameInput,
                         onValueChange = { newFileNameInput = it },
                         label = { Text("File Name") },
                         placeholder = { Text("notes.md") },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -290,6 +299,8 @@ fun VibeAreaScreen(
         )
     }
 
+    val uiScale = com.troikoss.continuum_explorer.ui.theme.LocalUiScale.current
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -297,25 +308,26 @@ fun VibeAreaScreen(
     ) {
         val containerWidth = maxWidth
         val isDesktop = containerWidth >= 680.dp
-        val isNarrow = containerWidth < 560.dp
+        val isMediumTablet = containerWidth in 460.dp..679.dp
+        val isNarrow = containerWidth < 520.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Unified 48dp Single-Row Command Bar
+            // Unified 46dp Single-Row Command Bar
             SingleRowCommandBar(
                 modifier = Modifier.testTag("suite_home_command_bar"),
                 navigationContent = {
-                    if (isNarrow || isWideSidebarCollapsed) {
+                    if (isFullScreen && (isNarrow || isWideSidebarCollapsed)) {
                         IconButton(
                             onClick = onMenuClick,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size((36f * uiScale).dp)
                                 .testTag("suite_menu_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Menu,
                                 contentDescription = "Sidebar",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size((20f * uiScale).dp)
                             )
                         }
                     }
@@ -345,27 +357,27 @@ fun VibeAreaScreen(
                         IconButton(
                             onClick = { showCreateFileDialog = true },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size((36f * uiScale).dp)
                                 .testTag("suite_new_file_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = "New File",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size((20f * uiScale).dp)
                             )
                         }
                         IconButton(
                             onClick = { showOpenFilePicker = true },
                             modifier = Modifier
-                                .size(36.dp)
+                                .size((36f * uiScale).dp)
                                 .testTag("suite_open_file_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.FolderOpen,
                                 contentDescription = "Open File",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size((19f * uiScale).dp)
                             )
                         }
                     } else {
@@ -373,11 +385,11 @@ fun VibeAreaScreen(
                             onClick = { showCreateFileDialog = true },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height((32f * uiScale).dp)
                                 .testTag("suite_new_file_button"),
                             shape = RoundedCornerShape(999.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size((16f * uiScale).dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("New", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
@@ -388,11 +400,11 @@ fun VibeAreaScreen(
                             onClick = { showOpenFilePicker = true },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height((32f * uiScale).dp)
                                 .testTag("suite_open_file_button"),
                             shape = RoundedCornerShape(999.dp)
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size((16f * uiScale).dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Open", style = MaterialTheme.typography.labelMedium)
                         }
@@ -401,17 +413,19 @@ fun VibeAreaScreen(
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size((36f * uiScale).dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = "More",
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size((19f * uiScale).dp)
                             )
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false }
+                            onDismissRequest = { showOverflowMenu = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             DropdownMenuItem(
                                 text = { Text(if (isGridView) "Table View" else "Grid View") },
@@ -468,7 +482,7 @@ fun VibeAreaScreen(
                     }
                 }
 
-                // Balanced 5-Tile Studio Bento Dock
+                // Balanced Responsive Studio Bento Dock (5-col Desktop, 3+2 Tablet Split, 2+2+1 Compact Mobile Grid)
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
@@ -478,32 +492,65 @@ fun VibeAreaScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        if (isDesktop) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                activeMiniApps.forEach { app ->
-                                    TonalStudioTile(
-                                        descriptor = app,
-                                        onClick = { handleMiniAppClick(app) },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                        when {
+                            isDesktop -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    activeMiniApps.forEach { app ->
+                                        TonalStudioTile(
+                                            descriptor = app,
+                                            onClick = { handleMiniAppClick(app) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                activeMiniApps.forEach { app ->
-                                    TonalStudioTile(
-                                        descriptor = app,
-                                        onClick = { handleMiniAppClick(app) },
-                                        modifier = Modifier.width(126.dp)
-                                    )
+                            isMediumTablet -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        activeMiniApps.take(3).forEach { app ->
+                                            TonalStudioTile(
+                                                descriptor = app,
+                                                onClick = { handleMiniAppClick(app) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        activeMiniApps.drop(3).forEach { app ->
+                                            TonalStudioTile(
+                                                descriptor = app,
+                                                onClick = { handleMiniAppClick(app) },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    activeMiniApps.chunked(2).forEach { rowApps ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            rowApps.forEach { app ->
+                                                TonalStudioTile(
+                                                    descriptor = app,
+                                                    onClick = { handleMiniAppClick(app) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -545,7 +592,7 @@ fun VibeAreaScreen(
                                     color = if (selected) MaterialTheme.colorScheme.secondaryContainer
                                     else MaterialTheme.colorScheme.surfaceContainerLow,
                                     modifier = Modifier
-                                        .height(28.dp)
+                                        .height((28f * uiScale).dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .clickable { selectedFilterId = id }
                                 ) {
