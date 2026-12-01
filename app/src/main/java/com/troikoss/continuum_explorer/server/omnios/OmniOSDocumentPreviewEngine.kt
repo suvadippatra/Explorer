@@ -395,30 +395,83 @@ object OmniOSDocumentPreviewEngine {
     }
 
     /**
-     * Fetches an external URL for the OmniOS Cast Browser window and injects a `<base>` tag
-     * so relative assets resolve properly.
+     * Fetches an external URL or custom search query for the OmniOS Cast Browser window,
+     * injects a `<base>` tag and an in-frame navigation bridge so clicking links stays
+     * inside the OmniOS Cast Browser or dispatches to the Host device browser.
      */
     fun fetchProxiedWebPage(rawUrl: String): Pair<String, String> {
-        val normalizedUrl = normalizeHttpUrl(rawUrl)
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("#search ", ignoreCase = true) ||
+            trimmed.startsWith("search:", ignoreCase = true) ||
+            (!trimmed.startsWith("http://", ignoreCase = true) &&
+                !trimmed.startsWith("https://", ignoreCase = true) &&
+                (!trimmed.contains('.') || trimmed.contains(' ')))
+        ) {
+            val query = trimmed
+                .removePrefix("#search ")
+                .removePrefix("#SEARCH ")
+                .removePrefix("search:")
+                .removePrefix("SEARCH:")
+                .trim()
+                .ifEmpty { "OmniOS Desktop Experience" }
+            return buildCustomSearchHtml(query) to "text/html; charset=utf-8"
+        }
+
+        val normalizedUrl = normalizeHttpUrl(trimmed)
         val conn = (URL(normalizedUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 10000
+            connectTimeout = 9000
+            readTimeout = 12000
             instanceFollowRedirects = true
             setRequestProperty(
                 "User-Agent",
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             )
+            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
         }
         return try {
             val contentType = conn.contentType ?: "text/html; charset=utf-8"
             val stream = if (conn.responseCode in 200..399) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             val finalUrl = conn.url?.toString() ?: normalizedUrl
-            val baseTag = "<base href=\"${escapeHtml(finalUrl)}\" target=\"_blank\">"
+            val baseTag = "<base href=\"${escapeHtml(finalUrl)}\">"
+            val bridgeScript = """
+                <script>
+                (function(){
+                  document.addEventListener('click', function(e) {
+                    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                    if (!a) return;
+                    var href = a.href || a.getAttribute('href');
+                    if (!href || href.indexOf('javascript:') === 0 || href.indexOf('#') === 0) return;
+                    e.preventDefault();
+                    if (window.parent && window.parent !== window) {
+                      window.parent.postMessage({ type: 'omnios_browser_navigate', url: href }, '*');
+                    } else {
+                      window.location.href = '/api/browser/proxy?url=' + encodeURIComponent(href);
+                    }
+                  }, true);
+                  document.addEventListener('submit', function(e) {
+                    var form = e.target;
+                    if (!form || !form.action) return;
+                    e.preventDefault();
+                    var actionUrl = form.action;
+                    var fd = new FormData(form);
+                    var params = new URLSearchParams();
+                    fd.forEach(function(v, k) { params.append(k, v); });
+                    var target = actionUrl + (actionUrl.indexOf('?') >= 0 ? '&' : '?') + params.toString();
+                    if (window.parent && window.parent !== window) {
+                      window.parent.postMessage({ type: 'omnios_browser_navigate', url: target }, '*');
+                    } else {
+                      window.location.href = '/api/browser/proxy?url=' + encodeURIComponent(target);
+                    }
+                  }, true);
+                })();
+                </script>
+            """.trimIndent()
             val injected = if (body.contains("<head>", ignoreCase = true)) {
-                body.replaceFirst(Regex("(?i)<head>"), "<head>$baseTag")
+                body.replaceFirst(Regex("(?i)<head>"), "<head>$baseTag$bridgeScript")
             } else {
-                "<!DOCTYPE html><html><head>$baseTag</head><body>$body</body></html>"
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\">$baseTag$bridgeScript</head><body>$body</body></html>"
             }
             injected to contentType
         } finally {
@@ -427,11 +480,220 @@ object OmniOSDocumentPreviewEngine {
     }
 
     /**
-     * Opens the specified URL in the Android host device's default browser.
+     * Renders an interactive Search Portal inside OmniOS Browser that queries DuckDuckGo Lite &
+     * Wikipedia live, plus provides 1-tap launch on the Host Device Default Browser.
+     */
+    private fun buildCustomSearchHtml(query: String): String {
+        val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
+        val ddgUrl = "https://html.duckduckgo.com/html/?q=$encodedQuery"
+        val googleUrl = "https://www.google.com/search?q=$encodedQuery"
+        val bingUrl = "https://www.bing.com/search?q=$encodedQuery"
+        val wikiApiUrl = "https://en.wikipedia.org/w/api.php?action=opensearch&search=$encodedQuery&limit=8&namespace=0&format=json"
+
+        val resultsHtml = StringBuilder()
+
+        // 1. Try Wikipedia OpenSearch JSON for instant knowledge cards
+        try {
+            val wikiConn = (URL(wikiApiUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", "OmniOSBrowser/2.0")
+            }
+            val rawJson = wikiConn.inputStream.bufferedReader().use { it.readText() }
+            wikiConn.disconnect()
+            val arr = JSONArray(rawJson)
+            val titles = arr.optJSONArray(1)
+            val descs = arr.optJSONArray(2)
+            val links = arr.optJSONArray(3)
+            if (titles != null && links != null) {
+                for (i in 0 until titles.length()) {
+                    val t = titles.optString(i)
+                    val d = descs?.optString(i).orEmpty()
+                    val u = links.optString(i)
+                    if (t.isNotBlank() && u.isNotBlank()) {
+                        resultsHtml.append(
+                            """
+                            <div class="res-card">
+                              <div class="res-badge">Wikipedia</div>
+                              <a class="res-title" href="${escapeHtml(u)}">${escapeHtml(t)}</a>
+                              <div class="res-url">${escapeHtml(u)}</div>
+                              ${if (d.isNotBlank()) "<div class=\"res-desc\">${escapeHtml(d)}</div>" else ""}
+                              <div class="res-actions">
+                                <button onclick="navInCast('${escapeHtml(u)}')">Open in OmniOS</button>
+                                <button class="host-btn" onclick="openOnHost('${escapeHtml(u)}')">Open on Host Browser ↗</button>
+                              </div>
+                            </div>
+                            """.trimIndent()
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. Try DuckDuckGo HTML results
+        try {
+            val ddgConn = (URL(ddgUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 6000
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                )
+            }
+            val html = ddgConn.inputStream.bufferedReader().use { it.readText() }
+            ddgConn.disconnect()
+            val linkRegex = Regex("""<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+            val snippetRegex = Regex("""<a[^>]*class="result__snippet"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+            val links = linkRegex.findAll(html).toList()
+            val snippets = snippetRegex.findAll(html).toList()
+            for ((idx, m) in links.take(10).withIndex()) {
+                var href = m.groupValues[1]
+                if (href.contains("uddg=")) {
+                    val encodedTarget = href.substringAfter("uddg=").substringBefore("&")
+                    href = try { java.net.URLDecoder.decode(encodedTarget, "UTF-8") } catch (_: Exception) { href }
+                } else if (href.startsWith("//")) {
+                    href = "https:$href"
+                }
+                val titleClean = m.groupValues[2].replace(Regex("<.*?>"), "").trim()
+                val snippetClean = snippets.getOrNull(idx)?.groupValues?.getOrNull(1)?.replace(Regex("<.*?>"), "")?.trim().orEmpty()
+                if (titleClean.isNotBlank() && href.startsWith("http")) {
+                    resultsHtml.append(
+                        """
+                        <div class="res-card">
+                          <div class="res-badge">Web Result</div>
+                          <a class="res-title" href="${escapeHtml(href)}">${escapeHtml(titleClean)}</a>
+                          <div class="res-url">${escapeHtml(href)}</div>
+                          ${if (snippetClean.isNotBlank()) "<div class=\"res-desc\">${escapeHtml(snippetClean)}</div>" else ""}
+                          <div class="res-actions">
+                            <button onclick="navInCast('${escapeHtml(href)}')">Open in OmniOS</button>
+                            <button class="host-btn" onclick="openOnHost('${escapeHtml(href)}')">Open on Host Browser ↗</button>
+                          </div>
+                        </div>
+                        """.trimIndent()
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+
+        if (resultsHtml.isEmpty()) {
+            resultsHtml.append(
+                """
+                <div class="res-card">
+                  <div class="res-title" style="color:#93c5fd;">Direct Search Dispatch Ready</div>
+                  <div class="res-desc">Launch your search for <b>${escapeHtml(query)}</b> directly on the Host device's default browser or choose a search engine below.</div>
+                </div>
+                """.trimIndent()
+            )
+        }
+
+        return """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <title>Search: ${escapeHtml(query)}</title>
+              <style>
+                * { box-sizing: border-box; }
+                body {
+                  margin: 0; padding: 24px 28px;
+                  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                  background: #090d16; color: #f1f5f9;
+                }
+                .search-header {
+                  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+                  background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12);
+                  padding: 14px 18px; border-radius: 14px; margin-bottom: 20px;
+                }
+                .search-input {
+                  flex: 1; min-width: 220px; background: rgba(0,0,0,0.45);
+                  border: 1px solid rgba(255,255,255,0.18); color: #fff;
+                  padding: 10px 14px; border-radius: 10px; font-size: 14px; outline: none;
+                }
+                button {
+                  background: rgba(59,130,246,0.22); border: 1px solid rgba(96,165,250,0.4);
+                  color: #e2e8f0; padding: 8px 14px; border-radius: 9px; cursor: pointer;
+                  font-size: 12px; font-weight: 600; transition: 0.15s;
+                }
+                button:hover { background: rgba(59,130,246,0.38); color: #fff; }
+                .host-btn {
+                  background: rgba(16,185,129,0.22); border-color: rgba(52,211,153,0.45); color: #a7f3d0;
+                }
+                .host-btn:hover { background: rgba(16,185,129,0.38); color: #fff; }
+                .engine-strip {
+                  display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
+                }
+                .res-card {
+                  background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.09);
+                  border-radius: 14px; padding: 16px 18px; margin-bottom: 12px;
+                }
+                .res-badge {
+                  display: inline-block; font-size: 10px; text-transform: uppercase;
+                  letter-spacing: 0.06em; padding: 2px 8px; border-radius: 99px;
+                  background: rgba(96,165,250,0.16); color: #93c5fd; margin-bottom: 6px;
+                }
+                .res-title {
+                  display: block; font-size: 16px; font-weight: 700; color: #60a5fa;
+                  text-decoration: none; margin-bottom: 4px; cursor: pointer;
+                }
+                .res-title:hover { text-decoration: underline; }
+                .res-url { font-size: 11px; color: #64748b; word-break: break-all; margin-bottom: 8px; }
+                .res-desc { font-size: 13px; color: #cbd5e1; line-height: 1.5; margin-bottom: 12px; }
+                .res-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+              </style>
+            </head>
+            <body>
+              <div class="search-header">
+                <input id="q-box" class="search-input" type="text" value="${escapeHtml(query)}" placeholder="Search web or enter custom URL..." onkeydown="if(event.key==='Enter') runSearch()">
+                <button onclick="runSearch()">Search in Cast</button>
+                <button class="host-btn" onclick="openOnHost('${escapeHtml(googleUrl)}')">Google on Host Browser ↗</button>
+                <button class="host-btn" onclick="openOnHost('${escapeHtml(ddgUrl)}')">DuckDuckGo on Host ↗</button>
+              </div>
+              <div class="engine-strip">
+                <button onclick="navInCast('https://en.m.wikipedia.org/wiki/Special:Search?search=${encodedQuery}')">Wikipedia Cast View</button>
+                <button onclick="openOnHost('${escapeHtml(bingUrl)}')">Bing on Host Device ↗</button>
+                <button onclick="openOnHost('https://www.youtube.com/results?search_query=${encodedQuery}')">YouTube on Host Device ↗</button>
+              </div>
+              <div id="results-list">
+                $resultsHtml
+              </div>
+              <script>
+                function navInCast(url) {
+                  if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({ type: 'omnios_browser_navigate', url: url }, '*');
+                  } else {
+                    window.location.href = '/api/browser/proxy?url=' + encodeURIComponent(url);
+                  }
+                }
+                function openOnHost(url) {
+                  fetch('/api/browser/open-on-host', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: url })
+                  });
+                }
+                function runSearch() {
+                  var v = document.getElementById('q-box').value.trim();
+                  if (!v) return;
+                  navInCast(v);
+                }
+                document.addEventListener('click', function(e) {
+                  var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                  if (!a) return;
+                  e.preventDefault();
+                  navInCast(a.getAttribute('href'));
+                });
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
+    /**
+     * Opens the specified URL or search query in the Android host device's default browser.
      */
     fun openInHostDefaultBrowser(context: Context, rawUrl: String): Boolean {
         return try {
-            val normalized = normalizeHttpUrl(rawUrl)
+            val normalized = normalizeHttpUrlForHostBrowser(rawUrl)
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -439,6 +701,23 @@ object OmniOSDocumentPreviewEngine {
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    fun normalizeHttpUrlForHostBrowser(raw: String): String {
+        val trimmed = raw.trim()
+            .removePrefix("#search ")
+            .removePrefix("#SEARCH ")
+            .removePrefix("search:")
+            .trim()
+        if (trimmed.isEmpty()) return "https://www.google.com"
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        return if (trimmed.contains('.') && !trimmed.contains(' ')) {
+            "https://$trimmed"
+        } else {
+            "https://www.google.com/search?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
         }
     }
 
@@ -451,7 +730,7 @@ object OmniOSDocumentPreviewEngine {
         return if (trimmed.contains('.') && !trimmed.contains(' ')) {
             "https://$trimmed"
         } else {
-            "https://duckduckgo.com/?q=${ java.net.URLEncoder.encode(trimmed, "UTF-8") }"
+            "https://html.duckduckgo.com/html/?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
         }
     }
 

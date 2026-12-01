@@ -201,18 +201,75 @@ OmniOS.SnapHelper = {
         return null;
     },
 
-    updateSnapOverlay(target) {
+    computeSnapZone(clientX, clientY, vw, vh) {
+        const theme = window.omniClient?.adminConfig?.theme || 'dex';
+        const topReserved = (theme === 'macos' || theme === 'linux') ? 28 : 0;
+        const bottomReserved = theme === 'macos' ? 70 : 52;
+        const availW = vw || window.innerWidth;
+        const availH = Math.max(240, (vh || window.innerHeight) - topReserved - bottomReserved);
+
+        const nearLeft = clientX <= this.EDGE_THRESHOLD;
+        const nearRight = clientX >= availW - this.EDGE_THRESHOLD;
+        const nearTop = clientY <= topReserved + this.EDGE_THRESHOLD;
+        const nearBottom = clientY >= (vh || window.innerHeight) - bottomReserved - this.EDGE_THRESHOLD;
+
+        const inTopCorner = clientY <= topReserved + this.CORNER_THRESHOLD;
+        const inBottomCorner = clientY >= (vh || window.innerHeight) - bottomReserved - this.CORNER_THRESHOLD;
+        const inLeftCorner = clientX <= this.CORNER_THRESHOLD;
+        const inRightCorner = clientX >= availW - this.CORNER_THRESHOLD;
+
+        const halfW = Math.round(availW / 2);
+        const halfH = Math.round(availH / 2);
+
+        if ((nearLeft && inTopCorner) || (nearTop && inLeftCorner)) {
+            return { id: 'top_left', x: 0, y: topReserved, width: halfW, height: halfH };
+        }
+        if ((nearRight && inTopCorner) || (nearTop && inRightCorner)) {
+            return { id: 'top_right', x: halfW, y: topReserved, width: availW - halfW, height: halfH };
+        }
+        if ((nearLeft && inBottomCorner) || (nearBottom && inLeftCorner)) {
+            return { id: 'bottom_left', x: 0, y: topReserved + halfH, width: halfW, height: availH - halfH };
+        }
+        if ((nearRight && inBottomCorner) || (nearBottom && inRightCorner)) {
+            return { id: 'bottom_right', x: halfW, y: topReserved + halfH, width: availW - halfW, height: availH - halfH };
+        }
+        if (nearLeft) {
+            return { id: 'left_half', x: 0, y: topReserved, width: halfW, height: availH };
+        }
+        if (nearRight) {
+            return { id: 'right_half', x: halfW, y: topReserved, width: availW - halfW, height: availH };
+        }
+        if (nearTop) {
+            return { id: 'maximize', x: 0, y: topReserved, width: availW, height: availH };
+        }
+        return null;
+    },
+
+    showPreview(zone) {
         const overlay = document.getElementById('snap-preview-overlay');
         if (!overlay) return;
-        if (!target) {
+        if (!zone) {
+            overlay.classList.add('hidden');
             overlay.classList.remove('visible');
             return;
         }
-        overlay.style.left = `${target.x + 6}px`;
-        overlay.style.top = `${target.y + 6}px`;
-        overlay.style.width = `${Math.max(80, target.width - 12)}px`;
-        overlay.style.height = `${Math.max(60, target.height - 12)}px`;
+        overlay.classList.remove('hidden');
+        overlay.style.left = `${zone.x + 6}px`;
+        overlay.style.top = `${zone.y + 6}px`;
+        overlay.style.width = `${Math.max(80, zone.width - 12)}px`;
+        overlay.style.height = `${Math.max(60, zone.height - 12)}px`;
         overlay.classList.add('visible');
+    },
+
+    hidePreview() {
+        const overlay = document.getElementById('snap-preview-overlay');
+        if (!overlay) return;
+        overlay.classList.remove('visible');
+        overlay.classList.add('hidden');
+    },
+
+    updateSnapOverlay(target) {
+        this.showPreview(target);
     }
 };
 
@@ -230,17 +287,19 @@ OmniOS.RemoteInputSynthesizer = {
     ensureCursorElement() {
         const el = document.getElementById('omnios-virtual-cursor');
         if (!el) return null;
-        if (!this.cursorVisible) {
-            this.cursorVisible = true;
-            el.style.display = 'block';
-        }
+        el.classList.remove('hidden');
+        el.style.display = 'block';
+        this.cursorVisible = true;
+        el.style.transform = `translate3d(${Math.round(this.cursorX)}px, ${Math.round(this.cursorY)}px, 0)`;
+
         clearTimeout(this.hideTimer);
         this.hideTimer = setTimeout(() => {
             if (!this.isPointerDown) {
                 this.cursorVisible = false;
+                el.classList.add('hidden');
                 el.style.display = 'none';
             }
-        }, 8000);
+        }, 12000);
         return el;
     },
 
@@ -255,87 +314,120 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     handleInput(client, input) {
+        const activeClient = client || window.omniClient;
         if (!input) return;
-        // Ensure boot stage activates if any remote input arrives
+
+        // Immediately wake up 3-dot boot screen on any remote host touchpad/keyboard packet
         if (OmniOS.BootController && !OmniOS.BootController.bootCompleted) {
             OmniOS.BootController.triggerBootActivation();
         }
 
-        const speedMult = ((client?.adminConfig?.cursorSpeedPercent) || 125) / 100;
+        const speedMult = ((activeClient?.adminConfig?.cursorSpeedPercent) || 120) / 100;
         const type = input.type;
 
         if (type === 'move') {
             this.updateCursorPosition(Number(input.dx || 0), Number(input.dy || 0), speedMult);
-            this.dispatchSyntheticPointerMove(client);
+            this.dispatchSyntheticPointerMove(activeClient);
         } else if (type === 'down') {
             this.isPointerDown = true;
             const el = this.ensureCursorElement();
             if (el) el.classList.add('clicking');
-            this.dispatchSyntheticPointerDown(client);
+            this.dispatchSyntheticPointerDown(activeClient);
         } else if (type === 'up') {
             this.isPointerDown = false;
             const el = this.ensureCursorElement();
             if (el) el.classList.remove('clicking');
-            this.dispatchSyntheticPointerUp(client);
+            this.dispatchSyntheticPointerUp(activeClient);
         } else if (type === 'click') {
             const el = this.ensureCursorElement();
             if (el) {
                 el.classList.add('clicking');
                 setTimeout(() => el.classList.remove('clicking'), 140);
             }
-            this.performSyntheticClick(client, false);
+            if (activeClient && activeClient.dragContext) {
+                this.isPointerDown = false;
+                this.dispatchSyntheticPointerUp(activeClient);
+            } else {
+                this.performSyntheticClick(activeClient, false);
+            }
         } else if (type === 'right_click') {
             const el = this.ensureCursorElement();
             if (el) {
                 el.classList.add('clicking');
                 setTimeout(() => el.classList.remove('clicking'), 140);
             }
-            this.performSyntheticClick(client, true);
+            this.performSyntheticClick(activeClient, true);
         } else if (type === 'scroll') {
+            this.ensureCursorElement();
             this.performSyntheticScroll(Number(input.dx || 0), Number(input.dy || 0));
         } else if (type === 'dpad') {
-            this.performDpadAction(client, input.key || '');
+            this.performDpadAction(activeClient, input.key || '');
         } else if (type === 'key') {
-            this.performKeyInput(input.text || '', input.key || '');
+            this.performKeyInput(activeClient, input.text || '', input.key || '', Boolean(input.ctrl));
         }
     },
 
     getTargetAtCursor() {
-        return document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
+        let el = document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
+        if (el && el.tagName === 'IFRAME') {
+            try {
+                const rect = el.getBoundingClientRect();
+                const innerDoc = el.contentDocument || el.contentWindow?.document;
+                if (innerDoc) {
+                    const innerTarget = innerDoc.elementFromPoint(this.cursorX - rect.left, this.cursorY - rect.top);
+                    if (innerTarget) return innerTarget;
+                }
+            } catch (_) {}
+        }
+        return el;
+    },
+
+    resolveWindowFromElement(target) {
+        if (!target || !target.closest) return null;
+        return target.closest('.os-window, .window');
+    },
+
+    resolveWinId(winEl) {
+        if (!winEl) return '';
+        return winEl.getAttribute('data-win-id') || (winEl.id ? winEl.id.replace('win-', '') : '');
     },
 
     dispatchSyntheticPointerDown(client) {
+        const rawTarget = document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
         const target = this.getTargetAtCursor();
         if (!target) return;
 
-        // Check if virtual cursor pressed a window header or resize handle
-        const winHeader = target.closest('.win-header');
-        const resizeHandle = target.closest('.resize-handle');
-        const winEl = target.closest('.window');
+        const winEl = this.resolveWindowFromElement(rawTarget);
+        const winHeader = rawTarget.closest ? rawTarget.closest('.win-header') : null;
+        const resizeHandle = rawTarget.closest ? rawTarget.closest('.resize-handle') : null;
 
         if (winEl && client) {
-            const winId = winEl.id.replace('win-', '');
-            if (client.activeWinId !== winId) {
-                client.activeWinId = winId;
-                client.sendWindowAction({ action: 'focus', winId });
-            }
-            if (resizeHandle && !target.closest('.win-controls')) {
-                client.startWindowResize({
-                    clientX: this.cursorX,
-                    clientY: this.cursorY,
-                    preventDefault() {},
-                    stopPropagation() {}
-                }, winId, winEl, resizeHandle.dataset.dir);
-                return;
-            }
-            if (winHeader && !target.closest('.win-controls')) {
-                client.startWindowDrag({
-                    clientX: this.cursorX,
-                    clientY: this.cursorY,
-                    target,
-                    preventDefault() {}
-                }, winId, winEl);
-                return;
+            const winId = this.resolveWinId(winEl);
+            if (winId) {
+                client.focusWindow(winId);
+                if (resizeHandle && !rawTarget.closest('.win-controls')) {
+                    const dir = resizeHandle.getAttribute('data-dir') || 'se';
+                    client.startWindowDrag({
+                        clientX: this.cursorX,
+                        clientY: this.cursorY,
+                        button: 0,
+                        target: resizeHandle,
+                        preventDefault() {},
+                        stopPropagation() {}
+                    }, winId, 'resize', dir);
+                    return;
+                }
+                if (winHeader && !rawTarget.closest('.win-controls')) {
+                    client.startWindowDrag({
+                        clientX: this.cursorX,
+                        clientY: this.cursorY,
+                        button: 0,
+                        target: winHeader,
+                        preventDefault() {},
+                        stopPropagation() {}
+                    }, winId, 'move');
+                    return;
+                }
             }
         }
 
@@ -348,7 +440,7 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     dispatchSyntheticPointerMove(client) {
-        if (client && (client.isDragging || client.isResizing)) {
+        if (client && client.dragContext) {
             client.handleWindowPointerMove({
                 clientX: this.cursorX,
                 clientY: this.cursorY
@@ -367,7 +459,7 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     dispatchSyntheticPointerUp(client) {
-        if (client && (client.isDragging || client.isResizing)) {
+        if (client && client.dragContext) {
             client.handleWindowPointerUp({
                 clientX: this.cursorX,
                 clientY: this.cursorY
@@ -386,41 +478,62 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     performSyntheticClick(client, isRightClick) {
+        const rawTarget = document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
         const target = this.getTargetAtCursor();
         if (!target) return;
 
-        const winEl = target.closest('.window');
+        // Close desktop context menu if left clicking outside it
+        if (!isRightClick && OmniOS.DesktopExtras && !rawTarget.closest('#omnios-context-menu')) {
+            OmniOS.DesktopExtras.hideContextMenu();
+        }
+
+        const winEl = this.resolveWindowFromElement(rawTarget);
         if (winEl && client) {
-            const winId = winEl.id.replace('win-', '');
-            if (client.activeWinId !== winId) {
-                client.activeWinId = winId;
-                client.sendWindowAction({ action: 'focus', winId });
+            const winId = this.resolveWinId(winEl);
+            if (winId) {
+                client.focusWindow(winId);
             }
         }
 
         if (isRightClick) {
-            target.dispatchEvent(new MouseEvent('contextmenu', {
+            const ev = new MouseEvent('contextmenu', {
                 bubbles: true,
                 cancelable: true,
                 clientX: this.cursorX,
                 clientY: this.cursorY,
                 button: 2
-            }));
+            });
+            const notCancelled = rawTarget.dispatchEvent(ev);
+            if (notCancelled && OmniOS.DesktopExtras) {
+                OmniOS.DesktopExtras.showContextMenu(this.cursorX, this.cursorY);
+            }
             return;
         }
 
-        const focusable = target.closest('input, textarea, select, [contenteditable="true"], button, a');
+        const focusable = target.closest ? target.closest('input, textarea, select, [contenteditable="true"], button, a') : null;
         if (focusable) {
             focusable.focus();
-            if (focusable.matches('input, textarea, [contenteditable="true"]')) {
+            if (focusable.matches && focusable.matches('input, textarea, [contenteditable="true"]')) {
                 this.activeFocusedInput = focusable;
             }
-        } else if (target.matches('input, textarea, [contenteditable="true"]')) {
+        } else if (target.matches && target.matches('input, textarea, [contenteditable="true"]')) {
             target.focus();
             this.activeFocusedInput = target;
         }
 
+        target.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            clientX: this.cursorX,
+            clientY: this.cursorY
+        }));
         target.dispatchEvent(new MouseEvent('mousedown', {
+            bubbles: true,
+            cancelable: true,
+            clientX: this.cursorX,
+            clientY: this.cursorY
+        }));
+        target.dispatchEvent(new PointerEvent('pointerup', {
             bubbles: true,
             cancelable: true,
             clientX: this.cursorX,
@@ -432,20 +545,22 @@ OmniOS.RemoteInputSynthesizer = {
             clientX: this.cursorX,
             clientY: this.cursorY
         }));
-        target.click();
+        if (typeof target.click === 'function') {
+            target.click();
+        }
     },
 
     performSyntheticScroll(dx, dy) {
         let el = this.getTargetAtCursor();
         while (el && el !== document.body && el !== document.documentElement) {
-            const style = window.getComputedStyle(el);
+            const winView = el.ownerDocument?.defaultView || window;
+            const style = winView.getComputedStyle(el);
             const canScrollY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
             const canScrollX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && el.scrollWidth > el.clientWidth;
             if (canScrollY || canScrollX) {
                 el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
                 return;
             }
-            // Also check if hovering a PDF or Presentation slide canvas for wheel page-turn
             if (el.dataset && el.dataset.curlNavigable === 'true') {
                 if (Math.abs(dy) > 18) {
                     const btn = dy > 0
@@ -457,11 +572,16 @@ OmniOS.RemoteInputSynthesizer = {
             }
             el = el.parentElement;
         }
+        // Fallback: scroll inside focused window body or iframe
+        const focusedWin = document.querySelector('.os-window.focused .win-body') || document.querySelector('.os-window .win-body');
+        if (focusedWin) {
+            const scrollable = focusedWin.querySelector('.file-grid, .settings-content, .office-stage, .suite-editor-area, [style*="overflow"]') || focusedWin;
+            scrollable.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+        }
     },
 
     performDpadAction(client, key) {
-        // Check if active window has a PDF/Slide viewer with page turn controls
-        const activeWin = client?.activeWinId ? document.getElementById(`win-${client.activeWinId}`) : null;
+        const activeWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
         if (activeWin) {
             if (key === 'RIGHT' || key === 'DOWN') {
                 const nextBtn = activeWin.querySelector('[data-curl-action="next"]');
@@ -489,8 +609,7 @@ OmniOS.RemoteInputSynthesizer = {
                 }
             }
         }
-        // Fallback: move cursor or scroll
-        const step = 45;
+        const step = 55;
         if (key === 'UP') this.performSyntheticScroll(0, -step);
         else if (key === 'DOWN') this.performSyntheticScroll(0, step);
         else if (key === 'LEFT') this.performSyntheticScroll(-step, 0);
@@ -498,33 +617,102 @@ OmniOS.RemoteInputSynthesizer = {
         else if (key === 'ENTER') this.performSyntheticClick(client, false);
     },
 
-    performKeyInput(text, key) {
+    performKeyInput(client, text, key, ctrlKey) {
+        if (key === 'META' || key === 'DEX_LAUNCHER') {
+            const startMenu = document.getElementById('os-start-menu');
+            if (startMenu) startMenu.classList.toggle('hidden');
+            return;
+        }
+        if (key === 'ESCAPE') {
+            const startMenu = document.getElementById('os-start-menu');
+            if (startMenu && !startMenu.classList.contains('hidden')) {
+                startMenu.classList.add('hidden');
+                return;
+            }
+            if (OmniOS.DesktopExtras) OmniOS.DesktopExtras.hideContextMenu();
+            return;
+        }
+
         let target = document.activeElement;
-        if (!target || target === document.body) {
+        if (target && target.tagName === 'IFRAME') {
+            try {
+                const innerActive = target.contentDocument?.activeElement;
+                if (innerActive && innerActive !== target.contentDocument.body) {
+                    target = innerActive;
+                }
+            } catch (_) {}
+        }
+        if (!target || target === document.body || target.tagName === 'IFRAME') {
             target = this.activeFocusedInput;
         }
-        if (!target || target === document.body) {
-            // Find any input inside the currently focused window
-            const focusedWin = document.querySelector('.window.focused') || document.querySelector('.window');
+        if (!target || target === document.body || !target.isConnected) {
+            const focusedWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
             if (focusedWin) {
-                target = focusedWin.querySelector('input:not([type="hidden"]), textarea, [contenteditable="true"]');
-                if (target) target.focus();
+                target = focusedWin.querySelector('input:not([type="hidden"]):not([type="file"]), textarea, [contenteditable="true"]');
+                if (!target) {
+                    const iframe = focusedWin.querySelector('iframe');
+                    try {
+                        target = iframe?.contentDocument?.querySelector('input:not([type="hidden"]), textarea');
+                    } catch (_) {}
+                }
+                if (target) {
+                    target.focus();
+                    this.activeFocusedInput = target;
+                }
             }
         }
         if (!target) return;
 
-        if (key === 'BACKSPACE') {
+        if (key === 'TAB') {
+            if (target.tagName === 'TEXTAREA') {
+                const start = target.selectionStart ?? target.value.length;
+                const end = target.selectionEnd ?? target.value.length;
+                target.value = target.value.slice(0, start) + '    ' + target.value.slice(end);
+                target.selectionStart = target.selectionEnd = start + 4;
+                target.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            return;
+        }
+
+        if (key === 'HOME') {
+            if (typeof target.selectionStart === 'number') {
+                target.selectionStart = target.selectionEnd = 0;
+            }
+            return;
+        }
+
+        if (key === 'END') {
+            if (typeof target.value === 'string') {
+                target.selectionStart = target.selectionEnd = target.value.length;
+            }
+            return;
+        }
+
+        if (key === 'PAGE_UP') {
+            this.performSyntheticScroll(0, -280);
+            return;
+        }
+
+        if (key === 'PAGE_DOWN') {
+            this.performSyntheticScroll(0, 280);
+            return;
+        }
+
+        if (key === 'BACKSPACE' || key === 'DELETE') {
             if (target.isContentEditable) {
-                document.execCommand('delete', false, null);
+                target.ownerDocument.execCommand('delete', false, null);
             } else if (typeof target.value === 'string') {
                 const start = target.selectionStart ?? target.value.length;
                 const end = target.selectionEnd ?? target.value.length;
                 if (start !== end) {
                     target.value = target.value.slice(0, start) + target.value.slice(end);
                     target.selectionStart = target.selectionEnd = start;
-                } else if (start > 0) {
+                } else if (key === 'BACKSPACE' && start > 0) {
                     target.value = target.value.slice(0, start - 1) + target.value.slice(start);
                     target.selectionStart = target.selectionEnd = start - 1;
+                } else if (key === 'DELETE' && start < target.value.length) {
+                    target.value = target.value.slice(0, start) + target.value.slice(start + 1);
+                    target.selectionStart = target.selectionEnd = start;
                 }
                 target.dispatchEvent(new Event('input', { bubbles: true }));
             }
@@ -538,18 +726,24 @@ OmniOS.RemoteInputSynthesizer = {
                 target.selectionStart = target.selectionEnd = start + 1;
                 target.dispatchEvent(new Event('input', { bubbles: true }));
             } else if (target.isContentEditable) {
-                document.execCommand('insertLineBreak');
+                target.ownerDocument.execCommand('insertLineBreak');
             } else {
                 target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-                const form = target.closest('form');
-                if (form) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                const form = target.closest ? target.closest('form') : null;
+                if (form) {
+                    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                }
             }
             return;
         }
 
         if (text) {
+            if (ctrlKey && (text.toLowerCase() === 'a') && typeof target.select === 'function') {
+                target.select();
+                return;
+            }
             if (target.isContentEditable) {
-                document.execCommand('insertText', false, text);
+                target.ownerDocument.execCommand('insertText', false, text);
             } else if (typeof target.value === 'string') {
                 const start = target.selectionStart ?? target.value.length;
                 const end = target.selectionEnd ?? target.value.length;
@@ -987,45 +1181,51 @@ OmniOS.AppRenderers = {
     },
 
     // ------------------------------------------------------------------------
-    // C. CAST WEB BROWSER APP (With One-Tap Sync to Android Device Browser)
+    // C. CAST WEB BROWSER APP (Custom Website, #Search & Host Browser Sync)
     // ------------------------------------------------------------------------
     renderBrowserApp(client, winId, container, appData) {
-        const initialUrl = appData?.url || 'https://en.wikipedia.org';
+        const initialUrl = appData?.url || '#search OmniOS Desktop Experience';
         const historyStack = [initialUrl];
         let historyIdx = 0;
+        let autoSyncHostBrowser = false;
 
         container.innerHTML = `
-            <div style="display:flex; flex-direction:column; height:100%; background:#0f172a;">
-                <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; background:rgba(15,23,42,0.95); border-bottom:1px solid rgba(255,255,255,0.08);">
+            <div style="display:flex; flex-direction:column; height:100%; background:#090d16;">
+                <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; background:rgba(15,23,42,0.96); border-bottom:1px solid rgba(255,255,255,0.08); flex-wrap:wrap;">
                     <button class="btn-secondary" id="br-back-${winId}" data-nav-action="back" style="padding:5px 10px; font-size:12px;" title="Back">◀</button>
                     <button class="btn-secondary" id="br-fwd-${winId}" style="padding:5px 10px; font-size:12px;" title="Forward">▶</button>
                     <button class="btn-secondary" id="br-reload-${winId}" style="padding:5px 10px; font-size:12px;" title="Reload">↻</button>
-                    <form id="br-form-${winId}" style="flex:1; display:flex; gap:6px; margin:0;">
+                    <form id="br-form-${winId}" style="flex:1; min-width:220px; display:flex; gap:6px; margin:0;">
                         <input
                             type="text"
                             id="br-url-${winId}"
                             value="${client.escapeHtml(initialUrl)}"
-                            placeholder="Enter URL or search query..."
-                            style="flex:1; padding:6px 12px; border-radius:8px; border:1px solid rgba(255,255,255,0.14); background:rgba(30,41,59,0.9); color:#f8fafc; font-size:13px;"
+                            placeholder="Enter custom website (e.g. wikipedia.org) or #search query..."
+                            style="flex:1; padding:7px 12px; border-radius:9px; border:1px solid rgba(255,255,255,0.16); background:rgba(9,13,22,0.95); color:#f8fafc; font-size:13px;"
                         />
-                        <button type="submit" class="btn-primary" style="padding:6px 14px; font-size:12px;">Go</button>
+                        <button type="submit" class="btn-primary" style="padding:6px 14px; font-size:12px;">Go / Search</button>
                     </form>
-                    <button class="btn-secondary" id="br-open-host-${winId}" style="padding:6px 12px; font-size:12px; background:rgba(56,189,248,0.16); color:#38bdf8; border-color:rgba(56,189,248,0.35);" title="Open current URL in the default browser on your Android device">
-                        📱 Open on Device Browser
+                    <button class="btn-secondary" id="br-search-host-${winId}" style="padding:6px 12px; font-size:12px; background:rgba(16,185,129,0.18); color:#34d399; border:1px solid rgba(52,211,153,0.4);" title="Search or open current URL directly in the Host Device Default Browser">
+                        📱 Open on Host Browser ↗
                     </button>
                 </div>
-                <div style="display:flex; align-items:center; gap:8px; padding:5px 12px; background:rgba(30,41,59,0.65); border-bottom:1px solid rgba(255,255,255,0.05); font-size:11px;">
-                    <span style="color:#94a3b8;">Quick Cast Links:</span>
-                    <button class="btn-secondary br-quick" data-url="https://en.wikipedia.org" style="padding:2px 8px; font-size:11px;">Wikipedia</button>
-                    <button class="btn-secondary br-quick" data-url="https://news.ycombinator.com" style="padding:2px 8px; font-size:11px;">Hacker News</button>
-                    <button class="btn-secondary br-quick" data-url="https://lite.cnn.com" style="padding:2px 8px; font-size:11px;">CNN Lite</button>
-                    <button class="btn-secondary br-quick" data-url="https://duckduckgo.com/html" style="padding:2px 8px; font-size:11px;">DuckDuckGo</button>
-                    <span id="br-status-${winId}" style="margin-left:auto; color:#38bdf8;"></span>
+                <div style="display:flex; align-items:center; gap:8px; padding:6px 12px; background:rgba(30,41,59,0.72); border-bottom:1px solid rgba(255,255,255,0.06); font-size:11px; flex-wrap:wrap;">
+                    <span style="color:#94a3b8; font-weight:600;">Portals:</span>
+                    <button class="btn-secondary br-quick" data-url="#search Latest Technology News" style="padding:3px 9px; font-size:11px;">🔍 Search Portal</button>
+                    <button class="btn-secondary br-quick" data-url="https://en.m.wikipedia.org" style="padding:3px 9px; font-size:11px;">Wikipedia</button>
+                    <button class="btn-secondary br-quick" data-url="https://news.ycombinator.com" style="padding:3px 9px; font-size:11px;">Hacker News</button>
+                    <button class="btn-secondary br-quick" data-url="https://lite.cnn.com" style="padding:3px 9px; font-size:11px;">CNN Lite</button>
+                    <button class="btn-secondary br-quick" data-url="https://html.duckduckgo.com/html/" style="padding:3px 9px; font-size:11px;">DuckDuckGo Lite</button>
+                    <label style="margin-left:auto; display:flex; align-items:center; gap:6px; cursor:pointer; color:#cbd5e1;" title="When enabled, every search or URL also opens in the Host Android device default browser">
+                        <input type="checkbox" id="br-autosync-host-${winId}" />
+                        <span>Auto-Open on Host Default Browser</span>
+                    </label>
+                    <span id="br-status-${winId}" style="color:#38bdf8; font-weight:600;"></span>
                 </div>
                 <iframe
                     id="br-frame-${winId}"
-                    style="flex:1; width:100%; border:none; background:#ffffff;"
-                    sandbox="allow-same-origin allow-scripts allow-forms"
+                    style="flex:1; width:100%; border:none; background:#090d16;"
+                    sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
                 ></iframe>
             </div>
         `;
@@ -1035,33 +1235,54 @@ OmniOS.AppRenderers = {
         const statusEl = container.querySelector(`#br-status-${winId}`);
         const backBtn = container.querySelector(`#br-back-${winId}`);
         const fwdBtn = container.querySelector(`#br-fwd-${winId}`);
+        const autoSyncCheckbox = container.querySelector(`#br-autosync-host-${winId}`);
 
-        const normalizeTargetUrl = (raw) => {
-            const trimmed = (raw || '').trim();
-            if (!trimmed) return 'https://en.wikipedia.org';
-            if (/^https?:\/\//i.test(trimmed)) return trimmed;
-            if (trimmed.includes('.') && !trimmed.includes(' ')) return `https://${trimmed}`;
-            return `https://duckduckgo.com/html/?q=${encodeURIComponent(trimmed)}`;
+        const dispatchToHostDefaultBrowser = async (rawQueryOrUrl) => {
+            if (statusEl) statusEl.textContent = 'Launching on Host Browser...';
+            try {
+                const res = await fetch(client.withAuth('/api/browser/open-on-host'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: rawQueryOrUrl })
+                });
+                const json = await res.json();
+                if (statusEl) {
+                    statusEl.textContent = (json.success || json.ok) ? 'Opened on Host Browser ✓' : 'Host launch blocked';
+                    setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 3000);
+                }
+            } catch (_) {
+                if (statusEl) statusEl.textContent = 'Connection error';
+            }
         };
 
-        const navigateTo = (rawUrl, pushHistory = true) => {
-            const target = normalizeTargetUrl(rawUrl);
-            if (urlInput) urlInput.value = target;
-            if (pushHistory && historyStack[historyIdx] !== target) {
+        const navigateTo = (rawInput, pushHistory = true) => {
+            const trimmed = (rawInput || '').trim() || '#search OmniOS Desktop';
+            if (urlInput) urlInput.value = trimmed;
+            if (pushHistory && historyStack[historyIdx] !== trimmed) {
                 historyStack.splice(historyIdx + 1);
-                historyStack.push(target);
+                historyStack.push(trimmed);
                 historyIdx = historyStack.length - 1;
             }
             if (backBtn) backBtn.disabled = historyIdx <= 0;
             if (fwdBtn) fwdBtn.disabled = historyIdx >= historyStack.length - 1;
             if (iframe) {
-                iframe.src = client.withAuth(`/api/browser/proxy?url=${encodeURIComponent(target)}`);
+                iframe.src = client.withAuth(`/api/browser/proxy?url=${encodeURIComponent(trimmed)}`);
+            }
+            if (autoSyncHostBrowser && pushHistory) {
+                dispatchToHostDefaultBrowser(trimmed);
             }
         };
 
         window.addEventListener('message', (e) => {
-            if (e.data && e.data.type === 'omnios-browser-nav' && e.data.url) {
+            if (e.data && (e.data.type === 'omnios-browser-nav' || e.data.type === 'omnios_browser_navigate') && e.data.url) {
                 navigateTo(e.data.url, true);
+            }
+        });
+
+        autoSyncCheckbox?.addEventListener('change', () => {
+            autoSyncHostBrowser = Boolean(autoSyncCheckbox.checked);
+            if (autoSyncHostBrowser && urlInput?.value) {
+                dispatchToHostDefaultBrowser(urlInput.value);
             }
         });
 
@@ -1087,98 +1308,334 @@ OmniOS.AppRenderers = {
         container.querySelectorAll('.br-quick').forEach(btn => {
             btn.addEventListener('click', () => navigateTo(btn.dataset.url, true));
         });
-        container.querySelector(`#br-open-host-${winId}`)?.addEventListener('click', async () => {
-            const targetUrl = normalizeTargetUrl(urlInput.value);
-            if (statusEl) statusEl.textContent = 'Opening on Android host...';
-            try {
-                const res = await fetch(client.withAuth('/api/browser/open-on-host'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url: targetUrl })
-                });
-                const json = await res.json();
-                if (statusEl) {
-                    statusEl.textContent = json.ok ? 'Opened on device browser!' : 'Failed to open on host';
-                    setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 3000);
-                }
-            } catch (err) {
-                if (statusEl) statusEl.textContent = 'Connection error';
-            }
+        container.querySelector(`#br-search-host-${winId}`)?.addEventListener('click', () => {
+            dispatchToHostDefaultBrowser(urlInput.value);
         });
 
         navigateTo(initialUrl, false);
     },
 
     // ------------------------------------------------------------------------
-    // D. SHARED FILE SELECTOR FOR PRESENTATIONS
+    // D. SHARED FILE SELECTOR FOR PRESENTATIONS (Browses /api/files/list)
     // ------------------------------------------------------------------------
     async renderSharedFileSelector(client, winId, container, opts) {
-        container.innerHTML = `
-            <div style="padding:24px; display:flex; flex-direction:column; gap:16px; height:100%; overflow:auto;">
-                <div>
-                    <h3 style="margin:0 0 4px 0; font-size:17px;">${client.escapeHtml(opts.title)}</h3>
-                    <div style="color:var(--text-secondary); font-size:13px;">${client.escapeHtml(opts.subtitle)}</div>
+        const loadDirectory = async (dirPath = '') => {
+            container.innerHTML = `
+                <div style="padding:20px 24px; display:flex; flex-direction:column; gap:14px; height:100%; overflow:auto;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+                        <div>
+                            <h3 style="margin:0 0 3px 0; font-size:16px;">${client.escapeHtml(opts.title)}</h3>
+                            <div style="color:var(--text-secondary); font-size:12px;">${client.escapeHtml(opts.subtitle)}</div>
+                        </div>
+                        <div style="display:flex; gap:8px;">
+                            ${dirPath ? `<button class="btn-secondary" id="picker-root-${winId}" style="padding:6px 12px; font-size:12px;">⬅ Top Folders</button>` : ''}
+                            <button class="btn-primary" id="picker-open-files-${winId}" style="padding:6px 12px; font-size:12px;">Open File Manager</button>
+                        </div>
+                    </div>
+                    <div id="shared-picker-list-${winId}" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:10px;">
+                        <div style="color:var(--text-secondary); font-size:13px;">Loading host files...</div>
+                    </div>
                 </div>
-                <div id="shared-picker-list-${winId}" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:12px;">
-                    <div style="color:var(--text-secondary); font-size:13px;">Scanning shared presentation files...</div>
-                </div>
-            </div>
+            `;
+
+            container.querySelector(`#picker-root-${winId}`)?.addEventListener('click', () => loadDirectory(''));
+            container.querySelector(`#picker-open-files-${winId}`)?.addEventListener('click', () => client.openApp('files'));
+
+            const listEl = container.querySelector(`#shared-picker-list-${winId}`);
+            try {
+                const res = await fetch(client.withAuth(`/api/files/list?path=${encodeURIComponent(dirPath)}`));
+                const data = await res.json();
+                const allFiles = data.files || [];
+                const items = allFiles.filter(item => {
+                    if (item.type === 'folder') return true;
+                    const ext = (item.ext || '').toLowerCase();
+                    return opts.extensions.includes(ext);
+                });
+
+                if (data.parentPath !== undefined && dirPath) {
+                    const upBtn = document.createElement('div');
+                    upBtn.className = 'shared-pick-card';
+                    upBtn.style.cssText = 'padding:13px; border-radius:12px; background:rgba(56,189,248,0.08); border:1px solid rgba(56,189,248,0.25); cursor:pointer; display:flex; flex-direction:column; gap:4px;';
+                    upBtn.innerHTML = `<div style="font-weight:700; font-size:13px; color:#38bdf8;">⬅ .. (Parent Folder)</div><div style="font-size:11px; color:var(--text-secondary);">Go back up</div>`;
+                    upBtn.addEventListener('click', () => loadDirectory(data.parentPath || ''));
+                    listEl.innerHTML = '';
+                    listEl.appendChild(upBtn);
+                } else {
+                    listEl.innerHTML = '';
+                }
+
+                if (items.length === 0) {
+                    const emptyCard = document.createElement('div');
+                    emptyCard.style.cssText = 'grid-column: 1 / -1; padding:22px; border-radius:12px; background:rgba(255,255,255,0.04); border:1px dashed rgba(255,255,255,0.14);';
+                    emptyCard.innerHTML = `
+                        <div style="font-weight:600; margin-bottom:6px;">No matching (${opts.extensions.map(e => '.' + e).join(', ')}) files in this folder</div>
+                        <div style="font-size:12px; color:var(--text-secondary);">Navigate to another folder or upload a file directly to the Host device.</div>
+                    `;
+                    listEl.appendChild(emptyCard);
+                    return;
+                }
+
+                items.forEach(item => {
+                    const isDir = item.type === 'folder';
+                    const card = document.createElement('div');
+                    card.className = 'shared-pick-card';
+                    card.style.cssText = 'padding:13px; border-radius:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.09); cursor:pointer; display:flex; flex-direction:column; gap:5px;';
+                    card.innerHTML = `
+                        <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                            ${isDir ? '📁 ' : '📄 '}${client.escapeHtml(item.name)}
+                        </div>
+                        <div style="font-size:11px; color:var(--text-secondary);">
+                            ${isDir ? client.escapeHtml(item.size || 'Folder') : ((item.ext || '').toUpperCase() + ' • ' + client.escapeHtml(item.size || ''))}
+                        </div>
+                    `;
+                    card.addEventListener('click', () => {
+                        if (isDir) {
+                            loadDirectory(item.path);
+                        } else {
+                            client.openApp(opts.appId, { filePath: item.path, fileName: item.name });
+                        }
+                    });
+                    listEl.appendChild(card);
+                });
+            } catch (err) {
+                listEl.innerHTML = `<div style="color:#f87171;">Could not load files: ${client.escapeHtml(err.message)}</div>`;
+            }
+        };
+
+        await loadDirectory('');
+    }
+};
+
+// ============================================================================
+// 5. DEX MODE DESKTOP EXTRAS: RIGHT-CLICK CONTEXT MENU, NIGHT LIGHT & FILE UPLOAD
+// ============================================================================
+OmniOS.DesktopExtras = {
+    uploadInputEl: null,
+    currentUploadDir: '',
+
+    init() {
+        // Hidden global file input for uploading any file to the Android Host from anywhere in OmniOS
+        const fileInput = document.createElement('input');
+        fileInput.type = 'file';
+        fileInput.multiple = true;
+        fileInput.style.display = 'none';
+        document.body.appendChild(fileInput);
+        this.uploadInputEl = fileInput;
+
+        fileInput.addEventListener('change', async () => {
+            if (fileInput.files && fileInput.files.length > 0) {
+                await this.uploadFilesToHost(fileInput.files, this.currentUploadDir);
+                fileInput.value = '';
+            }
+        });
+
+        // Desktop right-click context menu container
+        const menu = document.createElement('div');
+        menu.id = 'omnios-context-menu';
+        menu.className = 'omnios-context-menu hidden';
+        document.body.appendChild(menu);
+
+        // Night Light / Eye Comfort Shield overlay
+        const nightOverlay = document.createElement('div');
+        nightOverlay.id = 'omnios-night-light-overlay';
+        nightOverlay.style.cssText = 'position:fixed; inset:0; pointer-events:none; z-index:99990; background:rgba(255,145,40,0.16); mix-blend-mode:multiply; display:none; transition:opacity 0.3s;';
+        document.body.appendChild(nightOverlay);
+
+        // Right-click on desktop wallpaper opens DeX / OS Context Menu
+        const desktopArea = document.getElementById('desktop-area');
+        desktopArea?.addEventListener('contextmenu', (e) => {
+            if (e.target.closest('.os-window')) return;
+            e.preventDefault();
+            this.showContextMenu(e.clientX, e.clientY);
+        });
+
+        document.addEventListener('pointerdown', (e) => {
+            if (!e.target.closest('#omnios-context-menu')) {
+                this.hideContextMenu();
+            }
+        });
+
+        // Global Drag-and-Drop File Upload onto OmniOS Desktop
+        window.addEventListener('dragover', (e) => {
+            e.preventDefault();
+        });
+        window.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                await this.uploadFilesToHost(e.dataTransfer.files, this.currentUploadDir);
+            }
+        });
+    },
+
+    triggerFileUploadDialog(targetDir = '', onComplete = null) {
+        this.currentUploadDir = targetDir || '';
+        this.onUploadCompleteCallback = onComplete;
+        this.uploadInputEl?.click();
+    },
+
+    async uploadFilesToHost(fileList, targetDir = '') {
+        const client = window.omniClient;
+        if (!client || !fileList || fileList.length === 0) return;
+
+        let toast = document.getElementById('omnios-upload-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'omnios-upload-toast';
+            toast.style.cssText = 'position:fixed; bottom:68px; right:20px; z-index:99995; background:rgba(15,23,42,0.95); border:1px solid rgba(56,189,248,0.45); color:#f8fafc; padding:12px 16px; border-radius:12px; font-size:12px; box-shadow:0 12px 32px rgba(0,0,0,0.5);';
+            document.body.appendChild(toast);
+        }
+
+        let uploadedCount = 0;
+        for (let i = 0; i < fileList.length; i++) {
+            const file = fileList[i];
+            toast.style.display = 'block';
+            toast.textContent = `⬆️ Uploading ${file.name} (${i + 1}/${fileList.length}) to Host...`;
+            try {
+                const url = client.withAuth(`/api/files/upload?name=${encodeURIComponent(file.name)}&dir=${encodeURIComponent(targetDir || '')}`);
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/octet-stream' },
+                    body: file
+                });
+                const json = await res.json();
+                if (json.success) {
+                    uploadedCount++;
+                }
+            } catch (err) {
+                console.warn('Upload error:', err);
+            }
+        }
+
+        toast.textContent = `✓ Uploaded ${uploadedCount} file(s) to Host storage!`;
+        setTimeout(() => {
+            if (toast) toast.style.display = 'none';
+        }, 3200);
+
+        if (typeof this.onUploadCompleteCallback === 'function') {
+            this.onUploadCompleteCallback();
+        }
+    },
+
+    tileOpenWindowsSideBySide() {
+        const client = window.omniClient;
+        if (!client) return;
+        const openWins = (client.state.windows || []).filter(w => !w.minimized);
+        if (openWins.length === 0) return;
+        const theme = client.adminConfig.theme || 'dex';
+        const topReserved = (theme === 'macos' || theme === 'linux') ? 28 : 0;
+        const bottomReserved = theme === 'macos' ? 70 : 52;
+        const availW = window.innerWidth;
+        const availH = Math.max(240, window.innerHeight - topReserved - bottomReserved);
+
+        if (openWins.length === 1) {
+            client.sendWindowAction({
+                action: 'move',
+                winId: openWins[0].id,
+                x: 0,
+                y: topReserved,
+                width: availW,
+                height: availH
+            });
+            return;
+        }
+
+        const halfW = Math.round(availW / 2);
+        openWins.slice(0, 2).forEach((w, idx) => {
+            client.sendWindowAction({
+                action: 'move',
+                winId: w.id,
+                x: idx === 0 ? 0 : halfW,
+                y: topReserved,
+                width: idx === 0 ? halfW : (availW - halfW),
+                height: availH
+            });
+        });
+    },
+
+    showContextMenu(x, y) {
+        const menu = document.getElementById('omnios-context-menu');
+        const client = window.omniClient;
+        if (!menu || !client) return;
+
+        const showIcons = Boolean(client.adminConfig.showDesktopIcons);
+        const nightLight = Boolean(client.adminConfig.nightLightEnabled);
+
+        menu.innerHTML = `
+            <div class="ctx-item" data-act="launcher">🚀 Open App Launcher</div>
+            <div class="ctx-item" data-act="upload">⬆️ Upload File to Host Device...</div>
+            <div class="ctx-item" data-act="files">📁 Open Host File Manager</div>
+            <div class="ctx-item" data-act="browser">🌐 Open Cast Web Browser</div>
+            <div class="ctx-divider"></div>
+            <div class="ctx-item" data-act="tile">🪟 Tile Windows Side-by-Side (DeX Split)</div>
+            <div class="ctx-item" data-act="toggle-icons">${showIcons ? '🙈 Hide Homepage Icons' : '🖥️ Show Homepage Icons'}</div>
+            <div class="ctx-item" data-act="toggle-night">${nightLight ? '☀️ Disable Eye Comfort Shield' : '🌙 Enable Eye Comfort Shield'}</div>
+            <div class="ctx-divider"></div>
+            <div class="ctx-item" data-act="theme-dex">✨ Theme: Samsung DeX</div>
+            <div class="ctx-item" data-act="theme-windows">🪟 Theme: Windows 11</div>
+            <div class="ctx-item" data-act="theme-macos">🍎 Theme: macOS Sequoia</div>
+            <div class="ctx-divider"></div>
+            <div class="ctx-item" data-act="settings">⚙️ OmniOS Desktop Settings</div>
         `;
 
-        const listEl = container.querySelector(`#shared-picker-list-${winId}`);
-        try {
-            const res = await fetch(client.withAuth('/api/files/shared'));
-            const data = await res.json();
-            const items = (data.items || []).filter(item => {
-                if (item.isDirectory) return true;
-                const ext = (item.extension || '').toLowerCase();
-                return opts.extensions.includes(ext);
-            });
+        menu.classList.remove('hidden');
+        const menuW = 248;
+        const menuH = 380;
+        const left = Math.min(x, window.innerWidth - menuW - 12);
+        const top = Math.min(y, window.innerHeight - menuH - 12);
+        menu.style.left = `${Math.max(8, left)}px`;
+        menu.style.top = `${Math.max(8, top)}px`;
 
-            if (items.length === 0) {
-                listEl.innerHTML = `
-                    <div style="grid-column: 1 / -1; padding:24px; border-radius:12px; background:rgba(255,255,255,0.04); border:1px dashed rgba(255,255,255,0.12);">
-                        <div style="font-weight:600; margin-bottom:6px;">No matching shared files found yet</div>
-                        <div style="font-size:12px; color:var(--text-secondary); margin-bottom:14px;">
-                            Share folders or files (${opts.extensions.map(e => '.' + e).join(', ')}) from the Android host app's Hosting &amp; OmniOS tab, or browse all files in the File Explorer.
-                        </div>
-                        <button class="btn-primary" id="open-explorer-fallback-${winId}" style="padding:7px 14px; font-size:12px;">Open File Explorer</button>
-                    </div>
-                `;
-                container.querySelector(`#open-explorer-fallback-${winId}`)?.addEventListener('click', () => {
+        menu.querySelectorAll('.ctx-item').forEach(item => {
+            item.addEventListener('click', () => {
+                const act = item.getAttribute('data-act');
+                this.hideContextMenu();
+                if (act === 'launcher') {
+                    document.getElementById('os-start-menu')?.classList.toggle('hidden');
+                } else if (act === 'upload') {
+                    this.triggerFileUploadDialog('');
+                } else if (act === 'files') {
                     client.openApp('files');
-                });
-                return;
-            }
-
-            listEl.innerHTML = items.map((item, idx) => `
-                <div class="shared-pick-card" data-idx="${idx}" style="padding:14px; border-radius:12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.08); cursor:pointer; display:flex; flex-direction:column; gap:6px;">
-                    <div style="font-weight:600; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${client.escapeHtml(item.name)}</div>
-                    <div style="font-size:11px; color:var(--text-secondary);">${item.isDirectory ? 'Shared Folder' : (item.extension || '').toUpperCase() + ' Document'}</div>
-                </div>
-            `).join('');
-
-            listEl.querySelectorAll('.shared-pick-card').forEach(card => {
-                card.addEventListener('click', () => {
-                    const item = items[Number(card.dataset.idx)];
-                    if (!item) return;
-                    if (item.isDirectory) {
-                        client.openApp('files');
-                    } else {
-                        client.sendWindowAction({
-                            action: 'open_shared_file',
-                            path: item.path,
-                            name: item.name
-                        });
-                    }
-                });
+                } else if (act === 'browser') {
+                    client.openApp('browser');
+                } else if (act === 'tile') {
+                    this.tileOpenWindowsSideBySide();
+                } else if (act === 'toggle-icons') {
+                    const next = !client.adminConfig.showDesktopIcons;
+                    client.adminConfig.showDesktopIcons = next;
+                    client.applyAdminConfigToDom();
+                    client.renderDesktopIcons();
+                    client.sendAdminCommand({ cmd: 'set_show_desktop_icons', showDesktopIcons: next });
+                } else if (act === 'toggle-night') {
+                    const next = !client.adminConfig.nightLightEnabled;
+                    client.adminConfig.nightLightEnabled = next;
+                    client.applyAdminConfigToDom();
+                    client.sendAdminCommand({ cmd: 'set_night_light', nightLightEnabled: next });
+                } else if (act === 'theme-dex') {
+                    client.adminConfig.theme = 'dex';
+                    client.applyAdminConfigToDom();
+                    client.sendAdminCommand({ cmd: 'set_theme', theme: 'dex' });
+                } else if (act === 'theme-windows') {
+                    client.adminConfig.theme = 'windows';
+                    client.applyAdminConfigToDom();
+                    client.sendAdminCommand({ cmd: 'set_theme', theme: 'windows' });
+                } else if (act === 'theme-macos') {
+                    client.adminConfig.theme = 'macos';
+                    client.applyAdminConfigToDom();
+                    client.sendAdminCommand({ cmd: 'set_theme', theme: 'macos' });
+                } else if (act === 'settings') {
+                    client.openApp('settings');
+                }
             });
-        } catch (err) {
-            listEl.innerHTML = `<div style="color:#f87171;">Could not load shared files: ${client.escapeHtml(err.message)}</div>`;
-        }
+        });
+    },
+
+    hideContextMenu() {
+        const menu = document.getElementById('omnios-context-menu');
+        if (menu) menu.classList.add('hidden');
     }
 };
 
 document.addEventListener('DOMContentLoaded', () => {
     OmniOS.BootController.init();
+    OmniOS.DesktopExtras.init();
 });

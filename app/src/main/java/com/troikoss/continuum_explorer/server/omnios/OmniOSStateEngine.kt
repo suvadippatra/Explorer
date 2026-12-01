@@ -540,9 +540,18 @@ object OmniOSStateEngine {
             }
 
             "resize" -> {
-                val nw = json.optInt("width", current.width).coerceAtLeast(320)
-                val nh = json.optInt("height", current.height).coerceAtLeast(220)
-                val updated = current.copy(width = nw, height = nh, snapZone = "", isMaximized = false)
+                val nx = if (json.has("x")) json.optInt("x", current.x).coerceAtLeast(0) else current.x
+                val ny = if (json.has("y")) json.optInt("y", current.y).coerceAtLeast(0) else current.y
+                val nw = json.optInt("width", current.width).coerceAtLeast(300)
+                val nh = json.optInt("height", current.height).coerceAtLeast(200)
+                val updated = current.copy(
+                    x = nx,
+                    y = ny,
+                    width = nw,
+                    height = nh,
+                    snapZone = "",
+                    isMaximized = false
+                )
                 windows[winId] = updated
                 patches.put(windowPatch("update", updated, needsRefresh = false))
             }

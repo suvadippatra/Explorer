@@ -1160,3 +1160,164 @@ html {
   overflow: hidden;
 }
 
+/* ==========================================================================
+   8-Way Directional Window Resize Handles (All Edges & Corners)
+   ========================================================================== */
+.os-window {
+  min-width: 300px;
+  min-height: 200px;
+}
+
+.os-window.maximized .resize-handle {
+  display: none !important;
+}
+
+.resize-handle {
+  position: absolute;
+  z-index: 40;
+  touch-action: none;
+  user-select: none;
+}
+
+.resize-handle.rh-n {
+  top: -5px;
+  left: 14px;
+  right: 14px;
+  height: 10px;
+  cursor: ns-resize;
+}
+
+.resize-handle.rh-s {
+  bottom: -5px;
+  left: 14px;
+  right: 14px;
+  height: 10px;
+  cursor: ns-resize;
+}
+
+.resize-handle.rh-e {
+  top: 14px;
+  bottom: 14px;
+  right: -5px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.resize-handle.rh-w {
+  top: 14px;
+  bottom: 14px;
+  left: -5px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.resize-handle.rh-nw {
+  top: -6px;
+  left: -6px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  z-index: 45;
+}
+
+.resize-handle.rh-ne {
+  top: -6px;
+  right: -6px;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+  z-index: 45;
+}
+
+.resize-handle.rh-sw {
+  bottom: -6px;
+  left: -6px;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+  z-index: 45;
+}
+
+.resize-handle.rh-se {
+  bottom: -4px;
+  right: -4px;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  z-index: 45;
+}
+
+.resize-handle.rh-se::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid rgba(148, 163, 184, 0.45);
+  border-bottom: 2px solid rgba(148, 163, 184, 0.45);
+  border-bottom-right-radius: 2px;
+  pointer-events: none;
+}
+
+.os-window.focused .resize-handle.rh-se:hover::after {
+  border-color: var(--accent, #38bdf8);
+}
+
+/* ==========================================================================
+   DeX Desktop Right-Click Context Menu
+   ========================================================================== */
+.omnios-context-menu {
+  position: fixed;
+  z-index: 999900;
+  width: 224px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(18, 23, 35, 0.92);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  user-select: none;
+  animation: qp-slide-in 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-mode="light"] .omnios-context-menu {
+  background: rgba(248, 250, 252, 0.94);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+}
+
+.omnios-context-menu.hidden {
+  display: none !important;
+}
+
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ctx-item:hover {
+  background: var(--accent, #0a84ff);
+  color: #ffffff;
+}
+
+.ctx-divider {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--border-subtle);
+}
+
+

@@ -50,7 +50,13 @@ window.OmniOS = window.OmniOS || {};
           audioRoute: 'receiver',
           brightness: 100,
           darkMode: true,
-          animationDuration: 300
+          animationDuration: 300,
+          textScalePercent: 100,
+          uiDensityPercent: 100,
+          cursorSpeedPercent: 100,
+          fullStorageAccessEnabled: true,
+          showDesktopIcons: false,
+          nightLightEnabled: false
         },
         systemStats: { cpu: 12, ram: '2.4 / 8.0 GB', temp: 35, battery: 95 },
         syncPlay: null
@@ -207,15 +213,35 @@ window.OmniOS = window.OmniOS || {};
 
       document.getElementById('tb-launcher-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
+        OmniOS.DesktopExtras?.hideContextMenu?.();
         this.toggleLauncher();
       });
       document.getElementById('os-menu-trigger')?.addEventListener('click', (e) => {
         e.stopPropagation();
+        OmniOS.DesktopExtras?.hideContextMenu?.();
         this.toggleLauncher();
       });
       document.getElementById('launcher-close-btn')?.addEventListener('click', () => this.closePopups());
       this.dom.launcherOverlay?.addEventListener('click', (e) => {
         if (e.target === this.dom.launcherOverlay) this.closePopups();
+      });
+
+      const launcherSearch = document.getElementById('launcher-search-input');
+      launcherSearch?.addEventListener('input', () => {
+        this.filterLauncherTiles(launcherSearch.value);
+      });
+      launcherSearch?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const q = launcherSearch.value.trim();
+          if (!q) return;
+          const firstTile = this.dom.launcherGrid?.querySelector('.launcher-app-tile:not(.hidden)');
+          if (firstTile) {
+            firstTile.click();
+          } else {
+            this.closePopups();
+            this.openApp('browser', { url: `#search ${q}` });
+          }
+        }
       });
 
       // DeX navigation bar buttons
@@ -425,8 +451,17 @@ window.OmniOS = window.OmniOS || {};
       return `${url}${sep}token=${encodeURIComponent(token)}`;
     }
 
-    openApp(appId) {
-      this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'open', appId });
+    openApp(appId, appData = {}) {
+      this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'open', appId, appData });
+    }
+
+    focusWindow(winId) {
+      if (!winId) return;
+      this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'focus', winId });
+    }
+
+    sendAdminCommand(payload) {
+      this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, payload);
     }
 
     sendWindowAction(payload) {
@@ -442,6 +477,12 @@ window.OmniOS = window.OmniOS || {};
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, payload);
     }
 
+    get state() {
+      return {
+        windows: Object.values(this.serverState.windows || {})
+      };
+    }
+
     get adminConfig() {
       return this.serverState.adminConfig;
     }
@@ -452,7 +493,11 @@ window.OmniOS = window.OmniOS || {};
     }
 
     set activeWinId(val) {
-      // Managed via sendWindowAction({ action: 'focus', winId })
+      if (val) this.focusWindow(val);
+    }
+
+    get dragContext() {
+      return this.windowDragState;
     }
 
     get isDragging() {
@@ -463,8 +508,16 @@ window.OmniOS = window.OmniOS || {};
       return Boolean(this.windowDragState && this.windowDragState.mode === 'resize');
     }
 
-    startWindowResize(e, winId, winEl) {
-      this.startWindowDrag(e, winId, winEl, 'resize');
+    startWindowResize(e, winId, winEl, dir = 'se') {
+      this.startWindowDrag(e, winId, winEl, 'resize', dir);
+    }
+
+    applyAdminConfigToDom() {
+      this.applyAdminConfig(this.serverState.adminConfig);
+    }
+
+    renderDesktopIcons() {
+      this.renderDesktopShortcuts();
     }
 
     updateRttBadge() {
@@ -581,6 +634,11 @@ window.OmniOS = window.OmniOS || {};
         this.applyDarkMode(this.serverState.adminConfig.darkMode);
       }
 
+      const nightOverlay = document.getElementById('omnios-night-light-overlay');
+      if (nightOverlay) {
+        nightOverlay.style.display = this.serverState.adminConfig.nightLightEnabled ? 'block' : 'none';
+      }
+
       this.renderDock();
       this.renderLauncher();
       this.renderDesktopShortcuts();
@@ -653,7 +711,8 @@ window.OmniOS = window.OmniOS || {};
 
     createWindowShell(winId, win) {
       const el = document.createElement('div');
-      el.className = 'os-window';
+      el.className = 'os-window window';
+      el.id = `win-${winId}`;
       el.setAttribute('data-win-id', winId);
       el.setAttribute('data-app-id', win.appId);
       const isClosable = win.closable !== false;
@@ -666,18 +725,34 @@ window.OmniOS = window.OmniOS || {};
           </div>
           <div class="win-controls">
             ${isClosable ? '' : '<span class="win-lock-pill">Host Locked</span>'}
+            <button class="win-ctrl ctrl-pin" title="Pin Always on Top" style="font-size:11px;opacity:0.75;">📌</button>
             <button class="win-ctrl ctrl-min" title="Minimize">&#x2212;</button>
-            <button class="win-ctrl ctrl-max" title="Maximize">&#x25A1;</button>
+            <button class="win-ctrl ctrl-max" title="Maximize / Restore">&#x25A1;</button>
             <button class="win-ctrl ctrl-close" title="Close" ${isClosable ? '' : 'style="display:none" disabled'}>&#x2715;</button>
           </div>
         </div>
         <div class="win-body"></div>
-        <div class="resize-handle rh-se"></div>
+        <div class="resize-handle rh-n" data-dir="n"></div>
+        <div class="resize-handle rh-s" data-dir="s"></div>
+        <div class="resize-handle rh-e" data-dir="e"></div>
+        <div class="resize-handle rh-w" data-dir="w"></div>
+        <div class="resize-handle rh-ne" data-dir="ne"></div>
+        <div class="resize-handle rh-nw" data-dir="nw"></div>
+        <div class="resize-handle rh-se" data-dir="se"></div>
+        <div class="resize-handle rh-sw" data-dir="sw"></div>
       `;
 
       el.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
         this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'focus', winId });
+      });
+
+      el.querySelector('.ctrl-pin')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pinned = el.classList.toggle('pinned-top');
+        const btn = el.querySelector('.ctrl-pin');
+        if (btn) btn.style.opacity = pinned ? '1' : '0.65';
+        if (pinned) el.style.zIndex = '9500';
       });
 
       el.querySelector('.ctrl-close')?.addEventListener('click', (e) => {
@@ -697,16 +772,23 @@ window.OmniOS = window.OmniOS || {};
       });
 
       const titlebar = el.querySelector('.win-header');
+      titlebar?.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.win-ctrl')) return;
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
+      });
       titlebar?.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.win-ctrl')) return;
         e.preventDefault();
         this.startWindowDrag(e, winId, el, 'move');
       });
 
-      el.querySelector('.resize-handle')?.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.startWindowDrag(e, winId, el, 'resize');
+      el.querySelectorAll('.resize-handle').forEach(handle => {
+        handle.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const dir = handle.getAttribute('data-dir') || 'se';
+          this.startWindowDrag(e, winId, el, 'resize', dir);
+        });
       });
 
       return el;
@@ -729,13 +811,24 @@ window.OmniOS = window.OmniOS || {};
       }
     }
 
-    startWindowDrag(e, winId, winEl, mode = 'move') {
+    startWindowDrag(e, winId, winElOrMode, modeOrDir = 'move', dirArg = 'se') {
+      let winEl = winElOrMode;
+      let mode = modeOrDir;
+      let dir = dirArg;
+
+      if (typeof winElOrMode === 'string') {
+        mode = winElOrMode;
+        dir = modeOrDir || 'se';
+        winEl = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`) || document.getElementById(`win-${winId}`);
+      }
+      if (!winEl) return;
+
       const winState = this.serverState.windows[winId];
-      if (mode === 'move' && (winEl.classList.contains('maximized') || (winState && winState.snapZone))) {
-        const restoreW = (winState && winState.preSnapWidth) || 740;
-        const restoreH = (winState && winState.preSnapHeight) || 500;
-        const centeredX = Math.max(0, Math.round(e.clientX - restoreW / 2));
-        const centeredY = Math.max(0, Math.round(e.clientY - 18));
+      if ((mode === 'move' || mode === 'resize') && (winEl.classList.contains('maximized') || (winState && winState.snapZone))) {
+        const restoreW = (winState && winState.preSnapWidth) || 760;
+        const restoreH = (winState && winState.preSnapHeight) || 520;
+        const centeredX = mode === 'move' ? Math.max(0, Math.round(e.clientX - restoreW / 2)) : Math.max(0, winState?.x || 60);
+        const centeredY = mode === 'move' ? Math.max(0, Math.round(e.clientY - 18)) : Math.max(0, winState?.y || 40);
         winEl.classList.remove('maximized');
         winEl.style.width = `${restoreW}px`;
         winEl.style.height = `${restoreH}px`;
@@ -753,10 +846,16 @@ window.OmniOS = window.OmniOS || {};
       }
       const rect = winEl.getBoundingClientRect();
       this.windowDragState = {
-        winId, winEl, mode,
-        startX: e.clientX, startY: e.clientY,
-        initialX: rect.left, initialY: rect.top,
-        initialW: rect.width, initialH: rect.height,
+        winId,
+        winEl,
+        mode,
+        dir: dir || 'se',
+        startX: e.clientX,
+        startY: e.clientY,
+        initialX: rect.left,
+        initialY: rect.top,
+        initialW: rect.width,
+        initialH: rect.height,
         snapTarget: null,
         lastSent: 0
       };
@@ -769,15 +868,14 @@ window.OmniOS = window.OmniOS || {};
       const dx = e.clientX - s.startX;
       const dy = e.clientY - s.startY;
       const now = Date.now();
+      const minTop = ['dex', 'windows'].includes(this.serverState.adminConfig.theme) ? 0 : 28;
 
       if (s.mode === 'move') {
-        const minTop = ['dex', 'windows'].includes(this.serverState.adminConfig.theme) ? 0 : 28;
-        const newX = Math.max(0, s.initialX + dx);
-        const newY = Math.max(minTop, s.initialY + dy);
+        const newX = Math.max(0, Math.min(window.innerWidth - 80, s.initialX + dx));
+        const newY = Math.max(minTop, Math.min(window.innerHeight - 60, s.initialY + dy));
         s.winEl.style.left = `${newX}px`;
         s.winEl.style.top = `${newY}px`;
 
-        // Evaluate edge and quadrant snap target
         if (OmniOS.SnapHelper) {
           s.snapTarget = OmniOS.SnapHelper.computeSnapTarget(e.clientX, e.clientY, this.serverState.adminConfig.theme);
           OmniOS.SnapHelper.updateSnapOverlay(s.snapTarget);
@@ -785,16 +883,64 @@ window.OmniOS = window.OmniOS || {};
 
         if (now - s.lastSent > 33) {
           s.lastSent = now;
-          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'move', winId: s.winId, x: Math.round(newX), y: Math.round(newY) });
+          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+            action: 'move',
+            winId: s.winId,
+            x: Math.round(newX),
+            y: Math.round(newY)
+          });
         }
       } else if (s.mode === 'resize') {
-        const newW = Math.max(320, s.initialW + dx);
-        const newH = Math.max(220, s.initialH + dy);
+        const dir = s.dir || 'se';
+        const minW = 280;
+        const minH = 200;
+        let newX = s.initialX;
+        let newY = s.initialY;
+        let newW = s.initialW;
+        let newH = s.initialH;
+
+        if (dir.includes('e')) {
+          newW = Math.max(minW, s.initialW + dx);
+        }
+        if (dir.includes('s')) {
+          newH = Math.max(minH, s.initialH + dy);
+        }
+        if (dir.includes('w')) {
+          const proposedW = s.initialW - dx;
+          if (proposedW >= minW) {
+            newW = proposedW;
+            newX = Math.max(0, s.initialX + dx);
+          } else {
+            newW = minW;
+            newX = Math.max(0, s.initialX + (s.initialW - minW));
+          }
+        }
+        if (dir.includes('n')) {
+          const proposedH = s.initialH - dy;
+          if (proposedH >= minH) {
+            newH = proposedH;
+            newY = Math.max(minTop, s.initialY + dy);
+          } else {
+            newH = minH;
+            newY = Math.max(minTop, s.initialY + (s.initialH - minH));
+          }
+        }
+
+        s.winEl.style.left = `${newX}px`;
+        s.winEl.style.top = `${newY}px`;
         s.winEl.style.width = `${newW}px`;
         s.winEl.style.height = `${newH}px`;
+
         if (now - s.lastSent > 33) {
           s.lastSent = now;
-          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'resize', winId: s.winId, width: Math.round(newW), height: Math.round(newH) });
+          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+            action: 'resize',
+            winId: s.winId,
+            x: Math.round(newX),
+            y: Math.round(newY),
+            width: Math.round(newW),
+            height: Math.round(newH)
+          });
         }
       }
     }
@@ -829,6 +975,14 @@ window.OmniOS = window.OmniOS || {};
       }
 
       const rect = s.winEl.getBoundingClientRect();
+      if (s.mode === 'resize') {
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+          action: 'move',
+          winId: s.winId,
+          x: Math.round(rect.left),
+          y: Math.round(rect.top)
+        });
+      }
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
         action: s.mode === 'move' ? 'move' : 'resize',
         winId: s.winId,
@@ -882,41 +1036,74 @@ window.OmniOS = window.OmniOS || {};
       }
     }
 
-    // 1. File Manager (Live Host-Shared Sandbox + Download + Open in My Suite)
+    // 1. File Manager (Live Host-Shared Sandbox + Full Storage + Upload to Host + Open in My Suite)
     renderFileManagerApp(winId, container, appData) {
       let currentPath = appData.currentPath || '';
       let parentPath = '';
+      let uploadTargetDir = '';
 
       container.innerHTML = `
         <div class="file-manager-root" style="display:flex;flex-direction:column;height:100%;">
-          <div class="fm-toolbar" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
+          <div class="fm-toolbar" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+            <button class="fm-btn fm-root os-btn small" title="Root Folders">🏠 Home</button>
             <button class="fm-btn fm-back os-btn small">‹ Back</button>
-            <div class="fm-path-bar" style="flex:1;font-size:12px;opacity:0.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Shared Files</div>
-            <button class="fm-btn fm-refresh os-btn small">↻ Refresh</button>
+            <div class="fm-path-bar" style="flex:1;min-width:140px;font-size:12px;opacity:0.9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;background:rgba(0,0,0,0.22);border-radius:6px;">Host Storage</div>
+            <button class="fm-btn fm-mkdir os-btn small" title="Create New Folder on Host">📁 + Folder</button>
+            <button class="fm-btn fm-upload os-btn small primary" title="Upload Any File to Host Device">⬆️ Upload to Host</button>
+            <button class="fm-btn fm-refresh os-btn small">↻</button>
+          </div>
+          <div class="fm-quick-bar" style="display:flex;align-items:center;gap:6px;padding:6px 12px;border-bottom:1px solid rgba(255,255,255,0.05);font-size:11px;overflow-x:auto;">
+            <span style="opacity:0.65;font-weight:600;">Quick Jump:</span>
+            <button class="os-btn small fm-jump" data-jump="">All Shared</button>
+            <button class="os-btn small fm-jump" data-jump="__full_storage__">Internal Storage</button>
+            <button class="os-btn small fm-jump" data-jump="/storage/emulated/0/Download">Downloads</button>
+            <button class="os-btn small fm-jump" data-jump="/storage/emulated/0/Download/OmniOS_Uploads">OmniOS Uploads</button>
+            <button class="os-btn small fm-jump" data-jump="/storage/emulated/0/Documents">Documents</button>
+            <button class="os-btn small fm-jump" data-jump="/storage/emulated/0/Pictures">Pictures</button>
+            <button class="os-btn small fm-jump" data-jump="/storage/emulated/0/Movies">Movies</button>
+            <button class="os-btn small fm-jump" data-jump="/storage/emulated/0/Music">Music</button>
           </div>
           <div class="fm-grid" style="flex:1;overflow:auto;padding:12px;"></div>
+          <div class="fm-footer" style="display:flex;align-items:center;justify-content:space-between;padding:6px 12px;border-top:1px solid rgba(255,255,255,0.06);font-size:11px;opacity:0.75;">
+            <span class="fm-count-label">0 items</span>
+            <span>Drag &amp; drop any file here to upload directly to Host storage</span>
+          </div>
         </div>
       `;
 
       const pathBar = container.querySelector('.fm-path-bar');
       const grid = container.querySelector('.fm-grid');
+      const rootBtn = container.querySelector('.fm-root');
       const backBtn = container.querySelector('.fm-back');
+      const mkdirBtn = container.querySelector('.fm-mkdir');
+      const uploadBtn = container.querySelector('.fm-upload');
       const refreshBtn = container.querySelector('.fm-refresh');
+      const countLabel = container.querySelector('.fm-count-label');
 
       const loadDirectory = async (dirPath) => {
-        grid.innerHTML = `<div style="padding:24px;text-align:center;opacity:0.7;font-size:13px;">Loading host-shared files...</div>`;
+        grid.innerHTML = `<div style="padding:24px;text-align:center;opacity:0.7;font-size:13px;">Loading host files...</div>`;
         try {
           const url = dirPath ? `/api/files/list?path=${encodeURIComponent(dirPath)}` : '/api/files/list';
-          const res = await fetch(url);
+          const res = await fetch(this.withAuth(url));
           const data = await res.json();
           currentPath = data.currentPath || '';
           parentPath = data.parentPath || '';
-          pathBar.textContent = data.displayPath || 'Shared Files';
+          uploadTargetDir = data.uploadTargetDir || currentPath || '';
+          pathBar.textContent = data.displayPath || 'Host Storage';
+          pathBar.title = currentPath || 'Host Storage Root';
           backBtn.disabled = !currentPath;
 
           const files = data.files || [];
+          if (countLabel) countLabel.textContent = `${files.length} item(s) • Upload Target: ${uploadTargetDir.split('/').pop() || 'OmniOS_Uploads'}`;
+
           if (files.length === 0) {
-            grid.innerHTML = `<div style="padding:36px;text-align:center;opacity:0.65;font-size:13px;">No files shared yet. Select files or folders on the Host Casting tab to enable browsing and downloads.</div>`;
+            grid.innerHTML = `
+              <div style="grid-column:1/-1;padding:36px;text-align:center;opacity:0.78;font-size:13px;border:1px dashed rgba(255,255,255,0.16);border-radius:14px;">
+                <div style="font-size:28px;margin-bottom:8px;">📂</div>
+                <div style="font-weight:700;margin-bottom:4px;">Folder is empty</div>
+                <div style="font-size:12px;opacity:0.75;margin-bottom:14px;">Click "⬆️ Upload to Host" or drag &amp; drop files here to upload directly to the Android host.</div>
+              </div>
+            `;
             return;
           }
 
@@ -925,7 +1112,7 @@ window.OmniOS = window.OmniOS || {};
               <div class="fm-icon">${f.type === 'folder' ? '📁' : this.getFileTypeIcon(f.ext)}</div>
               <div class="fm-name" title="${this.escapeAttr(f.name)}">${this.escapeHtml(f.name)}</div>
               <div class="fm-size">${this.escapeHtml(f.size || '')}</div>
-              ${f.type === 'file' && f.downloadUrl ? `<a class="os-btn small fm-dl-btn" href="${this.escapeAttr(f.downloadUrl)}" download="${this.escapeAttr(f.name)}" style="margin-top:6px;display:inline-block;text-decoration:none;font-size:11px;padding:3px 8px;">Download</a>` : ''}
+              ${f.type === 'file' && f.downloadUrl ? `<a class="os-btn small fm-dl-btn" href="${this.escapeAttr(this.withAuth(f.downloadUrl))}" download="${this.escapeAttr(f.name)}" style="margin-top:6px;display:inline-block;text-decoration:none;font-size:11px;padding:3px 8px;">Download</a>` : ''}
             </div>
           `).join('');
 
@@ -961,8 +1148,48 @@ window.OmniOS = window.OmniOS || {};
         }
       };
 
+      rootBtn.addEventListener('click', () => loadDirectory(''));
       backBtn.addEventListener('click', () => loadDirectory(parentPath));
       refreshBtn.addEventListener('click', () => loadDirectory(currentPath));
+      uploadBtn.addEventListener('click', () => {
+        OmniOS.DesktopExtras?.triggerFileUploadDialog(uploadTargetDir, () => loadDirectory(currentPath));
+      });
+      mkdirBtn.addEventListener('click', async () => {
+        const folderName = window.prompt('New folder name on Host device:', 'New_Folder');
+        if (!folderName || !folderName.trim()) return;
+        try {
+          const res = await fetch(this.withAuth('/api/files/mkdir'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ parentPath: uploadTargetDir, name: folderName.trim() })
+          });
+          const data = await res.json();
+          if (data.success) loadDirectory(currentPath);
+        } catch (_) {}
+      });
+
+      container.querySelectorAll('.fm-jump').forEach(btn => {
+        btn.addEventListener('click', () => loadDirectory(btn.getAttribute('data-jump') || ''));
+      });
+
+      container.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        grid.style.outline = '2px dashed #38bdf8';
+      });
+      container.addEventListener('dragleave', () => {
+        grid.style.outline = '';
+      });
+      container.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        grid.style.outline = '';
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          await OmniOS.DesktopExtras?.uploadFilesToHost(e.dataTransfer.files, uploadTargetDir);
+          loadDirectory(currentPath);
+        }
+      });
+
       loadDirectory(currentPath);
     }
 
@@ -1587,74 +1814,180 @@ window.OmniOS = window.OmniOS || {};
       set('.sysmon-battery', `${s.battery}%`);
     }
 
-    // 13. Settings App (Host Admin Filtered)
+    // 13. Settings App (Comprehensive Multi-Section Desktop Control Panel)
     renderSettingsApp(winId, container, appData = {}) {
-      const vis = this.serverState.adminConfig.settingsVisibility || {};
       const config = this.serverState.adminConfig;
+      const stats = this.serverState.systemStats || {};
       const activeTab = appData.activeTab || 'appearance';
       const audioRoute = config.audioRoute || 'receiver';
 
+      const themesMeta = [
+        { id: 'dex', name: 'Samsung DeX', desc: 'Floating dark glass taskbar, 9-dot app drawer & DeX navigation cluster' },
+        { id: 'windows', name: 'Windows 11', desc: 'Centered Fluent Mica taskbar, centered Start menu & Snap Assist' },
+        { id: 'macos', name: 'macOS Sequoia', desc: 'Frosted top menu bar, traffic-light window controls & floating glass dock' },
+        { id: 'linux', name: 'Ubuntu GNOME', desc: 'Top activity bar with rounded dark workstation chrome' }
+      ];
+
       container.innerHTML = `
-        <div class="settings-root p-6">
-          <div class="settings-nav mb-6 flex gap-3 border-b pb-3">
-            ${vis.appearance ? `<button class="settings-tab-btn ${activeTab === 'appearance' ? 'active' : ''}" data-tab="appearance">Appearance</button>` : ''}
-            ${vis.animation ? `<button class="settings-tab-btn ${activeTab === 'animation' ? 'active' : ''}" data-tab="animation">Animations</button>` : ''}
-            ${vis.sound ? `<button class="settings-tab-btn ${activeTab === 'sound' ? 'active' : ''}" data-tab="sound">Sound</button>` : ''}
-            ${vis.host ? `<button class="settings-tab-btn ${activeTab === 'host' ? 'active' : ''}" data-tab="host">Host Policy</button>` : ''}
+        <div class="settings-root" style="display:flex;height:100%;overflow:hidden;">
+          <div class="settings-sidebar" style="width:210px;border-right:1px solid rgba(255,255,255,0.08);padding:14px 10px;display:flex;flex-direction:column;gap:4px;background:rgba(0,0,0,0.18);">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;opacity:0.55;padding:4px 10px 8px;">OmniOS Control Center</div>
+            <button class="settings-tab-btn ${activeTab === 'appearance' ? 'active' : ''}" data-tab="appearance" style="text-align:left;padding:9px 12px;border-radius:9px;">🎨 OS Theme &amp; Desktop</button>
+            <button class="settings-tab-btn ${activeTab === 'display' ? 'active' : ''}" data-tab="display" style="text-align:left;padding:9px 12px;border-radius:9px;">🖥️ Display &amp; Scaling</button>
+            <button class="settings-tab-btn ${activeTab === 'dex' ? 'active' : ''}" data-tab="dex" style="text-align:left;padding:9px 12px;border-radius:9px;">🪟 DeX Multi-Window</button>
+            <button class="settings-tab-btn ${activeTab === 'sound' ? 'active' : ''}" data-tab="sound" style="text-align:left;padding:9px 12px;border-radius:9px;">🔊 Audio Routing</button>
+            <button class="settings-tab-btn ${activeTab === 'storage' ? 'active' : ''}" data-tab="storage" style="text-align:left;padding:9px 12px;border-radius:9px;">💾 Storage &amp; Uploads</button>
+            <button class="settings-tab-btn ${activeTab === 'host' ? 'active' : ''}" data-tab="host" style="text-align:left;padding:9px 12px;border-radius:9px;">⚡ Host Diagnostics</button>
           </div>
-          <div class="settings-pane">
+
+          <div class="settings-pane" style="flex:1;overflow:auto;padding:20px 24px;">
+            <!-- TAB 1: OS THEME & DESKTOP -->
             <div class="settings-tab-content ${activeTab === 'appearance' ? 'block' : 'hidden'}" id="tab-appearance">
-              ${vis.appearance ? `
-                <div class="settings-section">
-                  <h4 class="font-bold mb-3">Desktop Theme</h4>
-                  <div class="theme-picker flex gap-3 mb-5">
-                    ${['dex', 'macos', 'windows', 'linux'].map(t => `<button class="os-btn ${config.theme === t ? 'primary' : ''} theme-select-btn" data-theme="${t}">${t.toUpperCase()}</button>`).join('')}
+              <h3 style="margin:0 0 14px;font-size:16px;font-weight:700;">Desktop OS Experience</h3>
+              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin-bottom:20px;">
+                ${themesMeta.map(t => `
+                  <div class="glass-card theme-select-btn" data-theme="${t.id}" style="padding:14px;cursor:pointer;border:1.5px solid ${config.theme === t.id ? '#38bdf8' : 'rgba(255,255,255,0.09)'};background:${config.theme === t.id ? 'rgba(56,189,248,0.14)' : 'rgba(255,255,255,0.04)'};border-radius:12px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                      <strong style="font-size:13px;">${this.escapeHtml(t.name)}</strong>
+                      ${config.theme === t.id ? '<span style="font-size:10px;background:#38bdf8;color:#000;padding:2px 7px;border-radius:99px;font-weight:700;">ACTIVE</span>' : ''}
+                    </div>
+                    <div style="font-size:11px;opacity:0.75;line-height:1.4;">${this.escapeHtml(t.desc)}</div>
                   </div>
-                  <h4 class="font-bold mb-2">Display Brightness</h4>
-                  <div class="flex items-center gap-4 mb-4">
-                    <input type="range" min="15" max="100" value="${this.serverState.quickPanel.brightness || 100}" class="settings-brightness-slider" />
-                    <span class="settings-brightness-val text-xs font-mono">${this.serverState.quickPanel.brightness || 100}%</span>
-                  </div>
-                  <div class="flex items-center justify-between p-3 glass-card mb-4">
-                    <span class="text-sm font-semibold">Theme Polarity</span>
-                    <button class="os-btn small toggle-darkmode-btn">${this.serverState.quickPanel.darkMode ? 'Dark' : 'Light'}</button>
-                  </div>
+                `).join('')}
+              </div>
+
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <div style="font-weight:600;font-size:13px;">Clean Homepage (Hide Desktop App Shortcuts)</div>
+                  <div style="font-size:11px;opacity:0.7;">Keep the desktop wallpaper clean; launch apps from Start Menu / App Drawer</div>
                 </div>
-              ` : '<div class="text-sm text-muted">Managed by Host Admin.</div>'}
+                <button class="os-btn small toggle-desktop-icons-btn ${!config.showDesktopIcons ? 'primary' : ''}">
+                  ${config.showDesktopIcons ? 'Icons Visible' : 'Clean Homepage ✓'}
+                </button>
+              </div>
+
+              <div class="glass-card" style="padding:14px 16px;display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <div style="font-weight:600;font-size:13px;">Color Mode</div>
+                  <div style="font-size:11px;opacity:0.7;">Switch between Deep Dark glass and Crisp Daylight surfaces</div>
+                </div>
+                <button class="os-btn small toggle-darkmode-btn">${this.serverState.quickPanel.darkMode ? '🌙 Dark Mode' : '☀️ Light Mode'}</button>
+              </div>
             </div>
 
-            <div class="settings-tab-content ${activeTab === 'animation' ? 'block' : 'hidden'}" id="tab-animation">
-              ${vis.animation ? `
-                <div class="settings-section">
-                  <h4 class="font-bold mb-3">Animation Duration</h4>
-                  <div class="flex items-center gap-4">
-                    <input type="range" min="100" max="800" step="50" value="${config.animationDuration || 300}" class="anim-duration-slider" />
-                    <span class="anim-duration-val">${config.animationDuration || 300}ms</span>
-                  </div>
+            <!-- TAB 2: DISPLAY & SCALING -->
+            <div class="settings-tab-content ${activeTab === 'display' ? 'block' : 'hidden'}" id="tab-display">
+              <h3 style="margin:0 0 14px;font-size:16px;font-weight:700;">Display, Scaling &amp; Eye Comfort</h3>
+
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+                  <span style="font-weight:600;font-size:13px;">Display Brightness</span>
+                  <span class="settings-brightness-val font-mono" style="font-size:12px;color:#38bdf8;">${this.serverState.quickPanel.brightness || 100}%</span>
                 </div>
-              ` : '<div class="text-sm text-muted">Managed by Host Admin.</div>'}
+                <input type="range" min="15" max="100" value="${this.serverState.quickPanel.brightness || 100}" class="settings-brightness-slider" style="width:100%;" />
+              </div>
+
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <div style="font-weight:600;font-size:13px;">Eye Comfort Shield (Night Light)</div>
+                  <div style="font-size:11px;opacity:0.7;">Warm amber filter that reduces blue light during extended DeX sessions</div>
+                </div>
+                <button class="os-btn small toggle-nightlight-btn ${config.nightLightEnabled ? 'primary' : ''}">
+                  ${config.nightLightEnabled ? '🌙 Active' : 'Off'}
+                </button>
+              </div>
+
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+                  <span style="font-weight:600;font-size:13px;">Desktop Text Scale</span>
+                  <span class="settings-textscale-val font-mono" style="font-size:12px;color:#38bdf8;">${config.textScalePercent || 100}%</span>
+                </div>
+                <input type="range" min="80" max="160" step="5" value="${config.textScalePercent || 100}" class="settings-textscale-slider" style="width:100%;" />
+              </div>
+
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+                  <span style="font-weight:600;font-size:13px;">UI &amp; Icon Density</span>
+                  <span class="settings-uidensity-val font-mono" style="font-size:12px;color:#38bdf8;">${config.uiDensityPercent || 100}%</span>
+                </div>
+                <input type="range" min="85" max="150" step="5" value="${config.uiDensityPercent || 100}" class="settings-uidensity-slider" style="width:100%;" />
+              </div>
+
+              <div class="glass-card" style="padding:14px 16px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+                  <span style="font-weight:600;font-size:13px;">Host OLED Touchpad Pointer Speed</span>
+                  <span class="settings-cursorspeed-val font-mono" style="font-size:12px;color:#38bdf8;">${config.cursorSpeedPercent || 100}%</span>
+                </div>
+                <input type="range" min="50" max="250" step="10" value="${config.cursorSpeedPercent || 100}" class="settings-cursorspeed-slider" style="width:100%;" />
+              </div>
             </div>
 
+            <!-- TAB 3: DEX MULTI-WINDOW -->
+            <div class="settings-tab-content ${activeTab === 'dex' ? 'block' : 'hidden'}" id="tab-dex">
+              <h3 style="margin:0 0 14px;font-size:16px;font-weight:700;">DeX Multi-Window &amp; Snap Assist</h3>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
+                <button class="os-btn primary dex-tile-windows-btn">🪟 Tile Open Windows Side-by-Side</button>
+                <button class="os-btn dex-min-all-btn">⬇️ Minimize All Windows</button>
+              </div>
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+                  <span style="font-weight:600;font-size:13px;">Window Transition Speed</span>
+                  <span class="anim-duration-val font-mono" style="font-size:12px;color:#38bdf8;">${config.animationDuration || 300}ms</span>
+                </div>
+                <input type="range" min="100" max="800" step="50" value="${config.animationDuration || 300}" class="anim-duration-slider" style="width:100%;" />
+              </div>
+              <div class="glass-card" style="padding:14px 16px;font-size:12px;line-height:1.6;opacity:0.85;">
+                <strong>8-Way Resize &amp; Edge Snapping:</strong><br/>
+                • Drag any of the <strong>8 window edges or corners</strong> to freely resize any app window.<br/>
+                • Drag a window titlebar to the <strong>Left / Right edge</strong> for 50% split screen, <strong>4 screen corners</strong> for 25% quadrants, or <strong>Top edge</strong> to maximize.<br/>
+                • Click 📌 in any window header to pin it Always-on-Top.
+              </div>
+            </div>
+
+            <!-- TAB 4: AUDIO ROUTING -->
             <div class="settings-tab-content ${activeTab === 'sound' ? 'block' : 'hidden'}" id="tab-sound">
-              ${vis.sound ? `
-                <div class="settings-section">
-                  <h4 class="font-bold mb-3">Audio Output Route</h4>
-                  <div class="audio-route-group mb-5">
-                    <button class="audio-route-btn ${audioRoute === 'receiver' ? 'active' : ''}" data-audio="receiver">Receiver</button>
-                    <button class="audio-route-btn ${audioRoute === 'host' ? 'active' : ''}" data-audio="host">Host</button>
-                    <button class="audio-route-btn ${audioRoute === 'both' ? 'active' : ''}" data-audio="both">Both</button>
-                  </div>
-                </div>
-              ` : '<div class="text-sm text-muted">Managed by Host Admin.</div>'}
+              <h3 style="margin:0 0 14px;font-size:16px;font-weight:700;">Audio Output Routing</h3>
+              <div class="audio-route-group" style="display:flex;gap:10px;margin-bottom:16px;">
+                <button class="audio-route-btn ${audioRoute === 'receiver' ? 'active' : ''}" data-audio="receiver" style="flex:1;padding:14px;border-radius:12px;">📺 Cast Display (Receiver)</button>
+                <button class="audio-route-btn ${audioRoute === 'host' ? 'active' : ''}" data-audio="host" style="flex:1;padding:14px;border-radius:12px;">📱 Android Host Speaker</button>
+                <button class="audio-route-btn ${audioRoute === 'both' ? 'active' : ''}" data-audio="both" style="flex:1;padding:14px;border-radius:12px;">🔊 Both Simultaneously</button>
+              </div>
             </div>
 
-            <div class="settings-tab-content ${activeTab === 'host' ? 'block' : 'hidden'}" id="tab-host">
-              ${vis.host ? `
-                <div class="settings-section flex flex-col gap-2">
-                  <div class="flex items-center justify-between p-3 glass-card"><span class="text-xs">Touch Input</span><span class="badge ${config.touchInputEnabled ? 'badge-success' : 'badge-danger'}">${config.touchInputEnabled ? 'Allowed' : 'Locked'}</span></div>
-                  <div class="flex items-center justify-between p-3 glass-card"><span class="text-xs">Audio Target</span><span class="badge badge-success">${(config.audioRoute || 'receiver').toUpperCase()}</span></div>
+            <!-- TAB 5: STORAGE & UPLOADS -->
+            <div class="settings-tab-content ${activeTab === 'storage' ? 'block' : 'hidden'}" id="tab-storage">
+              <h3 style="margin:0 0 14px;font-size:16px;font-weight:700;">Host Storage Access &amp; File Upload</h3>
+              <div class="glass-card" style="padding:14px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <div style="font-weight:600;font-size:13px;">Full Host Internal Storage Access</div>
+                  <div style="font-size:11px;opacity:0.7;">Browse all folders in /storage/emulated/0 directly inside OmniOS File Manager</div>
                 </div>
-              ` : ''}
+                <button class="os-btn small toggle-fullstorage-btn ${config.fullStorageAccessEnabled ? 'primary' : ''}">
+                  ${config.fullStorageAccessEnabled ? 'Full Storage Enabled ✓' : 'Restricted to Shared List'}
+                </button>
+              </div>
+              <div class="glass-card" style="padding:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <div>
+                  <div style="font-weight:600;font-size:13px;">Upload Files from Cast Device to Host</div>
+                  <div style="font-size:11px;opacity:0.7;">Uploaded files are saved directly to /storage/emulated/0/Download/OmniOS_Uploads</div>
+                </div>
+                <button class="os-btn primary settings-upload-file-btn">⬆️ Upload File to Host</button>
+              </div>
+            </div>
+
+            <!-- TAB 6: HOST DIAGNOSTICS -->
+            <div class="settings-tab-content ${activeTab === 'host' ? 'block' : 'hidden'}" id="tab-host">
+              <h3 style="margin:0 0 14px;font-size:16px;font-weight:700;">Host Telemetry &amp; Policy</h3>
+              <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:14px;">
+                <div class="glass-card" style="padding:12px;"><div style="font-size:11px;opacity:0.65;">Host Memory Load</div><div style="font-size:18px;font-weight:700;">${stats.cpu || 12}%</div></div>
+                <div class="glass-card" style="padding:12px;"><div style="font-size:11px;opacity:0.65;">RAM Allocated</div><div style="font-size:18px;font-weight:700;">${this.escapeHtml(stats.ram || '2.4 / 8.0 GB')}</div></div>
+                <div class="glass-card" style="padding:12px;"><div style="font-size:11px;opacity:0.65;">Battery Level</div><div style="font-size:18px;font-weight:700;">${stats.battery || 95}%</div></div>
+                <div class="glass-card" style="padding:12px;"><div style="font-size:11px;opacity:0.65;">WebSocket RTT</div><div style="font-size:18px;font-weight:700;">${this.lastRtt}ms</div></div>
+              </div>
+              <div class="glass-card" style="padding:12px 14px;display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-size:12px;">Remote Touch &amp; OLED Trackpad Gate</span>
+                <span class="badge ${config.touchInputEnabled ? 'badge-success' : 'badge-danger'}">${config.touchInputEnabled ? 'ACTIVE' : 'LOCKED'}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1673,14 +2006,56 @@ window.OmniOS = window.OmniOS || {};
 
       container.querySelectorAll('.theme-select-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_theme', theme: btn.getAttribute('data-theme') });
+          const nextTheme = btn.getAttribute('data-theme');
+          this.serverState.adminConfig.theme = nextTheme;
+          this.applyAdminConfig(this.serverState.adminConfig);
+          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_theme', theme: nextTheme });
         });
+      });
+
+      container.querySelector('.toggle-desktop-icons-btn')?.addEventListener('click', () => {
+        const next = !this.serverState.adminConfig.showDesktopIcons;
+        this.serverState.adminConfig.showDesktopIcons = next;
+        this.renderDesktopShortcuts();
+        this.patchOpenSettingsWindow();
+        this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_show_desktop_icons', showDesktopIcons: next });
       });
 
       container.querySelector('.toggle-darkmode-btn')?.addEventListener('click', () => {
         const next = !this.serverState.quickPanel.darkMode;
         this.applyDarkMode(next);
+        this.patchOpenSettingsWindow();
         this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_dark_mode', darkMode: next });
+      });
+
+      container.querySelector('.toggle-nightlight-btn')?.addEventListener('click', () => {
+        const next = !this.serverState.adminConfig.nightLightEnabled;
+        this.serverState.adminConfig.nightLightEnabled = next;
+        this.applyAdminConfig(this.serverState.adminConfig);
+        this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_night_light', nightLightEnabled: next });
+      });
+
+      container.querySelector('.toggle-fullstorage-btn')?.addEventListener('click', () => {
+        const next = !this.serverState.adminConfig.fullStorageAccessEnabled;
+        this.serverState.adminConfig.fullStorageAccessEnabled = next;
+        this.patchOpenSettingsWindow();
+        this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_full_storage', fullStorageAccessEnabled: next });
+      });
+
+      container.querySelector('.settings-upload-file-btn')?.addEventListener('click', () => {
+        OmniOS.DesktopExtras?.triggerFileUploadDialog('');
+      });
+
+      container.querySelector('.dex-tile-windows-btn')?.addEventListener('click', () => {
+        OmniOS.DesktopExtras?.tileOpenWindowsSideBySide();
+      });
+
+      container.querySelector('.dex-min-all-btn')?.addEventListener('click', () => {
+        for (const [wId, win] of Object.entries(this.serverState.windows)) {
+          if (!win.isMinimized) {
+            this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'minimize', winId: wId });
+          }
+        }
       });
 
       const bSlider = container.querySelector('.settings-brightness-slider');
@@ -1693,6 +2068,43 @@ window.OmniOS = window.OmniOS || {};
         });
         bSlider.addEventListener('change', (e) => {
           this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_brightness', brightness: parseInt(e.target.value, 10) });
+        });
+      }
+
+      const tsSlider = container.querySelector('.settings-textscale-slider');
+      const tsVal = container.querySelector('.settings-textscale-val');
+      if (tsSlider) {
+        tsSlider.addEventListener('input', (e) => {
+          const v = parseInt(e.target.value, 10);
+          if (tsVal) tsVal.textContent = `${v}%`;
+          document.documentElement.style.setProperty('--omnios-font-scale', String(v / 100));
+        });
+        tsSlider.addEventListener('change', (e) => {
+          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_text_scale', textScalePercent: parseInt(e.target.value, 10) });
+        });
+      }
+
+      const uiSlider = container.querySelector('.settings-uidensity-slider');
+      const uiVal = container.querySelector('.settings-uidensity-val');
+      if (uiSlider) {
+        uiSlider.addEventListener('input', (e) => {
+          const v = parseInt(e.target.value, 10);
+          if (uiVal) uiVal.textContent = `${v}%`;
+          document.documentElement.style.setProperty('--omnios-ui-scale', String(v / 100));
+        });
+        uiSlider.addEventListener('change', (e) => {
+          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_ui_density', uiDensityPercent: parseInt(e.target.value, 10) });
+        });
+      }
+
+      const csSlider = container.querySelector('.settings-cursorspeed-slider');
+      const csVal = container.querySelector('.settings-cursorspeed-val');
+      if (csSlider) {
+        csSlider.addEventListener('input', (e) => {
+          if (csVal) csVal.textContent = `${e.target.value}%`;
+        });
+        csSlider.addEventListener('change', (e) => {
+          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_cursor_speed', cursorSpeedPercent: parseInt(e.target.value, 10) });
         });
       }
 
@@ -1774,6 +2186,16 @@ window.OmniOS = window.OmniOS || {};
       });
     }
 
+    filterLauncherTiles(query) {
+      const grid = this.dom.launcherGrid || document.getElementById('launcher-grid');
+      if (!grid) return;
+      const q = (query || '').trim().toLowerCase();
+      grid.querySelectorAll('.launcher-app-tile').forEach(tile => {
+        const name = (tile.querySelector('.launcher-app-name')?.textContent || '').toLowerCase();
+        tile.classList.toggle('hidden', q.length > 0 && !name.includes(q));
+      });
+    }
+
     toggleLauncher() {
       const overlay = this.dom.launcherOverlay || document.getElementById('launcher-overlay');
       if (!overlay) return;
@@ -1782,6 +2204,11 @@ window.OmniOS = window.OmniOS || {};
       if (isHidden) {
         this.renderLauncher();
         overlay.classList.remove('hidden');
+        const searchInput = document.getElementById('launcher-search-input');
+        if (searchInput) {
+          searchInput.value = '';
+          this.filterLauncherTiles('');
+        }
       }
     }
 
@@ -1819,6 +2246,14 @@ window.OmniOS = window.OmniOS || {};
       const desktopIconsContainer = document.getElementById('desktop-icons');
       if (!desktopIconsContainer) return;
 
+      // Clean homepage by default: do NOT clutter the desktop with all app shortcuts unless toggled on
+      if (!this.serverState.adminConfig.showDesktopIcons) {
+        desktopIconsContainer.innerHTML = '';
+        desktopIconsContainer.classList.add('hidden');
+        return;
+      }
+
+      desktopIconsContainer.classList.remove('hidden');
       const allowedApps = this.serverState.adminConfig.allowedApps || [];
       const filtered = OMNIOS_APP_CATALOG.filter(app => app.desktop && allowedApps.includes(app.id));
 
@@ -2019,6 +2454,7 @@ window.OmniOS = window.OmniOS || {};
   document.addEventListener('DOMContentLoaded', () => {
     const client = new SDUIClient();
     window.OmniOSClientInstance = client;
+    window.omniClient = client;
     client.init();
   });
 })(window.OmniOS);

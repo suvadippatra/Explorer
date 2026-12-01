@@ -24,6 +24,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.cio.CIO
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.origin
+import io.ktor.server.request.receiveStream
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -342,6 +343,18 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         if (json.has("cursorSpeedPercent")) {
                             OmniOSAdminConfigStore.setCursorSpeedPercent(json.getInt("cursorSpeedPercent"))
                         }
+                        if (json.has("fullStorageAccessEnabled")) {
+                            OmniOSAdminConfigStore.setFullStorageAccessEnabled(json.getBoolean("fullStorageAccessEnabled"))
+                        }
+                        if (json.has("showDesktopIcons")) {
+                            OmniOSAdminConfigStore.setShowDesktopIcons(json.getBoolean("showDesktopIcons"))
+                        }
+                        if (json.has("nightLightEnabled")) {
+                            OmniOSAdminConfigStore.setNightLightEnabled(json.getBoolean("nightLightEnabled"))
+                        }
+                        if (json.has("activeCastMethod")) {
+                            OmniOSAdminConfigStore.setActiveCastMethod(json.getString("activeCastMethod"))
+                        }
                         if (json.has("allowedApps")) {
                             val arr = json.getJSONArray("allowedApps")
                             val set = mutableSetOf<String>()
@@ -411,6 +424,118 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         return@get
                     }
                     call.respondFileWithRangeSupport(file, inline = true)
+                }
+
+                post("/api/files/upload") {
+                    val clientIp = call.request.origin.remoteHost
+                    try {
+                        val rawName = call.request.queryParameters["name"]?.trim().orEmpty()
+                            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                            .ifBlank { "OmniOS_Upload_${System.currentTimeMillis()}.bin" }
+                        val requestedDir = call.request.queryParameters["dir"]?.trim().orEmpty()
+
+                        val uploadDir: File = if (requestedDir.isNotBlank() && requestedDir != "/") {
+                            val candidateDir = File(requestedDir)
+                            if (candidateDir.exists() && candidateDir.isDirectory &&
+                                OmniOSAdminConfigStore.isFilePermittedForCasting(candidateDir)
+                            ) {
+                                candidateDir
+                            } else {
+                                File(
+                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                    "OmniOS_Uploads"
+                                ).apply { if (!exists()) mkdirs() }
+                            }
+                        } else {
+                            File(
+                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                "OmniOS_Uploads"
+                            ).apply { if (!exists()) mkdirs() }
+                        }
+
+                        OmniOSAdminConfigStore.addSharedPath(uploadDir.absolutePath)
+
+                        var targetFile = File(uploadDir, rawName)
+                        if (targetFile.exists()) {
+                            val base = rawName.substringBeforeLast('.', rawName)
+                            val ext = rawName.substringAfterLast('.', "")
+                            val suffix = if (ext.isNotEmpty() && base != rawName) ".$ext" else ""
+                            var counter = 1
+                            while (targetFile.exists() && counter < 999) {
+                                targetFile = File(uploadDir, "${base}_($counter)$suffix")
+                                counter++
+                            }
+                        }
+
+                        var bytesWritten = 0L
+                        call.receiveStream().use { input ->
+                            targetFile.outputStream().buffered(64 * 1024).use { output ->
+                                bytesWritten = input.copyTo(output)
+                            }
+                        }
+
+                        ContinuumHubService.recordLog(
+                            clientIp,
+                            "CAST",
+                            "UPLOAD",
+                            "${targetFile.name} -> ${uploadDir.name}",
+                            bytesWritten
+                        )
+
+                        val res = JSONObject().apply {
+                            put("success", true)
+                            put("fileName", targetFile.name)
+                            put("filePath", targetFile.absolutePath)
+                            put("directory", uploadDir.absolutePath)
+                            put("sizeBytes", bytesWritten)
+                            put("sizeFormatted", formatFileSize(bytesWritten))
+                        }
+                        call.respondText(res.toString(), ContentType.Application.Json)
+                    } catch (e: Exception) {
+                        call.respondText(
+                            JSONObject().put("success", false).put("error", e.message ?: "Upload failed").toString(),
+                            ContentType.Application.Json,
+                            HttpStatusCode.InternalServerError
+                        )
+                    }
+                }
+
+                post("/api/files/mkdir") {
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val parentDirPath = body.optString("parentPath", "").trim()
+                        val folderName = body.optString("name", "").trim()
+                            .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                        if (folderName.isBlank()) {
+                            call.respondText("""{"success":false,"error":"Folder name required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val baseDir = if (parentDirPath.isNotBlank() && parentDirPath != "/") {
+                            File(parentDirPath)
+                        } else {
+                            File(
+                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                                "OmniOS_Uploads"
+                            ).apply { if (!exists()) mkdirs() }
+                        }
+                        if (!OmniOSAdminConfigStore.isFilePermittedForCasting(baseDir) || !baseDir.isDirectory) {
+                            call.respondText("""{"success":false,"error":"Target directory not permitted"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                            return@post
+                        }
+                        val newDir = File(baseDir, folderName)
+                        val created = if (newDir.exists()) true else newDir.mkdirs()
+                        OmniOSAdminConfigStore.addSharedPath(newDir.absolutePath)
+                        call.respondText(
+                            JSONObject().put("success", created).put("path", newDir.absolutePath).put("name", newDir.name).toString(),
+                            ContentType.Application.Json
+                        )
+                    } catch (e: Exception) {
+                        call.respondText(
+                            JSONObject().put("success", false).put("error", e.message ?: "Failed to create folder").toString(),
+                            ContentType.Application.Json,
+                            HttpStatusCode.InternalServerError
+                        )
+                    }
                 }
 
                 get("/api/files/pdf/info") {
@@ -891,6 +1016,17 @@ object OmniOSHostServer : OmniOSCastingBridge {
             "set_ui_density" -> if (vis["appearance"] == true) OmniOSAdminConfigStore.setUiDensityPercent(json.optInt("uiDensityPercent", 100))
             "set_cursor_speed" -> OmniOSAdminConfigStore.setCursorSpeedPercent(json.optInt("cursorSpeedPercent", 100))
             "set_audio_route" -> if (vis["sound"] == true) OmniOSAdminConfigStore.setAudioRoute(json.optString("route", "receiver"))
+            "set_show_desktop_icons" -> OmniOSAdminConfigStore.setShowDesktopIcons(json.optBoolean("showDesktopIcons", false))
+            "set_night_light" -> OmniOSAdminConfigStore.setNightLightEnabled(json.optBoolean("nightLightEnabled", false))
+            "set_full_storage" -> if (vis["storage"] == true) OmniOSAdminConfigStore.setFullStorageAccessEnabled(json.optBoolean("fullStorageAccessEnabled", true))
+            "open_host_browser" -> {
+                val url = json.optString("url", "")
+                if (url.isNotBlank()) {
+                    appContextRef?.let { ctx ->
+                        OmniOSDocumentPreviewEngine.openInHostDefaultBrowser(ctx, url)
+                    }
+                }
+            }
             "set_custom_icon" -> if (vis["appearance"] == true) {
                 OmniOSAdminConfigStore.setCustomIcon(json.optString("iconId"), json.optString("svg"))
             }
@@ -910,22 +1046,67 @@ object OmniOSHostServer : OmniOSCastingBridge {
 
     private fun buildSharedFilesListingJson(requestedPath: String): JSONObject {
         val filesArr = JSONArray()
-        var currentDisplayPath = "Shared Files"
-        var parentPath: String? = null
+        val settings = OmniOSAdminConfigStore.settings.value
+        val storageRoot = OmniOSAdminConfigStore.getInternalStorageRoot()
+        val defaultUploadDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "OmniOS_Uploads"
+        ).apply { if (!exists()) try { mkdirs() } catch (_: Exception) {} }
 
-        if (requestedPath.isBlank() || requestedPath == "/") {
-            val shared = OmniOSAdminConfigStore.settings.value.sharedCastPaths
-            for (p in shared) {
+        var currentDisplayPath = if (settings.fullStorageAccessEnabled) "Host Storage & Shared Folders" else "Shared Files"
+        var parentPath: String? = null
+        var resolvedCurrentPath = requestedPath
+
+        if (requestedPath == "__full_storage__") {
+            resolvedCurrentPath = storageRoot.absolutePath
+        }
+
+        if (resolvedCurrentPath.isBlank() || resolvedCurrentPath == "/") {
+            val seenPaths = mutableSetOf<String>()
+            if (settings.fullStorageAccessEnabled && storageRoot.exists()) {
+                seenPaths.add(storageRoot.absolutePath)
+                filesArr.put(
+                    fileToListingJson(storageRoot).apply {
+                        put("name", "Internal Storage (${storageRoot.path})")
+                    }
+                )
+                val quickDirs = listOf(
+                    "Downloads" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "OmniOS Uploads" to defaultUploadDir,
+                    "Documents" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+                    "Pictures" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "DCIM (Camera)" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                    "Movies" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                    "Music" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+                )
+                for ((label, dir) in quickDirs) {
+                    if (dir != null && dir.exists() && seenPaths.add(dir.absolutePath)) {
+                        filesArr.put(
+                            fileToListingJson(dir).apply {
+                                put("name", label)
+                            }
+                        )
+                    }
+                }
+            }
+            for (p in settings.sharedCastPaths) {
                 val f = File(p)
-                if (!f.exists()) continue
+                if (!f.exists() || !seenPaths.add(f.absolutePath)) continue
                 filesArr.put(fileToListingJson(f))
             }
         } else {
-            val dir = File(requestedPath)
+            val dir = File(resolvedCurrentPath)
             if (OmniOSAdminConfigStore.isFilePermittedForCasting(dir) && dir.isDirectory) {
-                currentDisplayPath = dir.name
+                currentDisplayPath = if (dir.absolutePath == storageRoot.absolutePath) {
+                    "Internal Storage"
+                } else {
+                    dir.name.ifBlank { dir.absolutePath }
+                }
                 val parent = dir.parentFile
-                parentPath = if (parent != null && OmniOSAdminConfigStore.isFilePermittedForCasting(parent)) {
+                parentPath = if (parent != null &&
+                    dir.absolutePath != storageRoot.absolutePath &&
+                    OmniOSAdminConfigStore.isFilePermittedForCasting(parent)
+                ) {
                     parent.absolutePath
                 } else {
                     ""
@@ -934,15 +1115,28 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
                     .orEmpty()
                 for (child in children) {
+                    if (child.name.startsWith(".")) continue
                     filesArr.put(fileToListingJson(child))
                 }
             }
         }
 
+        val activeUploadTarget = if (resolvedCurrentPath.isNotBlank() &&
+            resolvedCurrentPath != "/" &&
+            File(resolvedCurrentPath).let { it.exists() && it.isDirectory && OmniOSAdminConfigStore.isFilePermittedForCasting(it) }
+        ) {
+            resolvedCurrentPath
+        } else {
+            defaultUploadDir.absolutePath
+        }
+
         return JSONObject().apply {
-            put("currentPath", requestedPath)
+            put("currentPath", resolvedCurrentPath)
             put("displayPath", currentDisplayPath)
             put("parentPath", parentPath ?: "")
+            put("fullStorageAccessEnabled", settings.fullStorageAccessEnabled)
+            put("storageRootPath", storageRoot.absolutePath)
+            put("uploadTargetDir", activeUploadTarget)
             put("files", filesArr)
         }
     }

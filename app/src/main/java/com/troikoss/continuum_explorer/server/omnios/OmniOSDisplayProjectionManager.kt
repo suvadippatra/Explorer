@@ -201,6 +201,24 @@ object OmniOSDisplayProjectionManager {
         return "adb reverse tcp:$port tcp:$port"
     }
 
+    /**
+     * Enforces mutually exclusive casting methods (`"web"`, `"wireless"`, `"wired"`, `"receiver"`, `"builtin"`).
+     * Switching to a new method automatically stops any incompatible active display projection or outbound invite.
+     */
+    fun selectExclusiveCastMethod(method: String) {
+        val normalized = method.lowercase().trim()
+        val prev = OmniOSAdminConfigStore.settings.value.activeCastMethod
+        if (prev != normalized) {
+            if (normalized != "wired" && normalized != "wireless") {
+                stopWiredProjection()
+            }
+            if (normalized != "receiver") {
+                OmniOSPairingManager.resetOutboundInviteState()
+            }
+            OmniOSAdminConfigStore.setActiveCastMethod(normalized)
+        }
+    }
+
     private class OmniOSExternalPresentation(
         outerContext: Context,
         display: Display,

@@ -49,6 +49,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -61,17 +63,47 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Resolve App Version (Monotonic versionCode & Aligned Release Tag)
+      - name: Resolve & Update App Version in Gradle
         id: version_step
         run: |
           RAW_INPUT="${{ inputs.release_tag }}"
           RUN_NUM="${{ github.run_number }}"
+          RUN_ATTEMPT="${{ github.run_attempt }}"
+          if [ -z "$RUN_ATTEMPT" ]; then RUN_ATTEMPT=1; fi
+
+          # Extract current baseline version from app/build.gradle.kts
+          CURRENT_VER_NAME=$(grep -oP 'val defaultVersionName = "\K[^"]+' app/build.gradle.kts || echo "0.0.14")
+          CURRENT_VER_CODE=$(grep -oP 'val defaultVersionCode = \K[0-9]+' app/build.gradle.kts || echo "200014")
+          CURRENT_PATCH=14
+          if [[ "$CURRENT_VER_NAME" =~ ^0\.0\.([0-9]+)$ ]]; then
+            CURRENT_PATCH="${BASH_REMATCH[1]}"
+          fi
+
+          # Also check highest existing v0.0.x git tag
+          LATEST_TAG_PATCH=0
+          LATEST_TAG=$(git tag -l 'v0.0.*' --sort=-v:refname | head -n 1 || true)
+          if [[ "$LATEST_TAG" =~ ^v0\.0\.([0-9]+)$ ]]; then
+            LATEST_TAG_PATCH="${BASH_REMATCH[1]}"
+          fi
+
+          BASE_PATCH=$((CURRENT_PATCH + 1))
+          if [ "$LATEST_TAG_PATCH" -ge "$BASE_PATCH" ]; then
+            BASE_PATCH=$((LATEST_TAG_PATCH + 1))
+          fi
+          RUN_CANDIDATE=$((RUN_NUM + RUN_ATTEMPT))
+          if [ "$RUN_CANDIDATE" -gt "$BASE_PATCH" ]; then
+            BASE_PATCH="$RUN_CANDIDATE"
+          fi
+
           SEMVER_CODE=0
           if [ -z "$RAW_INPUT" ]; then
-            VERSION_NAME="0.0.${RUN_NUM}"
-            SEMVER_CODE="${RUN_NUM}"
+            VERSION_NAME="0.0.${BASE_PATCH}"
+            SEMVER_CODE="${BASE_PATCH}"
           elif [[ "$RAW_INPUT" =~ ^[0-9]+$ ]]; then
             NEXT_PATCH=$((RAW_INPUT + 1))
+            if [ "$NEXT_PATCH" -lt "$BASE_PATCH" ]; then
+              NEXT_PATCH="$BASE_PATCH"
+            fi
             VERSION_NAME="0.0.${NEXT_PATCH}"
             SEMVER_CODE="${NEXT_PATCH}"
           else
@@ -83,18 +115,26 @@ jobs:
               PAT="${BASH_REMATCH[3]}"
               SEMVER_CODE=$(( MAJ * 10000 + MIN * 100 + PAT ))
             else
-              SEMVER_CODE="${RUN_NUM}"
+              SEMVER_CODE="${BASE_PATCH}"
             fi
           fi
-          # Combine a monotonic base with run_number and semver weight so every subsequent
-          # workflow run always produces a strictly higher versionCode than any prior build.
-          VERSION_CODE=$(( 100000 + (RUN_NUM * 100) + (SEMVER_CODE % 100) ))
-          if [ "$SEMVER_CODE" -gt "$VERSION_CODE" ]; then
-            VERSION_CODE=$(( SEMVER_CODE + RUN_NUM ))
+
+          # Strictly increasing versionCode guaranteed to exceed any prior build
+          CALC_CODE=$(( 200000 + (RUN_NUM * 100) + (RUN_ATTEMPT * 10) + (SEMVER_CODE % 100) ))
+          MIN_NEXT_CODE=$(( CURRENT_VER_CODE + 1 ))
+          if [ "$CALC_CODE" -lt "$MIN_NEXT_CODE" ]; then
+            VERSION_CODE="$MIN_NEXT_CODE"
+          else
+            VERSION_CODE="$CALC_CODE"
           fi
+
+          # Update app/build.gradle.kts directly during GitHub compilation
+          sed -i "s/val defaultVersionCode = [0-9]\+/val defaultVersionCode = ${VERSION_CODE}/" app/build.gradle.kts
+          sed -i "s/val defaultVersionName = \"[^\"]\+\"/val defaultVersionName = \"${VERSION_NAME}\"/" app/build.gradle.kts
+
           echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
           echo "VERSION_CODE=${VERSION_CODE}" >> $GITHUB_ENV
-          echo "Resolved Version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+          echo "Updated app/build.gradle.kts -> versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
 
       - name: Prepare Signing Keystore
         env:
@@ -213,6 +253,16 @@ jobs:
           name: ContinuumExplorer-v${{ env.VERSION_NAME }}-${{ inputs.build_target }}-${{ inputs.build_variant }}
           path: build_outputs/*
           retention-days: 30
+
+      - name: Persist Updated App Version to Repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet app/build.gradle.kts; then
+            git add app/build.gradle.kts
+            git commit -m "chore: bump app version to v${VERSION_NAME} (code ${VERSION_CODE}) [skip ci]" || true
+            git push || true
+          fi
 
       - name: Publish GitHub Release (Optional)
         if: ${{ inputs.create_release == true }}

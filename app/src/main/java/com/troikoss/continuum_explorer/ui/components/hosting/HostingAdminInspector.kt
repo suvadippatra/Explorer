@@ -244,15 +244,21 @@ fun HostingAdminInspector(
                 }
 
                 1 -> {
-                    // Section 1: Cast Shared Files & Folders
+                    // Section 1: Full Storage Access + Quick Preset Folders + Custom Files/Folders
+                    GovernanceSwitchRow(
+                        label = "Full Storage Access (/storage/emulated/0)",
+                        checked = settings.fullStorageAccessEnabled,
+                        onCheckedChange = { OmniOSAdminConfigStore.setFullStorageAccessEnabled(it) }
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Shared Files & Folders for Cast Clients",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Quick Folders",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = cs.onSurface
                         )
@@ -262,10 +268,10 @@ fun HostingAdminInspector(
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .height(34.dp.scaled(uiScale))
+                                    .height(32.dp.scaled(uiScale))
                                     .testTag("omnios_add_shared_file_btn")
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add File", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
@@ -274,13 +280,52 @@ fun HostingAdminInspector(
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .height(34.dp.scaled(uiScale))
+                                    .height(32.dp.scaled(uiScale))
                                     .testTag("omnios_add_shared_folder_btn")
                             ) {
-                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                    }
+
+                    val quickFolders = remember {
+                        listOf(
+                            "Downloads" to "Download",
+                            "Documents" to "Documents",
+                            "Pictures" to "Pictures",
+                            "Movies" to "Movies",
+                            "Music" to "Music",
+                            "Camera" to "DCIM"
+                        )
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickFolders.forEach { (label, folderKey) ->
+                            val targetPath = "/storage/emulated/0/$folderKey"
+                            val isAdded = settings.sharedCastPaths.contains(targetPath)
+                            FilterChip(
+                                selected = isAdded || settings.fullStorageAccessEnabled,
+                                onClick = {
+                                    if (isAdded) {
+                                        OmniOSAdminConfigStore.removeSharedPath(targetPath)
+                                    } else {
+                                        OmniOSAdminConfigStore.addQuickPresetFolder(folderKey)
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isAdded || settings.fullStorageAccessEnabled) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            )
                         }
                     }
 
@@ -288,14 +333,19 @@ fun HostingAdminInspector(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(160.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .height(84.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(cs.surfaceContainerHighest.copy(alpha = 0.35f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "No files shared with OmniOS clients yet",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = if (settings.fullStorageAccessEnabled) {
+                                    "Full internal storage + uploads active on OmniOS"
+                                } else {
+                                    "Select quick folders or add custom files"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
                                 color = cs.onSurfaceVariant
                             )
                         }
@@ -326,23 +376,14 @@ fun HostingAdminInspector(
                                                 tint = cs.primary,
                                                 modifier = Modifier.size(18.dp)
                                             )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = f.name.ifBlank { path },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = cs.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = path,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                    color = cs.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            Text(
+                                                text = f.name.ifBlank { path },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
                                         IconButton(
                                             onClick = { OmniOSAdminConfigStore.removeSharedPath(path) },
@@ -364,7 +405,7 @@ fun HostingAdminInspector(
                                 shape = CircleShape,
                                 modifier = Modifier.align(Alignment.End)
                             ) {
-                                Text("Clear All Shared Files", style = MaterialTheme.typography.labelMedium)
+                                Text("Clear Custom Paths", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -379,15 +420,27 @@ fun HostingAdminInspector(
                     )
 
                     GovernanceSwitchRow(
-                        label = "Require Host Approval on Connect",
-                        checked = settings.requireHostApproval,
-                        onCheckedChange = { OmniOSAdminConfigStore.setRequireHostApproval(it) }
+                        label = "Show Desktop Homepage Icons",
+                        checked = settings.showDesktopIcons,
+                        onCheckedChange = { OmniOSAdminConfigStore.setShowDesktopIcons(it) }
+                    )
+
+                    GovernanceSwitchRow(
+                        label = "Eye Comfort Shield (Night Light)",
+                        checked = settings.nightLightEnabled,
+                        onCheckedChange = { OmniOSAdminConfigStore.setNightLightEnabled(it) }
                     )
 
                     GovernanceSwitchRow(
                         label = "OmniOS Desktop Dark Mode",
                         checked = settings.darkMode,
                         onCheckedChange = { OmniOSAdminConfigStore.setDarkMode(it) }
+                    )
+
+                    GovernanceSwitchRow(
+                        label = "Require Host Approval on Connect",
+                        checked = settings.requireHostApproval,
+                        onCheckedChange = { OmniOSAdminConfigStore.setRequireHostApproval(it) }
                     )
 
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
@@ -397,8 +450,8 @@ fun HostingAdminInspector(
                         title = "Desktop Shell",
                         options = listOf(
                             "dex" to "DeX",
-                            "macos" to "macOS",
                             "windows" to "Windows",
+                            "macos" to "macOS",
                             "linux" to "Linux"
                         ),
                         selectedValue = settings.theme,

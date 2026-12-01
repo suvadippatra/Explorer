@@ -12,9 +12,19 @@ android {
         applicationId = "com.troikoss.continuum_explorer"
         minSdk = 26
         targetSdk = 36
-        val propVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
-        val propVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.0.1"
-        versionCode = propVersionCode
+        val defaultVersionCode = 200015
+        val defaultVersionName = "0.0.15"
+        val envRunNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        val envRunAttempt = System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1
+        val propVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
+            ?: System.getenv("VERSION_CODE")?.toIntOrNull()
+            ?: envRunNum?.let { 200000 + (it * 100) + envRunAttempt }
+            ?: defaultVersionCode
+        val propVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
+            ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
+            ?: envRunNum?.let { "0.0.${maxOf(it, 15)}" }
+            ?: defaultVersionName
+        versionCode = maxOf(propVersionCode, defaultVersionCode)
         versionName = propVersionName
 
         val abiTarget = (project.findProperty("abiTarget") as? String)?.trim().orEmpty()

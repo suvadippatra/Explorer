@@ -2,6 +2,7 @@ package com.troikoss.continuum_explorer.server.omnios
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Environment
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +40,10 @@ data class OmniOSAdminSettings(
     val uiDensityPercent: Int = 100,     // 85..150 live cast UI & icon scale
     val cursorSpeedPercent: Int = 100,   // 50..250 host touchpad speed
     val requireHostApproval: Boolean = false,
+    val fullStorageAccessEnabled: Boolean = true,
+    val showDesktopIcons: Boolean = false,
+    val nightLightEnabled: Boolean = false,
+    val activeCastMethod: String = "web", // "wireless" | "web" | "wired" | "receiver" | "builtin"
     val settingsVisibility: Map<String, Boolean> = defaultSettingsVisibility(),
     val sharedCastPaths: List<String> = emptyList(),
     val customIcons: Map<String, String> = emptyMap()
@@ -54,6 +59,10 @@ data class OmniOSAdminSettings(
         put("uiDensityPercent", uiDensityPercent)
         put("cursorSpeedPercent", cursorSpeedPercent)
         put("requireHostApproval", requireHostApproval)
+        put("fullStorageAccessEnabled", fullStorageAccessEnabled)
+        put("showDesktopIcons", showDesktopIcons)
+        put("nightLightEnabled", nightLightEnabled)
+        put("activeCastMethod", activeCastMethod)
         put("allowedApps", JSONArray(allowedApps.toList()))
         put("settingsVisibility", JSONObject().apply {
             settingsVisibility.forEach { (k, v) -> put(k, v) }
@@ -126,6 +135,10 @@ object OmniOSAdminConfigStore {
     private const val KEY_UI_DENSITY = "ui_density_percent"
     private const val KEY_CURSOR_SPEED = "cursor_speed_percent"
     private const val KEY_REQUIRE_APPROVAL = "require_host_approval"
+    private const val KEY_FULL_STORAGE = "full_storage_access_enabled"
+    private const val KEY_SHOW_DESKTOP_ICONS = "show_desktop_icons"
+    private const val KEY_NIGHT_LIGHT = "night_light_enabled"
+    private const val KEY_ACTIVE_CAST_METHOD = "active_cast_method"
     private const val KEY_SETTINGS_VIS = "settings_visibility"
     private const val KEY_SHARED_PATHS = "shared_cast_paths"
 
@@ -194,6 +207,10 @@ object OmniOSAdminConfigStore {
             uiDensityPercent = sp.getInt(KEY_UI_DENSITY, 100).coerceIn(85, 150),
             cursorSpeedPercent = sp.getInt(KEY_CURSOR_SPEED, 100).coerceIn(50, 250),
             requireHostApproval = sp.getBoolean(KEY_REQUIRE_APPROVAL, false),
+            fullStorageAccessEnabled = sp.getBoolean(KEY_FULL_STORAGE, true),
+            showDesktopIcons = sp.getBoolean(KEY_SHOW_DESKTOP_ICONS, false),
+            nightLightEnabled = sp.getBoolean(KEY_NIGHT_LIGHT, false),
+            activeCastMethod = sp.getString(KEY_ACTIVE_CAST_METHOD, "web") ?: "web",
             settingsVisibility = visMap,
             sharedCastPaths = sharedPaths.distinct()
         )
@@ -214,6 +231,10 @@ object OmniOSAdminConfigStore {
             putInt(KEY_UI_DENSITY, updated.uiDensityPercent)
             putInt(KEY_CURSOR_SPEED, updated.cursorSpeedPercent)
             putBoolean(KEY_REQUIRE_APPROVAL, updated.requireHostApproval)
+            putBoolean(KEY_FULL_STORAGE, updated.fullStorageAccessEnabled)
+            putBoolean(KEY_SHOW_DESKTOP_ICONS, updated.showDesktopIcons)
+            putBoolean(KEY_NIGHT_LIGHT, updated.nightLightEnabled)
+            putString(KEY_ACTIVE_CAST_METHOD, updated.activeCastMethod)
             putString(KEY_SETTINGS_VIS, JSONObject().apply {
                 updated.settingsVisibility.forEach { (k, v) -> put(k, v) }
             }.toString())
@@ -297,6 +318,26 @@ object OmniOSAdminConfigStore {
         persistAndNotify { it.copy(requireHostApproval = required) }
     }
 
+    fun setFullStorageAccessEnabled(enabled: Boolean) {
+        persistAndNotify { it.copy(fullStorageAccessEnabled = enabled) }
+    }
+
+    fun setShowDesktopIcons(enabled: Boolean) {
+        persistAndNotify { it.copy(showDesktopIcons = enabled) }
+    }
+
+    fun setNightLightEnabled(enabled: Boolean) {
+        persistAndNotify { it.copy(nightLightEnabled = enabled) }
+    }
+
+    fun setActiveCastMethod(method: String) {
+        val normalized = when (method.lowercase()) {
+            "wireless", "web", "wired", "receiver", "builtin" -> method.lowercase()
+            else -> "web"
+        }
+        persistAndNotify { it.copy(activeCastMethod = normalized) }
+    }
+
     fun setSettingSectionVisible(section: String, visible: Boolean) {
         persistAndNotify { cur ->
             val next = cur.settingsVisibility.toMutableMap()
@@ -312,6 +353,22 @@ object OmniOSAdminConfigStore {
         persistAndNotify { cur ->
             if (cur.sharedCastPaths.contains(canonical)) cur
             else cur.copy(sharedCastPaths = cur.sharedCastPaths + canonical)
+        }
+    }
+
+    fun addQuickPresetFolder(type: String) {
+        val dir = when (type.lowercase()) {
+            "downloads", "download" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            "documents" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            "pictures" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            "dcim" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
+            "movies" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            "music" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+            else -> Environment.getExternalStorageDirectory()
+        }
+        if (dir != null) {
+            if (!dir.exists()) try { dir.mkdirs() } catch (_: Exception) {}
+            if (dir.exists()) addSharedPath(dir.absolutePath)
         }
     }
 
@@ -335,13 +392,32 @@ object OmniOSAdminConfigStore {
     }
 
     /**
-     * Strict host-enforced sandbox validator for Casting file browsing & downloads.
-     * Prevents directory traversal outside host-approved shared paths.
+     * Returns the root internal storage directory (`/storage/emulated/0`).
+     */
+    fun getInternalStorageRoot(): File {
+        val envRoot = try { Environment.getExternalStorageDirectory() } catch (_: Exception) { null }
+        return if (envRoot != null && envRoot.exists()) envRoot else File("/storage/emulated/0")
+    }
+
+    /**
+     * Strict host-enforced sandbox validator for Casting file browsing, uploads & downloads.
+     * When `fullStorageAccessEnabled` is active, any path inside internal storage is permitted.
      */
     fun isFilePermittedForCasting(target: File): Boolean {
-        if (!target.exists()) return false
         val targetCanonical = try { target.canonicalPath } catch (_: Exception) { return false }
-        for (shared in _settings.value.sharedCastPaths) {
+        val currentSettings = _settings.value
+        if (currentSettings.fullStorageAccessEnabled) {
+            val storageRoot = getInternalStorageRoot()
+            val storageCanonical = try { storageRoot.canonicalPath } catch (_: Exception) { "/storage/emulated/0" }
+            if (targetCanonical == storageCanonical ||
+                targetCanonical.startsWith("$storageCanonical${File.separator}") ||
+                targetCanonical.startsWith("/storage/emulated/0")
+            ) {
+                return true
+            }
+        }
+        if (!target.exists()) return false
+        for (shared in currentSettings.sharedCastPaths) {
             val sharedFile = File(shared)
             if (!sharedFile.exists()) continue
             val rootCanonical = try { sharedFile.canonicalPath } catch (_: Exception) { continue }
@@ -356,3 +432,4 @@ object OmniOSAdminConfigStore {
         return false
     }
 }
+
