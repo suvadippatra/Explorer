@@ -79,9 +79,13 @@ class ContinuumHubService : Service() {
         const val ACTION_STOP_IF_IDLE = "com.troikoss.continuum_explorer.action.STOP_IF_IDLE"
         const val ACTION_START_SCREENCAST = "com.troikoss.continuum_explorer.action.START_SCREENCAST"
         const val ACTION_STOP_SCREENCAST = "com.troikoss.continuum_explorer.action.STOP_SCREENCAST"
+        const val ACTION_OPEN_OMNIOS_TOUCHPAD = "com.troikoss.continuum_explorer.action.OPEN_OMNIOS_TOUCHPAD"
+        const val ACTION_TOGGLE_OMNIOS_PIP = "com.troikoss.continuum_explorer.action.TOGGLE_OMNIOS_PIP"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val EXTRA_OPEN_OMNIOS_TOUCHPAD = "extra_open_omnios_touchpad"
+        const val EXTRA_OPEN_OMNIOS_PIP = "extra_open_omnios_pip"
 
         @Volatile
         var isRunning: Boolean = false
@@ -302,6 +306,28 @@ class ContinuumHubService : Service() {
             ACTION_RELOAD -> {
                 promoteToForeground(includeMediaProjection = isScreenCasting)
                 ServerManager.restartCoordinated(applicationContext)
+                return START_STICKY
+            }
+
+            ACTION_OPEN_OMNIOS_TOUCHPAD -> {
+                com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setTouchpadFullScreenVisible(true)
+                com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setFloatingPipBubbleVisible(true)
+                val actIntent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(EXTRA_OPEN_OMNIOS_TOUCHPAD, true)
+                }
+                startActivity(actIntent)
+                return START_STICKY
+            }
+
+            ACTION_TOGGLE_OMNIOS_PIP -> {
+                com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setFloatingPipBubbleVisible(true)
+                com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setTouchpadFullScreenVisible(false)
+                val actIntent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(EXTRA_OPEN_OMNIOS_PIP, true)
+                }
+                startActivity(actIntent)
                 return START_STICKY
             }
 
@@ -560,7 +586,15 @@ class ContinuumHubService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val openAppIntent = Intent(this, MainActivity::class.java)
+        val st = ServerManager.state.value
+        val isOmniOSActive = st.activeHostingMode == ActiveHostingMode.CASTING || st.casting.isRunning
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (isOmniOSActive) {
+                putExtra(EXTRA_OPEN_OMNIOS_TOUCHPAD, true)
+            }
+        }
         val pendingOpen = PendingIntent.getActivity(
             this,
             0,
@@ -578,7 +612,41 @@ class ContinuumHubService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val st = ServerManager.state.value
+        if (isOmniOSActive) {
+            val touchpadIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_OPEN_OMNIOS_TOUCHPAD, true)
+            }
+            val pendingTouchpad = PendingIntent.getActivity(
+                this,
+                2,
+                touchpadIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            val pipIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_OPEN_OMNIOS_PIP, true)
+            }
+            val pendingPip = PendingIntent.getActivity(
+                this,
+                3,
+                pipIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            return NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("OmniOS Desktop Active (${st.ipAddress}:${st.casting.port})")
+                .setContentText("Tap Touchpad & Controls for trackpad, keyboard, scroll & D-Pad")
+                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                .setContentIntent(pendingOpen)
+                .setOngoing(true)
+                .addAction(android.R.drawable.ic_menu_compass, "Touchpad & Controls", pendingTouchpad)
+                .addAction(android.R.drawable.ic_menu_view, "Floating PiP", pendingPip)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", pendingStop)
+                .build()
+        }
+
         val activeProtocols = buildList {
             when (st.activeHostingMode) {
                 ActiveHostingMode.CASTING -> if (st.casting.isRunning) add("OmniOS Casting :${st.casting.port}")

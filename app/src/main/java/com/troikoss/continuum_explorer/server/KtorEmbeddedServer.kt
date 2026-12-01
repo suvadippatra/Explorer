@@ -26,10 +26,10 @@ import io.ktor.http.defaultForFile
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.html.respondHtml
-import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.header
@@ -90,7 +90,7 @@ class KtorEmbeddedServer(
     fun startOrThrow() {
         if (isRunning && server != null) return
 
-        val engine = embeddedServer(Netty, port = port, host = "0.0.0.0") {
+        val engine = embeddedServer(CIO, port = port, host = "0.0.0.0") {
             install(CORS) {
                 anyHost()
                 allowHeader(HttpHeaders.ContentType)
@@ -214,6 +214,46 @@ class KtorEmbeddedServer(
                     }
                 }
 
+                // --- 0C. BIDIRECTIONAL CLIPBOARD / TEXT DROP TO PHONE ---
+                post("/api/portal/clipboard") {
+                    val clientIp = call.request.origin.remoteHost
+                    try {
+                        val raw = call.receiveText()
+                        val json = JSONObject(raw)
+                        val text = json.optString("text", "").trim()
+                        if (text.isEmpty()) {
+                            call.respondText(
+                                JSONObject().put("success", false).put("message", "Empty text").toString(),
+                                ContentType.Application.Json,
+                                HttpStatusCode.BadRequest
+                            )
+                            return@post
+                        }
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            try {
+                                val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("Web Portal Drop", text))
+                                android.widget.Toast.makeText(
+                                    appContext,
+                                    "Copied from Web Portal (${text.take(28)})",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            } catch (_: Exception) {}
+                        }
+                        ContinuumHubService.recordLog(clientIp, "HTTP", "CLIPBOARD", text.take(60))
+                        call.respondText(
+                            JSONObject().put("success", true).put("message", "Copied to host device clipboard").toString(),
+                            ContentType.Application.Json
+                        )
+                    } catch (e: Exception) {
+                        call.respondText(
+                            JSONObject().put("success", false).put("message", e.message ?: "Error").toString(),
+                            ContentType.Application.Json,
+                            HttpStatusCode.BadRequest
+                        )
+                    }
+                }
+
                 // --- 1. ROOT PORTAL OR SELF-HOSTED WEBSITE ENTRY ---
                 get("/") {
                     val clientIp = call.request.origin.remoteHost
@@ -224,7 +264,13 @@ class KtorEmbeddedServer(
                     }
                     val subPath = call.request.queryParameters["path"] ?: ""
                     val forcePortal = call.request.queryParameters["portal"] == "1"
-                    val initialTab = call.request.queryParameters["tab"] ?: "files"
+                    val isLiveScreenShare = ContinuumHubService.isScreenCasting
+                    val isLiveSyncPlay = SyncPlayManager.roomState.value.isActive
+                    val initialTab = call.request.queryParameters["tab"] ?: when {
+                        isLiveScreenShare -> "screen"
+                        isLiveSyncPlay -> "syncplay"
+                        else -> "files"
+                    }
 
                     call.response.header("X-Content-Type-Options", "nosniff")
                     call.response.header("X-Frame-Options", "SAMEORIGIN")
@@ -258,7 +304,7 @@ class KtorEmbeddedServer(
 
                     ContinuumHubService.recordLog(clientIp, "HTTP", "GET /", if (subPath.isEmpty()) "Root" else subPath)
 
-                    if (websitePath.isNotBlank() && !forcePortal && subPath.isEmpty() && !call.request.queryParameters.contains("tab")) {
+                    if (websitePath.isNotBlank() && !isLiveScreenShare && !isLiveSyncPlay && !forcePortal && subPath.isEmpty() && !call.request.queryParameters.contains("tab")) {
                         val selectedTarget = File(websitePath)
                         if (selectedTarget.exists() && !isBlockedSystemPath(selectedTarget)) {
                             val htmlFile: File? = when {
@@ -282,6 +328,25 @@ class KtorEmbeddedServer(
                     call.respondHtml(HttpStatusCode.OK) {
                         renderPortalHtml(subPath, initialTab)
                     }
+                }
+
+                // --- 1B. DIRECT ROUTE SHORTCUTS FOR SYNCPLAY, SCREEN SHARE & MINI-APPS STUDIO ---
+                get("/syncplay") {
+                    val pin = call.request.queryParameters["pin"] ?: ""
+                    val redirectUrl = if (pin.isNotBlank()) {
+                        "/?portal=1&tab=syncplay&pin=${URLEncoder.encode(pin, "UTF-8")}"
+                    } else {
+                        "/?portal=1&tab=syncplay"
+                    }
+                    call.respondRedirect(redirectUrl)
+                }
+
+                get("/screen") {
+                    call.respondRedirect("/?portal=1&tab=screen")
+                }
+
+                get("/miniapps") {
+                    call.respondRedirect("/?portal=1&tab=miniapps")
                 }
 
                 // --- 2. DEVICE TELEMETRY API ---
@@ -1039,18 +1104,19 @@ class KtorEmbeddedServer(
                 unsafe {
                     raw("""
                         :root {
-                            --bg: #0b0f19;
-                            --surface: #131b2e;
-                            --surface-hover: #1c2742;
-                            --surface-high: #1e293b;
-                            --border: rgba(255,255,255,0.09);
-                            --primary: #6366f1;
-                            --primary-hover: #4f46e5;
-                            --accent: #10b981;
-                            --warn: #f59e0b;
-                            --danger: #ef4444;
-                            --text: #f3f4f6;
-                            --text-muted: #9ca3af;
+                            --bg: #0e131f;
+                            --surface: #171e2e;
+                            --surface-hover: #222b3f;
+                            --surface-high: #1f283c;
+                            --border: rgba(255,255,255,0.08);
+                            --primary: #a8c7fa;
+                            --on-primary: #062e6f;
+                            --primary-hover: #c2d7fc;
+                            --accent: #34d399;
+                            --warn: #fbbf24;
+                            --danger: #f87171;
+                            --text: #e2e8f0;
+                            --text-muted: #94a3b8;
                         }
                         * { box-sizing: border-box; margin: 0; padding: 0; }
                         body {
@@ -1062,71 +1128,71 @@ class KtorEmbeddedServer(
                         }
                         .topbar {
                             position: sticky; top: 0; z-index: 40;
-                            background: rgba(19, 27, 46, 0.92);
-                            backdrop-filter: blur(16px);
+                            background: rgba(23, 30, 46, 0.94);
+                            backdrop-filter: blur(18px);
                             border-bottom: 1px solid var(--border);
-                            padding: 12px 20px;
+                            padding: 12px 22px;
                             display: flex; flex-wrap: wrap; gap: 12px;
                             align-items: center; justify-content: space-between;
                         }
                         .brand { display: flex; align-items: center; gap: 12px; }
                         .brand-badge {
-                            width: 36px; height: 36px; border-radius: 10px;
-                            background: linear-gradient(135deg, var(--primary), #8b5cf6);
+                            width: 38px; height: 38px; border-radius: 14px;
+                            background: var(--primary);
+                            color: var(--on-primary);
                             display: flex; align-items: center; justify-content: center;
                             font-weight: 800; font-size: 17px;
-                            box-shadow: 0 4px 14px rgba(99,102,241,0.35);
                         }
-                        .brand-title { font-size: 1.05rem; font-weight: 700; }
+                        .brand-title { font-size: 1.04rem; font-weight: 700; letter-spacing: -0.01em; }
                         .brand-sub { font-size: 0.75rem; color: var(--text-muted); }
                         .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
                         .subpage-tabs {
-                            display: flex; gap: 4px; background: rgba(255,255,255,0.04);
-                            padding: 4px; border-radius: 12px; border: 1px solid var(--border);
+                            display: flex; gap: 6px; background: var(--surface-high);
+                            padding: 4px; border-radius: 999px; border: 1px solid var(--border);
                             flex-wrap: wrap;
                         }
                         .tab-btn {
-                            padding: 7px 13px; border-radius: 8px; border: none;
+                            padding: 8px 16px; border-radius: 999px; border: none;
                             background: transparent; color: var(--text-muted);
                             font-size: 0.82rem; font-weight: 600; cursor: pointer;
                             display: inline-flex; align-items: center; gap: 6px;
-                            transition: all 0.15s ease;
+                            transition: all 0.16s ease;
                         }
                         .tab-btn.active {
-                            background: var(--primary); color: #fff;
-                            box-shadow: 0 2px 10px rgba(99,102,241,0.35);
+                            background: var(--primary); color: var(--on-primary);
+                            font-weight: 700;
                         }
                         .btn {
                             display: inline-flex; align-items: center; gap: 6px;
-                            padding: 7px 13px; border-radius: 9px;
+                            padding: 8px 15px; border-radius: 999px;
                             font-size: 0.81rem; font-weight: 600;
                             border: 1px solid var(--border);
-                            background: var(--surface); color: var(--text);
-                            text-decoration: none; cursor: pointer; transition: 0.15s;
+                            background: var(--surface-high); color: var(--text);
+                            text-decoration: none; cursor: pointer; transition: 0.16s;
                         }
                         .btn:hover { background: var(--surface-hover); }
-                        .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+                        .btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 700; }
                         .btn-primary:hover { background: var(--primary-hover); }
-                        .btn-accent { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.4); color: #34d399; }
-                        .btn-sm { padding: 5px 9px; font-size: 0.74rem; border-radius: 7px; }
+                        .btn-accent { background: rgba(52,211,153,0.16); border-color: rgba(52,211,153,0.38); color: #34d399; }
+                        .btn-sm { padding: 6px 12px; font-size: 0.75rem; border-radius: 999px; }
                         .container { max-width: 1320px; margin: 18px auto; padding: 0 18px; display: flex; flex-direction: column; gap: 16px; }
                         .panel {
                             background: var(--surface);
                             border: 1px solid var(--border);
-                            border-radius: 16px;
+                            border-radius: 22px;
                             overflow: hidden;
                         }
                         .panel-header {
-                            padding: 13px 18px;
+                            padding: 14px 20px;
                             border-bottom: 1px solid var(--border);
                             display: flex; align-items: center; justify-content: space-between;
                             flex-wrap: wrap; gap: 10px;
                         }
-                        .panel-title { font-weight: 700; font-size: 0.94rem; display: flex; align-items: center; gap: 8px; }
+                        .panel-title { font-weight: 700; font-size: 0.95rem; display: flex; align-items: center; gap: 8px; }
                         .tab-section { display: none; }
                         .tab-section.active { display: block; }
                         .cast-stage {
-                            background: #000; position: relative;
+                            background: #060911; position: relative;
                             display: flex; align-items: center; justify-content: center;
                             min-height: 360px; max-height: 78vh; overflow: hidden;
                         }
@@ -1135,19 +1201,19 @@ class KtorEmbeddedServer(
                             transition: transform 0.2s ease;
                         }
                         .search-input, .text-input, .select-input {
-                            background: rgba(0,0,0,0.28);
+                            background: var(--surface-high);
                             border: 1px solid var(--border);
                             color: var(--text);
-                            padding: 8px 12px; border-radius: 9px;
+                            padding: 9px 14px; border-radius: 14px;
                             font-size: 0.83rem; outline: none; width: 100%;
                         }
-                        .search-input { width: 220px; }
+                        .search-input { width: 220px; border-radius: 999px; }
                         .search-input:focus, .text-input:focus, .select-input:focus { border-color: var(--primary); }
                         .editor-textarea {
                             width: 100%; min-height: 290px;
-                            background: rgba(0,0,0,0.35);
+                            background: #0b101b;
                             border: 1px solid var(--border);
-                            color: #e5e7eb; padding: 14px; border-radius: 12px;
+                            color: #e5e7eb; padding: 14px; border-radius: 16px;
                             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
                             font-size: 0.85rem; line-height: 1.55; resize: vertical; outline: none;
                         }
@@ -1158,16 +1224,16 @@ class KtorEmbeddedServer(
                             gap: 12px; padding: 16px;
                         }
                         .file-card {
-                            background: rgba(255,255,255,0.025);
+                            background: var(--surface-high);
                             border: 1px solid var(--border);
-                            border-radius: 12px; padding: 12px;
+                            border-radius: 18px; padding: 14px;
                             display: flex; flex-direction: column; justify-content: space-between;
                             gap: 10px; transition: 0.15s;
                         }
                         .file-card:hover { background: var(--surface-hover); transform: translateY(-1px); }
                         .file-name { font-weight: 600; font-size: 0.87rem; word-break: break-word; color: var(--text); text-decoration: none; }
                         .file-meta { font-size: 0.74rem; color: var(--text-muted); }
-                        .file-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+                        .file-actions { display: flex; gap: 6px; flex-wrap: wrap; }
                         .file-table { width: 100%; border-collapse: collapse; }
                         .file-table th, .file-table td {
                             padding: 10px 14px; text-align: left;
@@ -1183,56 +1249,56 @@ class KtorEmbeddedServer(
                         }
                         .modal {
                             background: var(--surface); border: 1px solid var(--border);
-                            border-radius: 16px; max-width: 680px; width: 100%;
-                            padding: 20px; display: flex; flex-direction: column; gap: 14px;
+                            border-radius: 24px; max-width: 680px; width: 100%;
+                            padding: 22px; display: flex; flex-direction: column; gap: 14px;
                             max-height: 90vh; overflow-y: auto;
                         }
                         .modal-preview { max-width: 920px; }
                         .preview-body {
-                            background: #070a12; border-radius: 10px; padding: 12px;
+                            background: #070a12; border-radius: 16px; padding: 12px;
                             max-height: 68vh; overflow: auto; display: flex;
                             align-items: center; justify-content: center;
                         }
-                        .preview-body img, .preview-body video { max-width: 100%; max-height: 62vh; border-radius: 8px; }
+                        .preview-body img, .preview-body video { max-width: 100%; max-height: 62vh; border-radius: 12px; }
                         /* DeX-Style Mini-Apps Studio Dock & Workspace */
                         .studio-shell {
                             display: grid;
-                            grid-template-columns: 250px 1fr;
+                            grid-template-columns: 260px 1fr;
                             gap: 16px;
                             align-items: start;
                         }
                         .studio-dock {
                             background: var(--surface);
                             border: 1px solid var(--border);
-                            border-radius: 16px;
-                            padding: 12px;
+                            border-radius: 22px;
+                            padding: 14px;
                             display: flex;
                             flex-direction: column;
-                            gap: 6px;
+                            gap: 8px;
                         }
                         .dock-app-btn {
                             width: 100%;
                             text-align: left;
-                            padding: 11px 12px;
-                            border-radius: 11px;
+                            padding: 11px 13px;
+                            border-radius: 16px;
                             border: 1px solid transparent;
-                            background: rgba(255,255,255,0.02);
+                            background: var(--surface-high);
                             color: var(--text);
                             cursor: pointer;
                             display: flex;
                             align-items: center;
-                            gap: 10px;
+                            gap: 11px;
                             transition: all 0.15s ease;
                         }
                         .dock-app-btn:hover { background: var(--surface-hover); }
                         .dock-app-btn.active {
-                            background: rgba(99,102,241,0.18);
+                            background: rgba(168,199,250,0.18);
                             border-color: var(--primary);
                             color: #fff;
                         }
                         .dock-icon {
-                            width: 34px; height: 34px; border-radius: 9px;
-                            background: rgba(255,255,255,0.06);
+                            width: 36px; height: 36px; border-radius: 12px;
+                            background: rgba(255,255,255,0.07);
                             display: flex; align-items: center; justify-content: center;
                             font-size: 1.05rem; flex-shrink: 0;
                         }
@@ -1244,9 +1310,9 @@ class KtorEmbeddedServer(
                             gap: 12px;
                         }
                         .md-preview-box {
-                            background: rgba(0,0,0,0.28);
+                            background: #0b101b;
                             border: 1px solid var(--border);
-                            border-radius: 12px;
+                            border-radius: 16px;
                             padding: 14px;
                             min-height: 290px;
                             max-height: 460px;
@@ -1259,7 +1325,7 @@ class KtorEmbeddedServer(
                         .csv-grid-wrap {
                             overflow-x: auto;
                             border: 1px solid var(--border);
-                            border-radius: 12px;
+                            border-radius: 16px;
                             max-height: 360px;
                         }
                         .csv-table { width: 100%; border-collapse: collapse; }
@@ -1272,7 +1338,7 @@ class KtorEmbeddedServer(
                             width: 100%; border: none; background: transparent;
                             color: var(--text); padding: 8px 10px; font-size: 0.82rem; outline: none;
                         }
-                        .csv-cell-input:focus { background: rgba(99,102,241,0.18); }
+                        .csv-cell-input:focus { background: rgba(168,199,250,0.18); }
                         /* SyncPlay Watch Party Layout */
                         .syncplay-grid {
                             display: grid;
@@ -1281,8 +1347,8 @@ class KtorEmbeddedServer(
                             align-items: start;
                         }
                         .sync-stage {
-                            background: #05070e;
-                            border-radius: 14px;
+                            background: #060911;
+                            border-radius: 18px;
                             border: 1px solid var(--border);
                             min-height: 340px;
                             display: flex;
@@ -1292,19 +1358,19 @@ class KtorEmbeddedServer(
                             padding: 14px;
                             position: relative;
                         }
-                        .sync-stage video { width: 100%; max-height: 64vh; border-radius: 10px; background: #000; }
+                        .sync-stage video { width: 100%; max-height: 64vh; border-radius: 14px; background: #000; }
                         .sync-stage audio { width: 100%; max-width: 520px; margin-top: 14px; }
                         .sync-badge {
                             display: inline-flex; align-items: center; gap: 6px;
-                            padding: 4px 10px; border-radius: 99px;
+                            padding: 4px 11px; border-radius: 999px;
                             font-size: 0.74rem; font-weight: 700;
-                            background: rgba(16,185,129,0.14); color: #34d399;
-                            border: 1px solid rgba(16,185,129,0.35);
+                            background: rgba(52,211,153,0.15); color: #34d399;
+                            border: 1px solid rgba(52,211,153,0.35);
                         }
                         .peer-item {
-                            padding: 9px 12px;
-                            border-radius: 10px;
-                            background: rgba(255,255,255,0.03);
+                            padding: 10px 13px;
+                            border-radius: 14px;
+                            background: var(--surface-high);
                             border: 1px solid var(--border);
                             display: flex;
                             align-items: center;
@@ -1365,6 +1431,10 @@ class KtorEmbeddedServer(
                 }
 
                 div("toolbar") {
+                    button(classes = "btn") {
+                        onClick = "(async()=>{const t=prompt('Send text or URL to host phone clipboard:');if(t&&t.trim()){const r=await fetch('/api/portal/clipboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t.trim()})});const j=await r.json();alert(j.message||'Sent');}})()"
+                        +"📋 Send Text"
+                    }
                     if (allowWebUpload) {
                         button(classes = "btn btn-primary") {
                             onClick = "openUploadModal()"
@@ -3020,6 +3090,13 @@ class KtorEmbeddedServer(
                             const savedName = localStorage.getItem('continuum_sync_name') || ('Guest-' + Math.floor(100 + Math.random() * 899));
                             if (nameInput && !nameInput.value) nameInput.value = savedName;
 
+                            const urlParams = new URLSearchParams(window.location.search);
+                            const urlPin = urlParams.get('pin');
+                            const passInput = document.getElementById('syncPasscodeInput');
+                            if (urlPin && passInput && !passInput.value) {
+                                passInput.value = urlPin;
+                            }
+
                             const wsUrl = proto + '//' + window.location.host + '/ws/syncplay?peerId=' + encodeURIComponent(syncPeerId) + '&name=' + encodeURIComponent(savedName);
                             try {
                                 syncWs = new WebSocket(wsUrl);
@@ -3029,6 +3106,10 @@ class KtorEmbeddedServer(
 
                             syncWs.onopen = function() {
                                 sendClockPing();
+                                const activePin = (passInput && passInput.value) ? passInput.value : '';
+                                if (activePin) {
+                                    submitSyncAuth();
+                                }
                             };
 
                             syncWs.onmessage = function(ev) {
@@ -3110,6 +3191,18 @@ class KtorEmbeddedServer(
                             const audEl = document.getElementById('syncAudioPlayer');
                             const audLabel = document.getElementById('syncAudioTrackLabel');
                             const speedSel = document.getElementById('syncSpeedSelect');
+                            const passBox = document.getElementById('syncPasscodeBox');
+                            const authMsg = document.getElementById('syncAuthStatusMsg');
+
+                            if (passBox) {
+                                passBox.style.display = state.requiresPasscode ? 'block' : 'none';
+                            }
+                            if (authMsg && !state.requiresPasscode) {
+                                authMsg.innerText = state.allowGuestControl
+                                    ? '🟢 Open LAN SyncPlay • Co-Control Enabled'
+                                    : '🔒 Open LAN SyncPlay • Host-Only Playback Control';
+                                authMsg.style.color = '#34d399';
+                            }
 
                             renderSyncPeersAndEvents(state.peers || [], state.events || []);
 

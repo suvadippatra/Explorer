@@ -719,7 +719,7 @@ private fun ExplorerShell(
                         onAddStorageClick = onAddStorage,
                         onAddNetworkClick = onAddNetwork,
                         onEditNetworkClick = onEditNetwork,
-                        onNavigate = { SettingsManager.setWideSidebarCollapsed(true) },
+                        onNavigate = {},
                         isCompressedRail = isSidebarCompressedToRail,
                         onToggleCompressRail = { SettingsManager.toggleSidebarCompressedToRail(context) }
                     )

@@ -123,14 +123,15 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("net.lingala.zip4j:zip4j:2.11.6")
 
-    // Ktor Server (Netty, WebSockets, HTML DSL)
+    // Ktor Server (CIO pure-Kotlin engine, WebSockets, HTML DSL) & SLF4J No-Op Provider
     val ktorVersion = "2.3.12"
     implementation("io.ktor:ktor-server-core:$ktorVersion")
-    implementation("io.ktor:ktor-server-netty:$ktorVersion")
+    implementation("io.ktor:ktor-server-cio:$ktorVersion")
     implementation("io.ktor:ktor-server-websockets:$ktorVersion")
     implementation("io.ktor:ktor-server-html-builder:$ktorVersion")
     implementation("io.ktor:ktor-server-cors:$ktorVersion")
     implementation("io.ktor:ktor-server-call-logging:$ktorVersion")
+    implementation("org.slf4j:slf4j-nop:2.0.9")
 
     // Apache FtpServer
     implementation("org.apache.ftpserver:ftpserver-core:1.2.0")

@@ -59,28 +59,26 @@ fun HelpDocumentationSection(
             HelpGuideSection(
                 id = "hosting_ftp_http",
                 category = "Hosting",
-                title = "Hosting: FTP & HTTP Modes",
+                title = "Hosting: Web, FTP, SyncPlay & Screen",
                 badge = "Hosting",
                 icon = Icons.Default.Sync,
                 items = listOf(
-                    HelpTopicItem("Exclusive Hosting Modes", "Only one mode runs at a time (FTP Hosting, HTTP Hosting, or Casting). Starting a mode automatically stops any other active mode."),
-                    HelpTopicItem("FTP Hosting (:2121)", "Share selected files/folders or full storage over FTP, configure anonymous or user/password access, and set an isolated uploads folder."),
-                    HelpTopicItem("HTTP Hosting (:8080)", "Host an unzipped website directory (HTML/CSS/JS/assets) or single HTML file with live in-app preview and optional PIN gate."),
-                    HelpTopicItem("SyncPlay Party", "Launching SyncPlay from File Manager opens immediately via FTP Hosting; you can also run SyncPlay from either FTP Hosting or Casting with mandatory 6-digit PIN and frame-accurate transport.")
+                    HelpTopicItem("Web Tab Buttons", "Start/Stop toggles the HTTP server (:8080); Reload restarts with updated settings; Copy copies the URL; QR shows a scannable code; Preview opens the in-app live preview; Browser launches the default browser."),
+                    HelpTopicItem("Content Source & Mini-Apps", "Web Portal serves shared files; Custom Folder hosts a static website directory; Mini-Apps enables remote Markdown, Code, CSV, Photo, and Converter studios via Open Studio, Copy, and QR."),
+                    HelpTopicItem("FTP Tab Buttons", "Start/Stop controls the RFC-959 FTP server (:2121); Storage Scope switches between Full Storage, Folder, and Files; Browse Files previews the active FTP scope; Port & Access configures port, Anonymous login, credentials, and Client Uploads dropzone."),
+                    HelpTopicItem("SyncPlay & Screen Share Buttons", "Select Media starts a synchronized watch room; Copy, QR, and Player/View share the room or MJPEG screen stream; Room Options and Stream Settings adjust Guest Control, PIN, Host Audio, Resolution, Rotation, FPS, and Quality.")
                 )
             ),
             HelpGuideSection(
                 id = "hosting_casting_omnios",
                 category = "Hosting",
-                title = "Casting & Receiver Mode",
+                title = "Desktop Cast & Remote Touchpad",
                 badge = "OmniOS",
                 icon = Icons.Default.Cast,
                 items = listOf(
-                    HelpTopicItem("Built-In Screen & Web Cast", "Cast OmniOS directly onto the current device screen or open the LAN Web Cast URL in any browser with zero approval barrier."),
-                    HelpTopicItem("Wired & Wireless Cast", "Project directly to USB-C DisplayPort / HDMI monitors via secondary Presentation (or USB adb reverse) and launch Android Miracast Wireless Display with no extra approval."),
-                    HelpTopicItem("Same App (LAN) & Receiver Mode", "Switch between Host and Receiver roles with auto LAN NSD discovery, manual IP, and two-way QR (Show QR / Scan QR). App-to-App Cast asks permission on the Receiver before filling the display edge-to-edge with touch support."),
-                    HelpTopicItem("Admin Console & Shared Files", "Toggle My Suite mini-apps (Markdown, Code, Table, Photo, File Converter, File Manager) and Desktop apps live, share selected files/folders for receiver download, and adjust touch gate, tri-route audio, brightness, and desktop style."),
-                    HelpTopicItem("Locked SyncPlay Window", "Active SyncPlay media in Casting opens as a fullscreen OmniOS window that receivers can minimize to multitask but cannot close.")
+                    HelpTopicItem("Desktop Cast Card Buttons", "Start/Stop toggles the OmniOS Desktop server; Copy, QR, and Browser share the Web Cast URL; Built-In launches OmniOS on the current screen; Touchpad opens the 60fps fullscreen touchpad, keyboard, D-Pad & scrollbar controller; Host QR and Scan QR pair devices."),
+                    HelpTopicItem("Displays & LAN Card Buttons", "Wireless Cast opens Android Miracast display projection; Project casts to wired USB-C/HDMI monitors; Copy USB copies the ADB reverse command; Scan refreshes nearby LAN receivers; Cast sends a live invite."),
+                    HelpTopicItem("Workspace Card Tabs", "Apps toggles which My Suite and Desktop apps are available on cast clients; Files adds or removes downloadable files and folders; Display adjusts theme, dark mode, UI scale, font scale, brightness, and audio routing.")
                 )
             ),
             HelpGuideSection(

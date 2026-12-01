@@ -128,6 +128,11 @@ object ServerManager {
     const val DEFAULT_HTTP_PORT = 8080
     const val DEFAULT_CASTING_PORT = 8080
 
+    init {
+        System.setProperty("log4j2.StatusLogger.level", "OFF")
+        System.setProperty("org.apache.logging.log4j.simplelog.StatusLogger.level", "OFF")
+    }
+
     private val supervisorJob = SupervisorJob()
     private val managerScope = CoroutineScope(
         supervisorJob + Dispatchers.IO + CoroutineName("HostingServerManager")
@@ -334,7 +339,7 @@ object ServerManager {
                     else -> current.activeHostingMode
                 }
                 val preserveCompanion = targetMode == ActiveHostingMode.FTP && current.isSyncPlayCompanionActive
-                val castingPort = current.casting.port.takeIf { it > 0 } ?: DEFAULT_CASTING_PORT
+                val castingPort = SettingsManager.castingPort.value.coerceIn(1024, 65535)
 
                 stopCastingInternal(graceful = true)
                 stopHttpInternal(graceful = true, clearSyncPlay = !preserveCompanion)
@@ -483,8 +488,8 @@ object ServerManager {
 
     // --- EXCLUSIVE OMNIOS CASTING CONTROLS ---
 
-    fun startCastingServer(context: Context, port: Int = DEFAULT_CASTING_PORT) {
-        activateExclusiveMode(context, ActiveHostingMode.CASTING, castingPort = port)
+    fun startCastingServer(context: Context, port: Int = SettingsManager.castingPort.value) {
+        activateExclusiveMode(context, ActiveHostingMode.CASTING, castingPort = port.coerceIn(1024, 65535))
     }
 
     fun stopCastingServer(context: Context? = null, graceful: Boolean = true) {
@@ -500,7 +505,7 @@ object ServerManager {
         }
     }
 
-    fun restartCastingServer(context: Context, port: Int = DEFAULT_CASTING_PORT) {
+    fun restartCastingServer(context: Context, port: Int = SettingsManager.castingPort.value) {
         val appContext = context.applicationContext
         ContinuumHubService.ensureForegroundServiceRunning(appContext)
         managerScope.launch {
@@ -541,11 +546,12 @@ object ServerManager {
                 return
             }
 
+            val targetHttpPort = SettingsManager.httpPort.value.coerceIn(1024, 65535)
             _state.update {
                 it.copy(
                     http = it.http.copy(
                         state = ProtocolLifecycleState.STARTING,
-                        port = DEFAULT_HTTP_PORT,
+                        port = targetHttpPort,
                         errorMessage = null
                     )
                 )
@@ -555,7 +561,7 @@ object ServerManager {
                 existing?.stop(gracePeriodMillis = 200L, timeoutMillis = 500L)
                 ktorServerInstance = null
 
-                val server = KtorEmbeddedServer(appContext, DEFAULT_HTTP_PORT)
+                val server = KtorEmbeddedServer(appContext, targetHttpPort)
                 server.startOrThrow()
                 ktorServerInstance = server
                 val now = System.currentTimeMillis()
@@ -565,7 +571,7 @@ object ServerManager {
                         http = ProtocolServerStatus(
                             protocolName = "HTTP",
                             state = ProtocolLifecycleState.RUNNING,
-                            port = DEFAULT_HTTP_PORT,
+                            port = targetHttpPort,
                             startedAtMillis = now,
                             activeConnections = server.getActiveRequestsCount(),
                             hasActiveTransfers = server.getActiveRequestsCount() > 0,
@@ -575,15 +581,16 @@ object ServerManager {
                     )
                 }
                 ContinuumHubService.syncLegacyStaticFieldsFromManager(_state.value)
-                ContinuumHubService.recordLog("127.0.0.1", "HTTP", "START", "HTTP Hosting online on :$DEFAULT_HTTP_PORT")
+                ContinuumHubService.recordLog("127.0.0.1", "HTTP", "START", "HTTP Hosting online on :$targetHttpPort")
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to start Ktor HTTP server", e)
                 ktorServerInstance = null
-                val errMsg = e.localizedMessage ?: "Failed to bind HTTP port $DEFAULT_HTTP_PORT"
+                val errMsg = e.localizedMessage ?: "Failed to bind HTTP port $targetHttpPort"
                 _state.update {
                     it.copy(
                         http = it.http.copy(
                             state = ProtocolLifecycleState.ERROR,
+                            port = targetHttpPort,
                             errorMessage = errMsg
                         ),
                         lastGlobalError = "HTTP Error: $errMsg"
@@ -630,12 +637,13 @@ object ServerManager {
                 Log.w(TAG, "Exception while stopping Ktor HTTP server: ${e.message}")
             } finally {
                 ktorServerInstance = null
+                val targetHttpPort = SettingsManager.httpPort.value.coerceIn(1024, 65535)
                 _state.update {
                     it.copy(
                         http = ProtocolServerStatus(
                             protocolName = "HTTP",
                             state = ProtocolLifecycleState.STOPPED,
-                            port = DEFAULT_HTTP_PORT,
+                            port = targetHttpPort,
                             startedAtMillis = 0L,
                             activeConnections = 0,
                             hasActiveTransfers = false,
@@ -1003,6 +1011,59 @@ object ServerManager {
         }
     }
 
+    @Volatile
+    private var preferredIpOverride: String? = null
+
+    data class NetworkInterfaceOption(
+        val label: String,
+        val interfaceName: String,
+        val ipAddress: String
+    )
+
+    fun getAvailableNetworkInterfaces(): List<NetworkInterfaceOption> {
+        val list = mutableListOf<NetworkInterfaceOption>()
+        try {
+            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+            for (intf in interfaces) {
+                if (!intf.isUp || intf.isLoopback) continue
+                val ifName = intf.name.lowercase()
+                for (addr in Collections.list(intf.inetAddresses)) {
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        val ip = addr.hostAddress ?: continue
+                        val friendlyType = when {
+                            ip.startsWith("192.168.43.") || ifName.contains("ap") || ifName.contains("swlan") -> "Hotspot"
+                            ifName.startsWith("wlan") -> "Wi-Fi"
+                            ifName.startsWith("tun") || ifName.startsWith("tailscale") || ifName.startsWith("wg") || ip.startsWith("100.") -> "VPN"
+                            ifName.startsWith("rndis") || ifName.startsWith("usb") || ifName.startsWith("ncm") -> "USB Tether"
+                            ifName.startsWith("eth") -> "Ethernet"
+                            else -> intf.name
+                        }
+                        list.add(
+                            NetworkInterfaceOption(
+                                label = "$friendlyType • $ip",
+                                interfaceName = intf.name,
+                                ipAddress = ip
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error enumerating network interfaces", e)
+        }
+        if (list.isEmpty()) {
+            list.add(NetworkInterfaceOption("Localhost • 127.0.0.1", "lo", "127.0.0.1"))
+        }
+        return list.distinctBy { it.ipAddress }
+    }
+
+    fun selectPreferredIpAddress(ip: String) {
+        preferredIpOverride = ip.takeIf { it.isNotBlank() }
+        val resolved = resolveLocalIpAddress()
+        _state.update { it.copy(ipAddress = resolved) }
+        ContinuumHubService.syncLegacyStaticFieldsFromManager(_state.value)
+    }
+
     fun refreshIpAddress(): String {
         val ip = resolveLocalIpAddress()
         _state.update { it.copy(ipAddress = ip) }
@@ -1011,31 +1072,14 @@ object ServerManager {
     }
 
     fun resolveLocalIpAddress(): String {
-        try {
-            val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
-            for (intf in interfaces) {
-                if (!intf.isUp || intf.isLoopback) continue
-                val addrs = Collections.list(intf.inetAddresses)
-                for (addr in addrs) {
-                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                        val hostAddr = addr.hostAddress ?: continue
-                        if (hostAddr.startsWith("192.168.") || hostAddr.startsWith("10.") || hostAddr.startsWith("172.")) {
-                            return hostAddr
-                        }
-                    }
-                }
-            }
-            for (intf in interfaces) {
-                if (!intf.isUp || intf.isLoopback) continue
-                for (addr in Collections.list(intf.inetAddresses)) {
-                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                        return addr.hostAddress ?: "127.0.0.1"
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting IP address", e)
+        val available = getAvailableNetworkInterfaces()
+        val override = preferredIpOverride
+        if (override != null && available.any { it.ipAddress == override }) {
+            return override
         }
-        return "127.0.0.1"
+        val lanCandidate = available.firstOrNull {
+            it.ipAddress.startsWith("192.168.") || it.ipAddress.startsWith("10.") || it.ipAddress.startsWith("172.")
+        }
+        return lanCandidate?.ipAddress ?: available.firstOrNull()?.ipAddress ?: "127.0.0.1"
     }
 }

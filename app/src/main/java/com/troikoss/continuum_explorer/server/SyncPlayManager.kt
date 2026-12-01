@@ -56,14 +56,15 @@ data class SyncPlayRoomState(
     val lastActor: String = "Host",
     val executeAtServerEpochMs: Long = 0L,
     val scheduleLeadTimeMs: Long = 140L,
+    val requirePasscode: Boolean = false,
     val passcode: String = SyncPlayManager.generatePin(),
-    val allowGuestControl: Boolean = false,
+    val allowGuestControl: Boolean = true,
     val syncHostAudioPlayer: Boolean = true,
     val connectedPeers: List<SyncPlayPeerInfo> = emptyList(),
     val recentEvents: List<String> = emptyList()
 ) {
     val requiresPasscode: Boolean
-        get() = true
+        get() = requirePasscode && passcode.isNotBlank()
 
     /**
      * Computes the live interpolated playback position at [nowEpochMs] taking into account
@@ -93,7 +94,7 @@ data class SyncPlayRoomState(
  *    `PLAY`, `PAUSE`, `SEEK`, or `SPEED`, the server schedules execution at `serverNow + leadTimeMs`
  *    (e.g. 80–160ms ahead, or adaptive to peer RTT). All devices pre-seek during the lead window and
  *    fire playback at the exact same synchronized millisecond.
- * 4. Mandatory Passcode Authentication & Host-Controlled Space (with optional Guest Co-Control).
+ * 4. Optional Passcode Authentication & Host-Controlled Space (with Guest Co-Control).
  */
 object SyncPlayManager {
     private const val TAG = "SyncPlayManager"
@@ -116,7 +117,7 @@ object SyncPlayManager {
         var rttMs: Long = 6L,
         var clockOffsetMs: Long = 0L,
         var isBufferedReady: Boolean = false,
-        var isAuthenticated: Boolean = false,
+        var isAuthenticated: Boolean = true,
         var lastSeenEpochMs: Long = System.currentTimeMillis()
     )
 
@@ -174,13 +175,13 @@ object SyncPlayManager {
 
     /**
      * Starts or updates a SyncPlay session with the selected audio or video file.
-     * Enforces a mandatory room password (generating a 6-digit PIN if blank) so no guest can join without a password.
      */
     fun loadMediaFile(
         context: Context,
         file: File,
         passcode: String = _roomState.value.passcode,
         allowGuestControl: Boolean = _roomState.value.allowGuestControl,
+        requirePasscode: Boolean = _roomState.value.requirePasscode,
         autoStartServer: Boolean = true
     ) {
         if (!file.exists() || !file.isFile) return
@@ -196,12 +197,13 @@ object SyncPlayManager {
 
         val serverSnapshot = ServerManager.state.value
         if (autoStartServer && !serverSnapshot.isCastingRunning) {
-            if (!serverSnapshot.isFtpRunning || !serverSnapshot.isHttpTransportRunning) {
-                ServerManager.startCoordinated(context, startHttp = true, startFtp = true)
+            if (!serverSnapshot.isHttpTransportRunning) {
+                ServerManager.startHttpServer(context)
             }
         }
 
-        val eventMsg = "${timeStamp()} Host loaded \"${file.name}\" (${formatBytes(file.length())}) • PIN Protected"
+        val securityTag = if (requirePasscode) "PIN Protected" else "Open LAN Room"
+        val eventMsg = "${timeStamp()} Host loaded \"${file.name}\" (${formatBytes(file.length())}) • $securityTag"
         _roomState.update { current ->
             current.copy(
                 isActive = true,
@@ -216,6 +218,7 @@ object SyncPlayManager {
                 lastAction = "LOAD",
                 lastActor = "Host",
                 executeAtServerEpochMs = now + current.scheduleLeadTimeMs,
+                requirePasscode = requirePasscode,
                 passcode = effectivePasscode,
                 allowGuestControl = allowGuestControl,
                 recentEvents = (listOf(eventMsg) + current.recentEvents).take(25)
@@ -253,22 +256,28 @@ object SyncPlayManager {
     }
 
     fun updateRoomSecurity(
-        passcode: String,
-        allowGuestControl: Boolean,
+        passcode: String = _roomState.value.passcode,
+        allowGuestControl: Boolean = _roomState.value.allowGuestControl,
+        requirePasscode: Boolean = _roomState.value.requirePasscode,
         scheduleLeadTimeMs: Long = _roomState.value.scheduleLeadTimeMs,
         syncHostAudioPlayer: Boolean = _roomState.value.syncHostAudioPlayer
     ) {
         val cleanPass = passcode.trim().ifBlank {
             _roomState.value.passcode.ifBlank { generatePin() }
         }
-        val passChanged = cleanPass != _roomState.value.passcode
-        if (passChanged) {
+        val passChanged = cleanPass != _roomState.value.passcode || (requirePasscode && !_roomState.value.requirePasscode)
+        if (!requirePasscode) {
+            wsPeers.values.forEach { peer ->
+                peer.isAuthenticated = true
+            }
+        } else if (passChanged) {
             wsPeers.values.forEach { peer ->
                 peer.isAuthenticated = false
             }
         }
         _roomState.update { current ->
             current.copy(
+                requirePasscode = requirePasscode,
                 passcode = cleanPass,
                 allowGuestControl = allowGuestControl,
                 scheduleLeadTimeMs = scheduleLeadTimeMs.coerceIn(10L, 1000L),
@@ -442,13 +451,13 @@ object SyncPlayManager {
         session: WebSocketSession,
         appContext: Context
     ) {
-        val currentPass = _roomState.value.passcode
+        val needsPass = _roomState.value.requiresPasscode
         val peer = ConnectedWsPeer(
             peerId = peerId,
             displayName = initialName.ifBlank { "Peer-${peerId.takeLast(4)}" },
             clientIp = clientIp,
             session = session,
-            isAuthenticated = currentPass.isEmpty()
+            isAuthenticated = !needsPass
         )
         wsPeers[peerId] = peer
         addEvent("${timeStamp()} ${peer.displayName} ($clientIp) joined SyncPlay room")
@@ -518,8 +527,8 @@ object SyncPlayManager {
                     if (name.isNotBlank()) {
                         peer.displayName = name.take(28)
                     }
-                    val roomPass = _roomState.value.passcode
-                    val ok = roomPass.isEmpty() || code == roomPass
+                    val s = _roomState.value
+                    val ok = !s.requiresPasscode || code == s.passcode
                     peer.isAuthenticated = ok
                     syncPeersToState()
 
@@ -548,12 +557,12 @@ object SyncPlayManager {
                     val speed = if (obj.has("speed")) obj.optDouble("speed", 1.0).toFloat() else null
                     val pass = obj.optString("passcode", "").trim()
 
-                    val roomPass = _roomState.value.passcode
-                    if (roomPass.isNotEmpty() && pass == roomPass) {
+                    val s = _roomState.value
+                    if (!s.requiresPasscode || (s.passcode.isNotEmpty() && pass == s.passcode)) {
                         peer.isAuthenticated = true
                     }
 
-                    if (!_roomState.value.allowGuestControl) {
+                    if (!s.allowGuestControl) {
                         val err = JSONObject().apply {
                             put("type", "ERROR")
                             put("message", "Host has disabled guest playback control.")
@@ -562,7 +571,7 @@ object SyncPlayManager {
                         return
                     }
 
-                    if (roomPass.isNotEmpty() && !peer.isAuthenticated) {
+                    if (s.requiresPasscode && !peer.isAuthenticated) {
                         val err = JSONObject().apply {
                             put("type", "ERROR")
                             put("message", "Enter the room passcode first to control group playback.")
@@ -577,7 +586,7 @@ object SyncPlayManager {
                         targetPositionMs = targetPos,
                         speed = speed,
                         actorName = peer.displayName,
-                        providedPasscode = if (peer.isAuthenticated) roomPass else pass
+                        providedPasscode = if (peer.isAuthenticated) s.passcode else pass
                     )
                 }
             }
@@ -600,7 +609,7 @@ object SyncPlayManager {
     private fun buildStateJsonInternal(eventType: String = "STATE", forPeer: ConnectedWsPeer? = null): JSONObject {
         val s = _roomState.value
         val now = System.currentTimeMillis()
-        val isPeerAuthed = forPeer == null || forPeer.isAuthenticated
+        val isPeerAuthed = !s.requiresPasscode || forPeer == null || forPeer.isAuthenticated
         return JSONObject().apply {
             put("type", eventType)
             put("serverEpochMs", now)
@@ -625,10 +634,10 @@ object SyncPlayManager {
             put("lastActor", s.lastActor)
             put("executeAtServerEpochMs", s.executeAtServerEpochMs)
             put("scheduleLeadTimeMs", s.scheduleLeadTimeMs)
-            put("requiresPasscode", true)
+            put("requiresPasscode", s.requiresPasscode)
             put("allowGuestControl", s.allowGuestControl)
             if (forPeer != null) {
-                put("authenticated", forPeer.isAuthenticated)
+                put("authenticated", isPeerAuthed)
                 put("peerId", forPeer.peerId)
             }
 

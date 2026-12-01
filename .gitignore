@@ -26,14 +26,14 @@ assets/aistudio/
 
 # Keystores and private signing credentials
 *.keystore
-*.keystore.base64
 *.jks
 *.p12
 *.key
 *.pem
 my-upload-key.jks
 debug.keystore
-debug.keystore.base64
+!debug.keystore.base64
+!.github/signing/ci-signing-key.base64
 
 # Compiled binaries and packages
 *.apk

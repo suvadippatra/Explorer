@@ -1,7 +1,9 @@
 package com.troikoss.continuum_explorer.ui.components.hosting
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,8 +29,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -39,9 +43,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -78,7 +84,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Ultra-Clean Tonal Flat Material 3 QR Popup Dialog for Host QR, Receiver QR, Web Cast QR,
- * FTP QR, and HTTP QR sharing.
+ * FTP QR, SyncPlay QR, Screen Share QR, and HTTP QR sharing.
+ * Includes direct **Copy**, **Open URL**, and **Close** buttons.
  */
 @Composable
 fun QrDisplayPopupDialog(
@@ -92,15 +99,27 @@ fun QrDisplayPopupDialog(
     val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
 
+    val openableUrl = remember(displayAddress, qrContent) {
+        val candidate = displayAddress.trim()
+        when {
+            candidate.startsWith("http://", ignoreCase = true) ||
+                candidate.startsWith("https://", ignoreCase = true) ||
+                candidate.startsWith("ftp://", ignoreCase = true) -> candidate
+            qrContent.startsWith("http://", ignoreCase = true) ||
+                qrContent.startsWith("https://", ignoreCase = true) -> qrContent.trim()
+            else -> null
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .widthIn(max = 380.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 390.dp),
+            shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerHigh,
             tonalElevation = 0.dp
         ) {
@@ -117,7 +136,7 @@ fun QrDisplayPopupDialog(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -136,7 +155,7 @@ fun QrDisplayPopupDialog(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     color = cs.surfaceContainerLowest
                 ) {
                     Box(modifier = Modifier.padding(14.dp)) {
@@ -149,13 +168,13 @@ fun QrDisplayPopupDialog(
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainer
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -164,14 +183,14 @@ fun QrDisplayPopupDialog(
                             style = MaterialTheme.typography.bodyMedium,
                             fontFamily = FontFamily.Monospace,
                             color = cs.primary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
                             onClick = {
                                 clipboard.setText(AnnotatedString(displayAddress))
-                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Copied: $displayAddress", Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.testTag("qr_copy_button")
                         ) {
@@ -186,15 +205,67 @@ fun QrDisplayPopupDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilledTonalButton(
-                        onClick = onDismiss,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(displayAddress))
+                            Toast.makeText(context, "Copied: $displayAddress", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = CircleShape,
                         modifier = Modifier
-                            .height(48.dp)
-                            .testTag("qr_close_button")
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("qr_popup_copy_action_button")
                     ) {
-                        Text("Close")
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    if (openableUrl != null) {
+                        Button(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(openableUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Could not open URL: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .height(44.dp)
+                                .testTag("qr_open_url_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open URL", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    } else {
+                        Button(
+                            onClick = onDismiss,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("qr_close_button")
+                        ) {
+                            Text("Close", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -245,7 +316,7 @@ fun QrScannerModalDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 440.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(28.dp),
             color = cs.surfaceContainerHigh,
             tonalElevation = 0.dp
         ) {
@@ -261,7 +332,7 @@ fun QrScannerModalDialog(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -317,11 +388,12 @@ fun QrScannerModalDialog(
                             )
                             FilledTonalButton(
                                 onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                                shape = CircleShape,
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .height(44.dp)
                                     .testTag("qr_grant_camera_button")
                             ) {
-                                Text("Enable Camera")
+                                Text("Enable Camera", fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -332,7 +404,7 @@ fun QrScannerModalDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TextField(
                         value = manualAddress,
                         onValueChange = { manualAddress = it },
                         singleLine = true,
@@ -342,6 +414,13 @@ fun QrScannerModalDialog(
                                 fontFamily = FontFamily.Monospace
                             )
                         },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = cs.surfaceContainerLowest,
+                            unfocusedContainerColor = cs.surfaceContainerLowest,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("qr_manual_ip_input")
@@ -354,11 +433,12 @@ fun QrScannerModalDialog(
                             }
                         },
                         enabled = manualAddress.isNotBlank(),
+                        shape = CircleShape,
                         modifier = Modifier
-                            .height(52.dp)
+                            .height(48.dp)
                             .testTag("qr_manual_connect_button")
                     ) {
-                        Text("Connect")
+                        Text("Connect", fontWeight = FontWeight.Bold)
                     }
                 }
             }

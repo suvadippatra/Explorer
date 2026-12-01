@@ -10,7 +10,7 @@ import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
-import io.ktor.server.netty.Netty
+import io.ktor.server.cio.CIO
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.receiveText
@@ -261,7 +261,7 @@ object OmniOSPairingManager {
 
             for (candidatePort in DEFAULT_RECEIVER_LISTENER_PORT..(DEFAULT_RECEIVER_LISTENER_PORT + 8)) {
                 try {
-                    val server = embeddedServer(Netty, port = candidatePort, host = "0.0.0.0") {
+                    val server = embeddedServer(CIO, port = candidatePort, host = "0.0.0.0") {
                         install(CORS) {
                             anyHost()
                             allowMethod(HttpMethod.Get)

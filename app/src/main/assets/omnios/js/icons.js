@@ -399,6 +399,24 @@ window.OmniOS = window.OmniOS || {};
 
   // ---------- 5. My Suite Mini-Apps & OmniOS Media/SyncPlay Shared Bespoke Icons ----------
   const SUITE_SHARED_ICONS = {
+    office_viewer: () => svgWrap(`
+      <defs><linearGradient id="s_off" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#F97316"/><stop offset="1" stop-color="#2563EB"/></linearGradient></defs>
+      <rect x="2" y="2" width="44" height="44" rx="11" fill="url(#s_off)"/>
+      <rect x="10" y="11" width="28" height="20" rx="3.5" fill="#FFFFFF"/>
+      <rect x="14" y="15" width="11" height="3" rx="1.5" fill="#EA580C"/>
+      <rect x="14" y="20" width="18" height="2.2" rx="1.1" fill="#64748B"/>
+      <rect x="14" y="24" width="14" height="2.2" rx="1.1" fill="#94A3B8"/>
+      <path d="M18 35H30M24 31V35" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round"/>
+    `),
+    browser: () => svgWrap(`
+      <defs><linearGradient id="s_brw" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#38BDF8"/><stop offset="1" stop-color="#2563EB"/></linearGradient></defs>
+      <rect x="2" y="2" width="44" height="44" rx="11" fill="url(#s_brw)"/>
+      <circle cx="24" cy="24" r="14" stroke="#FFFFFF" stroke-width="2.4"/>
+      <ellipse cx="24" cy="24" rx="6.5" ry="14" stroke="#BAE6FD" stroke-width="2"/>
+      <line x1="10" y1="24" x2="38" y2="24" stroke="#FFFFFF" stroke-width="2"/>
+      <line x1="12" y1="18" x2="36" y2="18" stroke="#BAE6FD" stroke-width="1.6"/>
+      <line x1="12" y1="30" x2="36" y2="30" stroke="#BAE6FD" stroke-width="1.6"/>
+    `),
     markdown_studio: () => svgWrap(`
       <defs><linearGradient id="s_md" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#6366F1"/><stop offset="1" stop-color="#4338CA"/></linearGradient></defs>
       <rect x="2" y="2" width="44" height="44" rx="11" fill="url(#s_md)"/>

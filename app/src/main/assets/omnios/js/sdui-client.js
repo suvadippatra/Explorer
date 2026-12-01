@@ -11,6 +11,8 @@ window.OmniOS = window.OmniOS || {};
 
   const OMNIOS_APP_CATALOG = [
     { id: 'files', name: 'File Manager', desktop: true },
+    { id: 'office_viewer', name: 'Office & Slides', desktop: true },
+    { id: 'browser', name: 'Web Browser', desktop: true },
     { id: 'markdown_studio', name: 'Markdown Studio', desktop: true },
     { id: 'code_studio', name: 'Code Studio', desktop: true },
     { id: 'table_studio', name: 'Table Studio', desktop: true },
@@ -19,7 +21,7 @@ window.OmniOS = window.OmniOS || {};
     { id: 'syncplay', name: 'SyncPlay', desktop: true },
     { id: 'video', name: 'Video Player', desktop: false },
     { id: 'music', name: 'Music', desktop: false },
-    { id: 'pdf', name: 'PDF Reader', desktop: false },
+    { id: 'pdf', name: 'PDF Reader', desktop: true },
     { id: 'terminal', name: 'Terminal', desktop: false },
     { id: 'sysmon', name: 'System Monitor', desktop: true },
     { id: 'settings', name: 'Settings', desktop: true }
@@ -286,11 +288,13 @@ window.OmniOS = window.OmniOS || {};
       const params = new URLSearchParams(window.location.search);
       const token = params.get('token') || '';
       const deviceName = params.get('name') || '';
+      const modeParam = params.get('mode') || '';
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const host = window.location.host || 'localhost:8080';
       const qs = new URLSearchParams();
       if (token) qs.set('token', token);
       if (deviceName) qs.set('name', deviceName);
+      if (modeParam) qs.set('mode', modeParam);
       const querySuffix = qs.toString() ? `?${qs.toString()}` : '';
       const wsUrl = `${protocol}//${host}/ws/sdui${querySuffix}`;
 
@@ -400,9 +404,67 @@ window.OmniOS = window.OmniOS || {};
           this.updateRttBadge();
           break;
 
+        case OmniOSProtocol.OPCODES.BOOT_ACTIVATE:
+          OmniOS.BootController?.triggerBootActivation?.();
+          break;
+
+        case OmniOSProtocol.OPCODES.REMOTE_INPUT_EVENT:
+          OmniOS.RemoteInputSynthesizer?.handleInput?.(this, msg.input);
+          break;
+
         default:
           break;
       }
+    }
+
+    withAuth(url) {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('token') || '';
+      if (!token) return url;
+      const sep = url.includes('?') ? '&' : '?';
+      return `${url}${sep}token=${encodeURIComponent(token)}`;
+    }
+
+    openApp(appId) {
+      this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'open', appId });
+    }
+
+    sendWindowAction(payload) {
+      if (payload && payload.action === 'open_shared_file') {
+        this.send(OmniOSProtocol.OPCODES.APP_ACTION, {
+          winId: '',
+          appId: 'files',
+          action: 'open_shared_file',
+          path: payload.path
+        });
+        return;
+      }
+      this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, payload);
+    }
+
+    get adminConfig() {
+      return this.serverState.adminConfig;
+    }
+
+    get activeWinId() {
+      const focused = Object.entries(this.serverState.windows).find(([, w]) => w.isFocused && !w.isMinimized);
+      return focused ? focused[0] : null;
+    }
+
+    set activeWinId(val) {
+      // Managed via sendWindowAction({ action: 'focus', winId })
+    }
+
+    get isDragging() {
+      return Boolean(this.windowDragState && this.windowDragState.mode === 'move');
+    }
+
+    get isResizing() {
+      return Boolean(this.windowDragState && this.windowDragState.mode === 'resize');
+    }
+
+    startWindowResize(e, winId, winEl) {
+      this.startWindowDrag(e, winId, winEl, 'resize');
     }
 
     updateRttBadge() {
@@ -420,6 +482,9 @@ window.OmniOS = window.OmniOS || {};
       if (state.adminConfig) {
         this.applyAdminConfig(state.adminConfig);
       }
+      if (state.bootActivated !== undefined) {
+        OmniOS.BootController?.syncBootState?.(Boolean(state.bootActivated));
+      }
       this.renderDock();
       this.renderLauncher();
       this.renderWindows();
@@ -430,14 +495,19 @@ window.OmniOS = window.OmniOS || {};
 
     applyStateDelta(delta) {
       if (!Array.isArray(delta)) return;
+      let windowCountChanged = false;
 
       for (const patch of delta) {
         const { type, entity, id, data } = patch;
         if (entity === 'window') {
+          if (type === 'add') {
+            windowCountChanged = true;
+          }
           if (type === 'add' || type === 'update') {
             this.serverState.windows[id] = { ...(this.serverState.windows[id] || {}), ...data };
             this.patchWindowDom(id, this.serverState.windows[id]);
           } else if (type === 'remove') {
+            windowCountChanged = true;
             delete this.serverState.windows[id];
             this.removeWindowDom(id);
           }
@@ -459,7 +529,11 @@ window.OmniOS = window.OmniOS || {};
         }
       }
 
-      this.updateDockRunningIndicators();
+      if (windowCountChanged) {
+        this.renderDock();
+      } else {
+        this.updateDockRunningIndicators();
+      }
     }
 
     applyAdminConfig(config) {
@@ -487,6 +561,16 @@ window.OmniOS = window.OmniOS || {};
       if (this.serverState.adminConfig.animationDuration !== undefined) {
         document.documentElement.style.setProperty('--anim-duration', `${this.serverState.adminConfig.animationDuration}ms`);
         document.documentElement.style.setProperty('--os-anim-duration', `${this.serverState.adminConfig.animationDuration}ms`);
+      }
+
+      if (this.serverState.adminConfig.textScalePercent !== undefined) {
+        const fontScale = Math.max(0.8, Math.min(1.6, (this.serverState.adminConfig.textScalePercent || 100) / 100));
+        document.documentElement.style.setProperty('--omnios-font-scale', String(fontScale));
+      }
+
+      if (this.serverState.adminConfig.uiDensityPercent !== undefined) {
+        const uiScale = Math.max(0.85, Math.min(1.5, (this.serverState.adminConfig.uiDensityPercent || 100) / 100));
+        document.documentElement.style.setProperty('--omnios-ui-scale', String(uiScale));
       }
 
       if (this.serverState.adminConfig.brightness !== undefined) {
@@ -615,13 +699,11 @@ window.OmniOS = window.OmniOS || {};
       const titlebar = el.querySelector('.win-header');
       titlebar?.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.win-ctrl')) return;
-        if (el.classList.contains('maximized')) return;
         e.preventDefault();
         this.startWindowDrag(e, winId, el, 'move');
       });
 
       el.querySelector('.resize-handle')?.addEventListener('pointerdown', (e) => {
-        if (el.classList.contains('maximized')) return;
         e.preventDefault();
         e.stopPropagation();
         this.startWindowDrag(e, winId, el, 'resize');
@@ -647,13 +729,35 @@ window.OmniOS = window.OmniOS || {};
       }
     }
 
-    startWindowDrag(e, winId, winEl, mode) {
+    startWindowDrag(e, winId, winEl, mode = 'move') {
+      const winState = this.serverState.windows[winId];
+      if (mode === 'move' && (winEl.classList.contains('maximized') || (winState && winState.snapZone))) {
+        const restoreW = (winState && winState.preSnapWidth) || 740;
+        const restoreH = (winState && winState.preSnapHeight) || 500;
+        const centeredX = Math.max(0, Math.round(e.clientX - restoreW / 2));
+        const centeredY = Math.max(0, Math.round(e.clientY - 18));
+        winEl.classList.remove('maximized');
+        winEl.style.width = `${restoreW}px`;
+        winEl.style.height = `${restoreH}px`;
+        winEl.style.left = `${centeredX}px`;
+        winEl.style.top = `${centeredY}px`;
+        if (winState) {
+          winState.isMaximized = false;
+          winState.snapZone = null;
+        }
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+          action: 'snap',
+          winId,
+          zone: 'unsnap'
+        });
+      }
       const rect = winEl.getBoundingClientRect();
       this.windowDragState = {
         winId, winEl, mode,
         startX: e.clientX, startY: e.clientY,
         initialX: rect.left, initialY: rect.top,
         initialW: rect.width, initialH: rect.height,
+        snapTarget: null,
         lastSent: 0
       };
       winEl.classList.add('dragging');
@@ -672,6 +776,13 @@ window.OmniOS = window.OmniOS || {};
         const newY = Math.max(minTop, s.initialY + dy);
         s.winEl.style.left = `${newX}px`;
         s.winEl.style.top = `${newY}px`;
+
+        // Evaluate edge and quadrant snap target
+        if (OmniOS.SnapHelper) {
+          s.snapTarget = OmniOS.SnapHelper.computeSnapTarget(e.clientX, e.clientY, this.serverState.adminConfig.theme);
+          OmniOS.SnapHelper.updateSnapOverlay(s.snapTarget);
+        }
+
         if (now - s.lastSent > 33) {
           s.lastSent = now;
           this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'move', winId: s.winId, x: Math.round(newX), y: Math.round(newY) });
@@ -692,6 +803,31 @@ window.OmniOS = window.OmniOS || {};
       if (!this.windowDragState) return;
       const s = this.windowDragState;
       s.winEl.classList.remove('dragging');
+
+      if (OmniOS.SnapHelper) {
+        OmniOS.SnapHelper.updateSnapOverlay(null);
+      }
+
+      if (s.mode === 'move' && s.snapTarget) {
+        const snap = s.snapTarget;
+        s.winEl.style.left = `${snap.x}px`;
+        s.winEl.style.top = `${snap.y}px`;
+        s.winEl.style.width = `${snap.width}px`;
+        s.winEl.style.height = `${snap.height}px`;
+        s.winEl.classList.toggle('maximized', snap.zone === 'maximize');
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+          action: 'snap',
+          winId: s.winId,
+          zone: snap.zone,
+          x: Math.round(snap.x),
+          y: Math.round(snap.y),
+          width: Math.round(snap.width),
+          height: Math.round(snap.height)
+        });
+        this.windowDragState = null;
+        return;
+      }
+
       const rect = s.winEl.getBoundingClientRect();
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
         action: s.mode === 'move' ? 'move' : 'resize',
@@ -713,6 +849,16 @@ window.OmniOS = window.OmniOS || {};
 
       switch (appId) {
         case 'files': this.renderFileManagerApp(winId, container, appData); break;
+        case 'office_viewer':
+          if (OmniOS.AppRenderers?.renderOfficeViewer) {
+            OmniOS.AppRenderers.renderOfficeViewer(this, winId, container, appData);
+          }
+          break;
+        case 'browser':
+          if (OmniOS.AppRenderers?.renderBrowserApp) {
+            OmniOS.AppRenderers.renderBrowserApp(this, winId, container, appData);
+          }
+          break;
         case 'markdown_studio': this.renderMarkdownStudioApp(winId, container, appData); break;
         case 'code_studio': this.renderCodeStudioApp(winId, container, appData); break;
         case 'table_studio': this.renderTableStudioApp(winId, container, appData); break;
@@ -721,7 +867,13 @@ window.OmniOS = window.OmniOS || {};
         case 'syncplay': this.renderSyncPlayApp(winId, container, appData); break;
         case 'video': this.renderVideoPlayerApp(winId, container, appData); break;
         case 'music': this.renderAudioPlayerApp(winId, container, appData); break;
-        case 'pdf': this.renderPdfViewerApp(winId, container, appData); break;
+        case 'pdf':
+          if (OmniOS.AppRenderers?.renderPdfCurlViewer) {
+            OmniOS.AppRenderers.renderPdfCurlViewer(this, winId, container, appData);
+          } else {
+            this.renderPdfViewerApp(winId, container, appData);
+          }
+          break;
         case 'terminal': this.renderTerminalApp(winId, container, appData); break;
         case 'sysmon': this.renderSystemMonitorApp(winId, container, appData); break;
         case 'settings': this.renderSettingsApp(winId, container, appData); break;
@@ -1575,10 +1727,10 @@ window.OmniOS = window.OmniOS || {};
     renderDock() {
       const dockApps = this.dom.dockApps || document.getElementById('dock-apps');
       if (!dockApps) return;
-      const allowedApps = this.serverState.adminConfig.allowedApps || [];
       const runningAppIds = new Set(Object.values(this.serverState.windows).map(w => w.appId));
 
-      const filtered = OMNIOS_APP_CATALOG.filter(app => allowedApps.includes(app.id) || runningAppIds.has(app.id));
+      // Show only currently opened or minimized apps in the taskbar (launcher grid shows all allowed apps)
+      const filtered = OMNIOS_APP_CATALOG.filter(app => runningAppIds.has(app.id));
 
       dockApps.innerHTML = filtered.map(app => `
         <button class="dock-item" data-app-id="${app.id}" title="${this.escapeAttr(app.name)}">

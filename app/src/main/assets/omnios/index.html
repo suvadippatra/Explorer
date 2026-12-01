@@ -39,6 +39,48 @@
   <!-- 3. Host Touch Lock Barrier (pointer-events: none unless Host Admin disables touch) -->
   <div id="omnios-touch-plane"></div>
 
+  <!-- 3b. Interactive Remote Boot Stage (3-Dots Waiting -> 4-Dots Assistant -> Samsung DeX Horizontal Light Sweep) -->
+  <div id="omnios-boot-stage" class="boot-stage hidden">
+    <!-- Stage 1: 3-Dots Dancing False Loading Waiting for Host Touchpad -->
+    <div id="boot-phase-3dots" class="boot-phase">
+      <div class="three-dots-dance">
+        <span class="dance-dot d1"></span>
+        <span class="dance-dot d2"></span>
+        <span class="dance-dot d3"></span>
+      </div>
+      <div class="boot-waiting-caption">Touch the host touchpad to start</div>
+    </div>
+
+    <!-- Stage 2: 4-Dot Google Assistant Dancing Animation -->
+    <div id="boot-phase-4dots" class="boot-phase hidden">
+      <div class="four-dots-assistant">
+        <span class="asst-dot a-blue"></span>
+        <span class="asst-dot a-red"></span>
+        <span class="asst-dot a-yellow"></span>
+        <span class="asst-dot a-green"></span>
+      </div>
+    </div>
+
+    <!-- Stage 3: Samsung DeX Glowing Horizontal Light Sweep Animation -->
+    <div id="boot-phase-dex" class="boot-phase hidden">
+      <div class="dex-logo-stage">
+        <div class="dex-light-sweep"></div>
+        <div class="dex-wordmark" aria-label="DeX">
+          <span class="dex-letter dex-cap-d">D</span><span class="dex-letter dex-low-e">e</span><span class="dex-letter dex-cap-x">X</span>
+        </div>
+        <div class="dex-ambient-halo"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3c. 60fps Virtual Hardware Cursor for Remote Touchpad Control -->
+  <div id="omnios-virtual-cursor" class="virtual-cursor hidden">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+      <path d="M4 2L20 11.5L12.2 13.4L9.2 21L4 2Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>
+    <div class="virtual-cursor-ripple"></div>
+  </div>
+
   <!-- 4. Global Top Bar (Displayed in macOS & Linux themes; hidden in DeX & Windows themes) -->
   <header id="topbar" class="top-bar">
     <div class="top-bar-left">
@@ -83,6 +125,7 @@
   <!-- 5. Desktop Stage & Windows Layer -->
   <div id="desktop" class="desktop" tabindex="0">
     <div id="desktop-icons" class="desktop-icons"></div>
+    <div id="snap-preview-overlay" class="snap-preview-overlay hidden"></div>
     <div id="window-container" class="windows-layer"></div>
   </div>
 
@@ -159,6 +202,7 @@
   <script src="js/icons.js"></script>
   <script src="js/themes.js"></script>
   <script src="js/touch-controller.js"></script>
+  <script src="js/omnios-features.js"></script>
   <script src="js/sdui-client.js"></script>
 </body>
 </html>

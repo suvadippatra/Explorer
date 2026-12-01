@@ -1,6 +1,10 @@
 package com.troikoss.continuum_explorer.ui.components.hosting
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,30 +16,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -43,20 +56,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore
 import com.troikoss.continuum_explorer.server.omnios.OmniOSAppCatalog
-import com.troikoss.continuum_explorer.server.omnios.OmniOSAppDescriptor
-import com.troikoss.continuum_explorer.server.omnios.OmniOSAudioRoute
-import com.troikoss.continuum_explorer.server.omnios.OmniOSAudioRoutingManager
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
 import java.io.File
-import kotlin.math.roundToInt
 
 /**
- * Ultra-Clean Tonal Flat Material 3 Host Admin Inspector for OmniOS Casting.
- *
- * Controls:
- * - My Suite Mini-Apps & Core OmniOS App Whitelist (pushed live over WebSocket)
- * - Shared Downloadable Files / Folders sandbox
- * - Touch Input Gate, Tri-Route Audio, Software Display Brightness, DE Theme, Dark Mode,
- *   and Client Settings Tab Visibility.
+ * Right Stage for Tab 2 (**Casting / OmniOS**):
+ * **Actual OmniOS Desktop Workspace & Admin Console** with 3 organized workspace views:
+ * - Tab 0: **Workspace Apps** (Allowed My Suite Mini-Apps & OmniOS Core Desktop Apps)
+ * - Tab 1: **Cast Shared Files** (Files & Folders downloadable by connected OmniOS clients)
+ * - Tab 2: **Display & Governance** (Desktop Theme, Dark Mode, Brightness, Audio Routing, Touch Input & Host Approval)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -65,355 +74,461 @@ fun HostingAdminInspector(
     onAddSharedFolder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val admin by OmniOSAdminConfigStore.settings.collectAsState()
-    val audioState by OmniOSAudioRoutingManager.audioState.collectAsState()
     val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+    val settings by OmniOSAdminConfigStore.settings.collectAsState()
 
-    Column(
+    var activeSection by remember { mutableIntStateOf(0) }
+
+    val suiteApps = OmniOSAppCatalog.mySuiteApps
+    val coreApps = OmniOSAppCatalog.coreApps
+    val allAppsCount = OmniOSAppCatalog.allApps.size
+
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        shape = RoundedCornerShape(20.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.25f))
     ) {
-        // --- 1. MY SUITE MINI-APPS WHITELIST ---
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = cs.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "My Suite Apps",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface
-                    )
-                    Text(
-                        text = "${OmniOSAppCatalog.mySuiteApps.count { it.id in admin.allowedApps }}/${OmniOSAppCatalog.mySuiteApps.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = cs.primary
-                    )
-                }
-
-                OmniOSAppCatalog.mySuiteApps.forEach { app ->
-                    AdminAppWhitelistRow(
-                        app = app,
-                        checked = app.id in admin.allowedApps,
-                        onCheckedChange = { OmniOSAdminConfigStore.setAppAllowed(app.id, it) }
-                    )
-                }
-            }
-        }
-
-        // --- 2. OMNIOS CORE APPS WHITELIST ---
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = cs.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Desktop Apps",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface
-                    )
-                    Text(
-                        text = "${OmniOSAppCatalog.coreApps.count { it.id in admin.allowedApps }}/${OmniOSAppCatalog.coreApps.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = cs.primary
-                    )
-                }
-
-                OmniOSAppCatalog.coreApps.forEach { app ->
-                    AdminAppWhitelistRow(
-                        app = app,
-                        checked = app.id in admin.allowedApps,
-                        onCheckedChange = { OmniOSAdminConfigStore.setAppAllowed(app.id, it) }
-                    )
-                }
-            }
-        }
-
-        // --- 3. SHARED FILES ACCESS FOR RECEIVER DOWNLOADS ---
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = cs.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Shared Files",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface
-                    )
-                    if (admin.sharedCastPaths.isNotEmpty()) {
-                        TextButton(
-                            onClick = { OmniOSAdminConfigStore.clearSharedPaths() },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.testTag("admin_clear_shared_files")
-                        ) {
-                            Text("Clear", style = MaterialTheme.typography.labelSmall, color = cs.error)
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onAddSharedFile,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("admin_add_shared_file_button")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("File", maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = onAddSharedFolder,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("admin_add_shared_folder_button")
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Folder", maxLines = 1)
-                    }
-                }
-
-                if (admin.sharedCastPaths.isEmpty()) {
-                    Text(
-                        text = "No files shared",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        admin.sharedCastPaths.forEach { path ->
-                            val f = File(path)
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = cs.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (f.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                                        contentDescription = null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = f.name.ifBlank { path },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = { OmniOSAdminConfigStore.removeSharedPath(path) },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Remove shared path",
-                                            tint = cs.onSurfaceVariant,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // --- 4. GOVERNANCE & DISPLAY CALIBRATION ---
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = cs.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            // Workspace Header & Segmented Section Pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Display & Input",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface
+                    text = "Workspace",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    maxLines = 1
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = CircleShape,
+                    color = cs.primaryContainer
                 ) {
                     Text(
-                        text = "Touch Input",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurface
-                    )
-                    Switch(
-                        checked = admin.touchInputEnabled,
-                        onCheckedChange = { OmniOSAdminConfigStore.setTouchInputEnabled(it) },
-                        modifier = Modifier.testTag("admin_touch_input_switch")
+                        text = "${settings.allowedApps.size}/$allAppsCount Apps",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        maxLines = 1
                     )
                 }
+            }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Dark Mode",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurface
-                    )
-                    Switch(
-                        checked = admin.darkMode,
-                        onCheckedChange = { OmniOSAdminConfigStore.setDarkMode(it) },
-                        modifier = Modifier.testTag("admin_dark_mode_switch")
-                    )
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AdminTabPill(
+                    label = "Apps",
+                    selected = activeSection == 0,
+                    onClick = { activeSection = 0 },
+                    tag = "omnios_workspace_tab_apps",
+                    modifier = Modifier.weight(1f)
+                )
+                AdminTabPill(
+                    label = "Files (${settings.sharedCastPaths.size})",
+                    selected = activeSection == 1,
+                    onClick = { activeSection = 1 },
+                    tag = "omnios_workspace_tab_files",
+                    modifier = Modifier.weight(1f)
+                )
+                AdminTabPill(
+                    label = "Display",
+                    selected = activeSection == 2,
+                    onClick = { activeSection = 2 },
+                    tag = "omnios_workspace_tab_settings",
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-                HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.35f))
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Brightness", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "${admin.brightness}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = cs.primary
-                        )
-                    }
-                    Slider(
-                        value = admin.brightness.toFloat(),
-                        onValueChange = { OmniOSAdminConfigStore.setBrightness(it.roundToInt()) },
-                        valueRange = 15f..100f,
-                        modifier = Modifier.testTag("admin_brightness_slider")
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            when (activeSection) {
+                0 -> {
+                    // Section 0: Allowed My Suite Mini-Apps + OmniOS Core Desktop Apps
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Audio Route", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            text = audioState.activeOutputLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = cs.onSurfaceVariant
+                            text = "My Suite Mini-Apps",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    OmniOSAdminConfigStore.setAllowedApps(OmniOSAppCatalog.defaultAllowedIds)
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp.scaled(uiScale))
+                            ) {
+                                Text("Enable All", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    OmniOSAdminConfigStore.setAllowedApps(setOf("files"))
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp.scaled(uiScale))
+                            ) {
+                                Text("Minimal", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
-                    Row(
+
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        OmniOSAudioRoute.entries.forEach { route ->
+                        suiteApps.forEach { app ->
+                            val enabled = settings.allowedApps.contains(app.id)
                             FilterChip(
-                                selected = admin.audioRoute.equals(route.id, ignoreCase = true),
-                                onClick = { OmniOSAudioRoutingManager.setRoute(route) },
-                                label = { Text(route.label, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_audio_${route.id}")
+                                selected = enabled,
+                                onClick = { OmniOSAdminConfigStore.setAppAllowed(app.id, !enabled) },
+                                label = {
+                                    Text(
+                                        text = app.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (enabled) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
+
+                    Text(
+                        text = "OmniOS Core Desktop Apps",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        coreApps.forEach { app ->
+                            val enabled = settings.allowedApps.contains(app.id)
+                            FilterChip(
+                                selected = enabled,
+                                onClick = { OmniOSAdminConfigStore.setAppAllowed(app.id, !enabled) },
+                                label = {
+                                    Text(
+                                        text = app.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (enabled) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
                             )
                         }
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Desktop Style", style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                1 -> {
+                    // Section 1: Cast Shared Files & Folders
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(
+                        Text(
+                            text = "Shared Files & Folders for Cast Clients",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = onAddSharedFile,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp.scaled(uiScale))
+                                    .testTag("omnios_add_shared_file_btn")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add File", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = onAddSharedFolder,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(34.dp.scaled(uiScale))
+                                    .testTag("omnios_add_shared_folder_btn")
+                            ) {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    if (settings.sharedCastPaths.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(cs.surfaceContainerHighest.copy(alpha = 0.35f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No files shared with OmniOS clients yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            settings.sharedCastPaths.forEach { path ->
+                                val f = File(path)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cs.surfaceContainerHighest.copy(alpha = 0.5f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (f.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                                                contentDescription = null,
+                                                tint = cs.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = f.name.ifBlank { path },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = cs.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = path,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = cs.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { OmniOSAdminConfigStore.removeSharedPath(path) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "Remove shared path",
+                                                tint = cs.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { OmniOSAdminConfigStore.clearSharedPaths() },
+                                shape = CircleShape,
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Text("Clear All Shared Files", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // Section 2: Display, Desktop Theme, Audio & Security Governance
+                    GovernanceSwitchRow(
+                        label = "Allow Remote Touch & Mouse Input",
+                        checked = settings.touchInputEnabled,
+                        onCheckedChange = { OmniOSAdminConfigStore.setTouchInputEnabled(it) }
+                    )
+
+                    GovernanceSwitchRow(
+                        label = "Require Host Approval on Connect",
+                        checked = settings.requireHostApproval,
+                        onCheckedChange = { OmniOSAdminConfigStore.setRequireHostApproval(it) }
+                    )
+
+                    GovernanceSwitchRow(
+                        label = "OmniOS Desktop Dark Mode",
+                        checked = settings.darkMode,
+                        onCheckedChange = { OmniOSAdminConfigStore.setDarkMode(it) }
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
+
+                    // Desktop Environment Shell Preset Pills
+                    AdminOptionPillRow(
+                        title = "Desktop Shell",
+                        options = listOf(
                             "dex" to "DeX",
                             "macos" to "macOS",
                             "windows" to "Windows",
                             "linux" to "Linux"
-                        ).forEach { (id, label) ->
-                            FilterChip(
-                                selected = admin.theme == id,
-                                onClick = { OmniOSAdminConfigStore.setTheme(id) },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.testTag("admin_theme_$id")
-                            )
-                        }
-                    }
-                }
+                        ),
+                        selectedValue = settings.theme,
+                        onSelect = { OmniOSAdminConfigStore.setTheme(it) }
+                    )
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Client Settings", style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(
-                            "appearance" to "Appearance",
-                            "animation" to "Motion",
-                            "sound" to "Sound",
-                            "storage" to "Storage",
-                            "host" to "Host Info"
-                        ).forEach { (key, label) ->
-                            val enabled = admin.settingsVisibility[key] != false
-                            FilterChip(
-                                selected = enabled,
-                                onClick = { OmniOSAdminConfigStore.setSettingSectionVisible(key, !enabled) },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.testTag("admin_vis_$key")
+                    // Audio Routing Pills
+                    AdminOptionPillRow(
+                        title = "Audio Route",
+                        options = listOf(
+                            "receiver" to "Receiver",
+                            "host" to "Host",
+                            "both" to "Both"
+                        ),
+                        selectedValue = settings.audioRoute,
+                        onSelect = { OmniOSAdminConfigStore.setAudioRoute(it) }
+                    )
+
+                    // Display Brightness Slider
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Remote Display Brightness",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${settings.brightness}%",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
                             )
                         }
+                        Slider(
+                            value = settings.brightness.toFloat(),
+                            onValueChange = { OmniOSAdminConfigStore.setBrightness(it.toInt()) },
+                            valueRange = 15f..100f
+                        )
+                    }
+
+                    // Cast Text Scale Slider (80% - 160%)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Cast Display Text Size",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${settings.textScalePercent}%",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = settings.textScalePercent.toFloat(),
+                            onValueChange = {
+                                OmniOSAdminConfigStore.setTextScalePercent(it.toInt())
+                            },
+                            valueRange = 80f..160f
+                        )
+                    }
+
+                    // Cast UI Density Slider (85% - 150%)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Cast UI Window & Dock Scale",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${settings.uiDensityPercent}%",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = settings.uiDensityPercent.toFloat(),
+                            onValueChange = {
+                                OmniOSAdminConfigStore.setUiDensityPercent(it.toInt())
+                            },
+                            valueRange = 85f..150f
+                        )
+                    }
+
+                    // Touchpad Cursor Speed Slider (50% - 250%)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Touchpad Pointer Speed",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${settings.cursorSpeedPercent}%",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = settings.cursorSpeedPercent.toFloat(),
+                            onValueChange = {
+                                OmniOSAdminConfigStore.setCursorSpeedPercent(it.toInt())
+                            },
+                            valueRange = 50f..250f
+                        )
                     }
                 }
             }
@@ -422,30 +537,122 @@ fun HostingAdminInspector(
 }
 
 @Composable
-private fun AdminAppWhitelistRow(
-    app: OmniOSAppDescriptor,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+private fun AdminTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier
 ) {
+    val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.6f),
+        contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+        modifier = modifier
+            .height(34.dp.scaled(uiScale))
+            .testTag(tag)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun <T> AdminOptionPillRow(
+    title: String,
+    options: List<Pair<T, String>>,
+    selectedValue: T,
+    onSelect: (T) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
-            text = app.name,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.width(88.dp.scaled(uiScale))
         )
-        Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag("admin_app_${app.id}")
-        )
+
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            options.forEach { (value, label) ->
+                val isSelected = value == selectedValue
+                Surface(
+                    onClick = { onSelect(value) },
+                    shape = CircleShape,
+                    color = if (isSelected) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.65f),
+                    contentColor = if (isSelected) cs.onPrimary else cs.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp.scaled(uiScale))
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GovernanceSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surfaceContainerHighest.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
+            )
+        }
     }
 }

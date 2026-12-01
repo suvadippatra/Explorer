@@ -106,6 +106,10 @@ object AudioPlayerManager {
     var sleepTrackCountRemaining by mutableIntStateOf(0)
         private set
     var isVinylArtworkStyle by mutableStateOf(false)
+    var loopPointAMs by mutableStateOf<Long?>(null)
+        private set
+    var loopPointBMs by mutableStateOf<Long?>(null)
+        private set
 
     private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma", "amr")
 
@@ -228,12 +232,20 @@ object AudioPlayerManager {
         progressJob = scope.launch {
             while (isActive) {
                 exoPlayer?.let { player ->
-                    currentPositionMs = player.currentPosition.coerceAtLeast(0L)
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val ptA = loopPointAMs
+                    val ptB = loopPointBMs
+                    if (ptA != null && ptB != null && ptB > ptA && pos >= ptB) {
+                        player.seekTo(ptA)
+                        currentPositionMs = ptA
+                    } else {
+                        currentPositionMs = pos
+                    }
                     if (player.duration > 0) {
                         durationMs = player.duration
                     }
                 }
-                delay(250L)
+                delay(200L)
             }
         }
     }
@@ -274,6 +286,8 @@ object AudioPlayerManager {
         currentTrack = track
         currentPositionMs = 0L
         durationMs = 0L
+        loopPointAMs = null
+        loopPointBMs = null
 
         val player = ensurePlayer(context)
         val uri: Uri? = track.fileRef?.let { Uri.fromFile(it) } ?: track.documentFileRef?.uri
@@ -477,6 +491,28 @@ object AudioPlayerManager {
         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
         val nextIdx = (speeds.indexOfFirst { it == playbackSpeed } + 1) % speeds.size
         setSpeed(speeds[nextIdx])
+    }
+
+    fun toggleAbLoopPoint() {
+        val nowPos = currentPositionMs.coerceAtLeast(0L)
+        when {
+            loopPointAMs == null -> {
+                loopPointAMs = nowPos
+                loopPointBMs = null
+            }
+            loopPointBMs == null -> {
+                if (nowPos > (loopPointAMs ?: 0L) + 500L) {
+                    loopPointBMs = nowPos
+                } else {
+                    loopPointAMs = null
+                    loopPointBMs = null
+                }
+            }
+            else -> {
+                loopPointAMs = null
+                loopPointBMs = null
+            }
+        }
     }
 
     fun stopAndClose() {

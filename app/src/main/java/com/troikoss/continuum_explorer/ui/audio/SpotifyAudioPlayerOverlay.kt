@@ -1180,6 +1180,41 @@ private fun SpotifyControlsBlock(
                 border = null,
                 modifier = Modifier.height(28.dp)
             )
+
+            // A-B Segment Loop Pill
+            val loopA = AudioPlayerManager.loopPointAMs
+            val loopB = AudioPlayerManager.loopPointBMs
+            FilterChip(
+                selected = loopA != null,
+                onClick = { AudioPlayerManager.toggleAbLoopPoint() },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.RepeatOne,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = when {
+                            loopA != null && loopB != null -> "A-B: ${formatAudioTime(loopA)}-${formatAudioTime(loopB)}"
+                            loopA != null -> "A: ${formatAudioTime(loopA)} (Set B)"
+                            else -> "A-B Loop"
+                        },
+                        fontSize = 11.sp
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color(0xFF1DB954).copy(alpha = 0.24f),
+                    selectedLabelColor = Color(0xFF1DB954),
+                    containerColor = Color.White.copy(alpha = 0.08f),
+                    labelColor = Color.White.copy(alpha = 0.8f)
+                ),
+                border = null,
+                modifier = Modifier
+                    .height(28.dp)
+                    .testTag("audio_ab_loop_chip")
+            )
         }
 
         Spacer(Modifier.height(10.dp))

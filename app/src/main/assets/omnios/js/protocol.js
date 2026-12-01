@@ -22,6 +22,7 @@
     TOUCH_UP: 0x03,
     TOUCH_CANCEL: 0x04,
     KEY_EVENT: 0x05,
+    REMOTE_INPUT_EVENT: 0x06,
 
     // Window & SDUI Interaction
     WINDOW_ACTION: 0x10,
@@ -35,6 +36,7 @@
     // Admin Host Policy & Control
     ADMIN_CONFIG: 0x30,
     ADMIN_COMMAND: 0x31,
+    BOOT_ACTIVATE: 0x32,
 
     // Keepalive & Telemetry
     HEARTBEAT: 0x40,

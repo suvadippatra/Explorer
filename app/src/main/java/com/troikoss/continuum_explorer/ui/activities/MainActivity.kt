@@ -50,6 +50,8 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        System.setProperty("log4j2.StatusLogger.level", "OFF")
+        System.setProperty("org.apache.logging.log4j.simplelog.StatusLogger.level", "OFF")
         super.onCreate(savedInstanceState)
 
         // Initialize SettingsManager quickly
@@ -75,6 +77,7 @@ class MainActivity : AppCompatActivity() {
         }
         val shortcutSafUri = intent?.getStringExtra("shortcut_saf_uri")
         val shortcutNetworkId = intent?.getStringExtra("shortcut_network_id")
+        handleOmniOSNotificationIntent(intent)
 
         enableEdgeToEdge()
 
@@ -84,12 +87,15 @@ class MainActivity : AppCompatActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    FileExplorer(
-                        initialPath = shortcutPath,
-                        initialUri = shortcutSafUri,
-                        initialArchiveUri = initialZipUri,
-                        initialNetworkConnectionId = shortcutNetworkId
-                    )
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+                        FileExplorer(
+                            initialPath = shortcutPath,
+                            initialUri = shortcutSafUri,
+                            initialArchiveUri = initialZipUri,
+                            initialNetworkConnectionId = shortcutNetworkId
+                        )
+                        com.troikoss.continuum_explorer.ui.components.hosting.OmniOSRemoteControlOverlays()
+                    }
                 }
             }
         }
@@ -98,6 +104,23 @@ class MainActivity : AppCompatActivity() {
         // main-thread frame drops (`Skipped 35 frames!`) and overlapping permission requests.
         window.decorView.post {
             requestStorageAndNotificationPermissions()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOmniOSNotificationIntent(intent)
+    }
+
+    private fun handleOmniOSNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(com.troikoss.continuum_explorer.server.ContinuumHubService.EXTRA_OPEN_OMNIOS_TOUCHPAD, false)) {
+            com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setTouchpadFullScreenVisible(true)
+        }
+        if (intent.getBooleanExtra(com.troikoss.continuum_explorer.server.ContinuumHubService.EXTRA_OPEN_OMNIOS_PIP, false)) {
+            com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setTouchpadFullScreenVisible(false)
+            com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.setFloatingPipBubbleVisible(true)
         }
     }
 

@@ -1,6 +1,7 @@
 package com.troikoss.continuum_explorer.data.db
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.mutableStateListOf
 import com.troikoss.continuum_explorer.model.UniversalFile
 import com.troikoss.continuum_explorer.utils.toUniversal
@@ -23,20 +24,21 @@ data class SuiteRecentRecord(
     val editorToolId: String,
     val editorToolName: String,
     val activityType: SuiteActivityType,
-    val timestamp: Long
+    val timestamp: Long,
+    val isPinned: Boolean = false
 )
 
 /**
- * Dedicated database for "My Suite" Recent Files.
- * Stores ONLY files explicitly created or edited inside My Suite or Continuum Editors
- * (Markor Text & Code Studio, CSV & Table Studio, PhotoEditor Studio).
- * Never queries device-wide MediaStore recent downloads/screenshots.
+ * Dedicated database for "My Suite" Recent Files, Pinned Files, and Pinned Project Folders.
+ * Stores ONLY files explicitly created, edited, or pinned inside My Suite or Continuum Editors.
  */
 object SuiteRecentDatabase {
     private const val DB_FILE_NAME = "suite_recent_edited_db.json"
-    private const val MAX_RECORDS = 50
+    private const val PINNED_FOLDERS_DB_NAME = "suite_pinned_folders_db.json"
+    private const val MAX_RECORDS = 60
 
     val records = mutableStateListOf<SuiteRecentRecord>()
+    val pinnedFolders = mutableStateListOf<String>()
     private var isInitialized = false
 
     fun init(context: Context) {
@@ -48,40 +50,62 @@ object SuiteRecentDatabase {
     fun reload(context: Context) {
         try {
             val dbFile = File(context.filesDir, DB_FILE_NAME)
-            if (!dbFile.exists()) {
-                records.clear()
-                return
-            }
-            val raw = dbFile.readText()
-            val arr = JSONArray(raw)
-            val parsed = mutableListOf<SuiteRecentRecord>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val path = obj.optString("absolutePath", "")
-                if (path.isBlank()) continue
-                val f = File(path)
-                if (!f.exists() || f.isDirectory) continue
-                parsed.add(
-                    SuiteRecentRecord(
-                        absolutePath = path,
-                        fileName = f.name,
-                        extension = f.extension.lowercase(),
-                        editorToolId = obj.optString("editorToolId", "text_editor"),
-                        editorToolName = obj.optString("editorToolName", "Text & Code Studio"),
-                        activityType = try {
-                            SuiteActivityType.valueOf(obj.optString("activityType", SuiteActivityType.EDITED.name))
-                        } catch (_: Exception) {
-                            SuiteActivityType.EDITED
-                        },
-                        timestamp = obj.optLong("timestamp", f.lastModified())
+            if (dbFile.exists()) {
+                val raw = dbFile.readText()
+                val arr = JSONArray(raw)
+                val parsed = mutableListOf<SuiteRecentRecord>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val path = obj.optString("absolutePath", "")
+                    if (path.isBlank()) continue
+                    val f = File(path)
+                    if (!f.exists() || f.isDirectory) continue
+                    parsed.add(
+                        SuiteRecentRecord(
+                            absolutePath = path,
+                            fileName = f.name,
+                            extension = f.extension.lowercase(),
+                            editorToolId = obj.optString("editorToolId", resolveEditorToolId(f)),
+                            editorToolName = obj.optString("editorToolName", resolveEditorToolName(f)),
+                            activityType = try {
+                                SuiteActivityType.valueOf(obj.optString("activityType", SuiteActivityType.EDITED.name))
+                            } catch (_: Exception) {
+                                SuiteActivityType.EDITED
+                            },
+                            timestamp = obj.optLong("timestamp", f.lastModified()),
+                            isPinned = obj.optBoolean("isPinned", false)
+                        )
                     )
-                )
+                }
+                parsed.sortWith(compareByDescending<SuiteRecentRecord> { it.isPinned }.thenByDescending { it.timestamp })
+                records.clear()
+                records.addAll(parsed.take(MAX_RECORDS))
+            } else {
+                records.clear()
             }
-            parsed.sortByDescending { it.timestamp }
-            records.clear()
-            records.addAll(parsed.take(MAX_RECORDS))
         } catch (_: Exception) {
             records.clear()
+        }
+
+        try {
+            val foldersFile = File(context.filesDir, PINNED_FOLDERS_DB_NAME)
+            if (foldersFile.exists()) {
+                val arr = JSONArray(foldersFile.readText())
+                val validFolders = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val path = arr.optString(i, "")
+                    val dir = File(path)
+                    if (path.isNotBlank() && dir.exists() && dir.isDirectory) {
+                        validFolders.add(dir.absolutePath)
+                    }
+                }
+                pinnedFolders.clear()
+                pinnedFolders.addAll(validFolders.distinct())
+            } else {
+                pinnedFolders.clear()
+            }
+        } catch (_: Exception) {
+            pinnedFolders.clear()
         }
     }
 
@@ -93,6 +117,7 @@ object SuiteRecentDatabase {
         activityType: SuiteActivityType = SuiteActivityType.EDITED
     ) {
         if (!file.exists() || file.isDirectory) return
+        val existingPinned = records.firstOrNull { it.absolutePath == file.absolutePath }?.isPinned ?: false
         val newEntry = SuiteRecentRecord(
             absolutePath = file.absolutePath,
             fileName = file.name,
@@ -100,14 +125,86 @@ object SuiteRecentDatabase {
             editorToolId = editorToolId,
             editorToolName = editorToolName,
             activityType = activityType,
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            isPinned = existingPinned
         )
         records.removeAll { it.absolutePath == file.absolutePath }
-        records.add(0, newEntry)
+        val insertIndex = if (existingPinned) 0 else records.indexOfFirst { !it.isPinned }.takeIf { it >= 0 } ?: records.size
+        records.add(insertIndex, newEntry)
         while (records.size > MAX_RECORDS) {
             records.removeAt(records.lastIndex)
         }
         persistAsync(context)
+    }
+
+    fun togglePin(context: Context, absolutePath: String) {
+        val idx = records.indexOfFirst { it.absolutePath == absolutePath }
+        if (idx < 0) return
+        val current = records[idx]
+        val updated = current.copy(isPinned = !current.isPinned)
+        records[idx] = updated
+        val sorted = records.sortedWith(compareByDescending<SuiteRecentRecord> { it.isPinned }.thenByDescending { it.timestamp })
+        records.clear()
+        records.addAll(sorted)
+        persistAsync(context)
+    }
+
+    fun renameRecordFile(context: Context, oldFile: File, newNameInput: String): File? {
+        val cleanName = newNameInput.trim()
+        if (cleanName.isBlank()) return null
+        val parent = oldFile.parentFile ?: return null
+        val targetFile = File(parent, cleanName)
+        if (targetFile.exists() && targetFile.absolutePath != oldFile.absolutePath) return null
+        if (!oldFile.renameTo(targetFile)) return null
+
+        val idx = records.indexOfFirst { it.absolutePath == oldFile.absolutePath }
+        if (idx >= 0) {
+            val oldRec = records[idx]
+            records[idx] = oldRec.copy(
+                absolutePath = targetFile.absolutePath,
+                fileName = targetFile.name,
+                extension = targetFile.extension.lowercase(),
+                editorToolId = resolveEditorToolId(targetFile),
+                editorToolName = resolveEditorToolName(targetFile),
+                timestamp = System.currentTimeMillis()
+            )
+            persistAsync(context)
+        }
+        return targetFile
+    }
+
+    fun addPinnedFolder(context: Context, folder: File) {
+        if (!folder.exists() || !folder.isDirectory) return
+        val path = folder.absolutePath
+        if (path !in pinnedFolders) {
+            pinnedFolders.add(0, path)
+            persistPinnedFoldersAsync(context)
+        }
+    }
+
+    fun removePinnedFolder(context: Context, folderPath: String) {
+        if (pinnedFolders.remove(folderPath)) {
+            persistPinnedFoldersAsync(context)
+        }
+    }
+
+    fun getValidPinnedFolders(context: Context): List<File> {
+        if (!isInitialized) init(context)
+        val valid = mutableListOf<File>()
+        val stale = mutableListOf<String>()
+        for (path in pinnedFolders) {
+            val f = File(path)
+            if (f.exists() && f.isDirectory) {
+                valid.add(f)
+            } else {
+                stale.add(path)
+            }
+        }
+        if (stale.isNotEmpty()) {
+            pinnedFolders.removeAll(stale)
+            persistPinnedFoldersAsync(context)
+        }
+        return valid
     }
 
     fun removeRecord(context: Context, absolutePath: String) {
@@ -139,6 +236,88 @@ object SuiteRecentDatabase {
         return valid
     }
 
+    /**
+     * Generates a non-colliding filename inside [directory] so tapping Create never overwrites an existing file.
+     */
+    fun generateNextAvailableFileName(directory: File, templateName: String): String {
+        val clean = templateName.trim().ifBlank { "Note.md" }
+        val initialCandidate = File(directory, clean)
+        if (!initialCandidate.exists()) return clean
+
+        val base = clean.substringBeforeLast('.', clean)
+        val ext = clean.substringAfterLast('.', "")
+        var counter = 1
+        while (counter < 999) {
+            val candidateName = if (ext.isNotEmpty() && ext != clean) {
+                "${base}_$counter.$ext"
+            } else {
+                "${base}_$counter"
+            }
+            if (!File(directory, candidateName).exists()) {
+                return candidateName
+            }
+            counter++
+        }
+        return clean
+    }
+
+    /**
+     * Produces a lightweight content preview or metadata summary for Studio Recent cards:
+     * - CSV / TSV: "N rows • M cols" + header preview
+     * - Images: "W×H px" dimensions
+     * - Text / Markdown / Code: First 3 non-blank lines of text
+     */
+    fun readContentPreviewSnippet(file: File): String {
+        if (!file.exists() || !file.isFile) return ""
+        val ext = file.extension.lowercase()
+        return try {
+            when {
+                ext in setOf("jpg", "jpeg", "png", "webp", "bmp") -> {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                    if (opts.outWidth > 0 && opts.outHeight > 0) {
+                        "${opts.outWidth}×${opts.outHeight} px"
+                    } else {
+                        ext.uppercase()
+                    }
+                }
+                ext in setOf("csv", "tsv") -> {
+                    val sep = if (ext == "tsv") '\t' else ','
+                    var rowCount = 0
+                    var colCount = 0
+                    var firstLine = ""
+                    file.bufferedReader().useLines { seq ->
+                        seq.take(200).forEach { line ->
+                            if (line.isNotBlank()) {
+                                rowCount++
+                                if (rowCount == 1) {
+                                    firstLine = line.trim().take(60)
+                                    colCount = line.split(sep).size
+                                }
+                            }
+                        }
+                    }
+                    if (rowCount > 0) "$rowCount rows • $colCount cols\n$firstLine" else "Empty sheet"
+                }
+                else -> {
+                    val lines = mutableListOf<String>()
+                    file.bufferedReader().useLines { seq ->
+                        for (line in seq) {
+                            val trimmed = line.trim()
+                            if (trimmed.isNotEmpty()) {
+                                lines.add(trimmed.take(80))
+                                if (lines.size >= 3) break
+                            }
+                        }
+                    }
+                    if (lines.isEmpty()) "Empty file" else lines.joinToString("\n")
+                }
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun persistAsync(context: Context) {
         val snapshot = records.toList()
         val appContext = context.applicationContext
@@ -154,10 +333,23 @@ object SuiteRecentDatabase {
                         put("editorToolName", rec.editorToolName)
                         put("activityType", rec.activityType.name)
                         put("timestamp", rec.timestamp)
+                        put("isPinned", rec.isPinned)
                     }
                     arr.put(obj)
                 }
                 File(appContext.filesDir, DB_FILE_NAME).writeText(arr.toString())
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun persistPinnedFoldersAsync(context: Context) {
+        val snapshot = pinnedFolders.toList()
+        val appContext = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val arr = JSONArray()
+                snapshot.forEach { arr.put(it) }
+                File(appContext.filesDir, PINNED_FOLDERS_DB_NAME).writeText(arr.toString())
             } catch (_: Exception) {}
         }
     }

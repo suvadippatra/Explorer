@@ -230,6 +230,8 @@ fun DedicatedVideoPlayerView(
     var duration by remember { mutableLongStateOf(0L) }
     var isMuted by remember { mutableStateOf(false) }
     var isLooping by remember { mutableStateOf(false) }
+    var loopPointAMs by remember { mutableStateOf<Long?>(null) }
+    var loopPointBMs by remember { mutableStateOf<Long?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
@@ -376,11 +378,19 @@ fun DedicatedVideoPlayerView(
         }
     }
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, loopPointAMs, loopPointBMs) {
         while (isPlaying) {
-            currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val ptA = loopPointAMs
+            val ptB = loopPointBMs
+            if (ptA != null && ptB != null && ptB > ptA && pos >= ptB) {
+                exoPlayer.seekTo(ptA)
+                currentPos = ptA
+            } else {
+                currentPos = pos
+            }
             duration = exoPlayer.duration.coerceAtLeast(0L)
-            delay(250)
+            delay(180)
         }
     }
 
@@ -1097,6 +1107,56 @@ fun DedicatedVideoPlayerView(
                         ),
                         border = null,
                         modifier = Modifier.height(28.dp)
+                    )
+
+                    // A-B Segment Loop Chip
+                    AssistChip(
+                        onClick = {
+                            val nowPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            when {
+                                loopPointAMs == null -> {
+                                    loopPointAMs = nowPos
+                                    loopPointBMs = null
+                                }
+                                loopPointBMs == null -> {
+                                    if (nowPos > (loopPointAMs ?: 0L) + 500L) {
+                                        loopPointBMs = nowPos
+                                    } else {
+                                        loopPointAMs = null
+                                        loopPointBMs = null
+                                    }
+                                }
+                                else -> {
+                                    loopPointAMs = null
+                                    loopPointBMs = null
+                                }
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.RepeatOne,
+                                contentDescription = null,
+                                tint = if (loopPointAMs != null) Color(0xFF38BDF8) else Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        label = {
+                            val labelTxt = when {
+                                loopPointAMs != null && loopPointBMs != null ->
+                                    "A-B: ${formatDurationMs(loopPointAMs!!)}-${formatDurationMs(loopPointBMs!!)}"
+                                loopPointAMs != null ->
+                                    "A: ${formatDurationMs(loopPointAMs!!)} (Set B)"
+                                else -> "A-B Loop"
+                            }
+                            Text(labelTxt, color = Color.White, fontSize = 11.sp)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = Color.White.copy(alpha = 0.12f)
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .height(28.dp)
+                            .testTag("video_ab_loop_button")
                     )
                 }
 

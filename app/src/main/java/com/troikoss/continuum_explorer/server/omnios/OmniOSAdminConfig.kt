@@ -35,6 +35,9 @@ data class OmniOSAdminSettings(
     val theme: String = "dex",           // "dex" | "macos" | "windows" | "linux"
     val darkMode: Boolean = true,
     val animationDurationMs: Int = 300,
+    val textScalePercent: Int = 100,     // 80..160 live cast text scale
+    val uiDensityPercent: Int = 100,     // 85..150 live cast UI & icon scale
+    val cursorSpeedPercent: Int = 100,   // 50..250 host touchpad speed
     val requireHostApproval: Boolean = false,
     val settingsVisibility: Map<String, Boolean> = defaultSettingsVisibility(),
     val sharedCastPaths: List<String> = emptyList(),
@@ -47,6 +50,9 @@ data class OmniOSAdminSettings(
         put("theme", theme)
         put("darkMode", darkMode)
         put("animationDuration", animationDurationMs)
+        put("textScalePercent", textScalePercent)
+        put("uiDensityPercent", uiDensityPercent)
+        put("cursorSpeedPercent", cursorSpeedPercent)
         put("requireHostApproval", requireHostApproval)
         put("allowedApps", JSONArray(allowedApps.toList()))
         put("settingsVisibility", JSONObject().apply {
@@ -79,12 +85,14 @@ object OmniOSAppCatalog {
     val allApps: List<OmniOSAppDescriptor> = listOf(
         // My Suite Mini-Apps
         OmniOSAppDescriptor("files", "File Manager", OmniOSAppCategory.MY_SUITE),
+        OmniOSAppDescriptor("office_viewer", "Office & Slides", OmniOSAppCategory.MY_SUITE),
         OmniOSAppDescriptor("markdown_studio", "Markdown Studio", OmniOSAppCategory.MY_SUITE),
         OmniOSAppDescriptor("code_studio", "Code Studio", OmniOSAppCategory.MY_SUITE),
         OmniOSAppDescriptor("table_studio", "Table Studio", OmniOSAppCategory.MY_SUITE),
         OmniOSAppDescriptor("photo_studio", "Photo Studio", OmniOSAppCategory.MY_SUITE),
         OmniOSAppDescriptor("file_converter", "File Converter", OmniOSAppCategory.MY_SUITE),
         // OmniOS Core Desktop Apps
+        OmniOSAppDescriptor("browser", "Web Browser", OmniOSAppCategory.OMNIOS_CORE),
         OmniOSAppDescriptor("syncplay", "SyncPlay", OmniOSAppCategory.OMNIOS_CORE),
         OmniOSAppDescriptor("video", "Video Player", OmniOSAppCategory.OMNIOS_CORE),
         OmniOSAppDescriptor("music", "Music", OmniOSAppCategory.OMNIOS_CORE),
@@ -107,12 +115,16 @@ object OmniOSAppCatalog {
 object OmniOSAdminConfigStore {
     private const val PREFS_NAME = "omnios_admin_governance_prefs"
     private const val KEY_ALLOWED_APPS = "allowed_apps"
+    private const val KEY_CATALOG_V2_MIGRATED = "catalog_v2_migrated"
     private const val KEY_TOUCH_ENABLED = "touch_enabled"
     private const val KEY_AUDIO_ROUTE = "audio_route"
     private const val KEY_BRIGHTNESS = "brightness"
     private const val KEY_THEME = "theme"
     private const val KEY_DARK_MODE = "dark_mode"
     private const val KEY_ANIM_DURATION = "anim_duration"
+    private const val KEY_TEXT_SCALE = "text_scale_percent"
+    private const val KEY_UI_DENSITY = "ui_density_percent"
+    private const val KEY_CURSOR_SPEED = "cursor_speed_percent"
     private const val KEY_REQUIRE_APPROVAL = "require_host_approval"
     private const val KEY_SETTINGS_VIS = "settings_visibility"
     private const val KEY_SHARED_PATHS = "shared_cast_paths"
@@ -130,10 +142,22 @@ object OmniOSAdminConfigStore {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
 
-        val storedApps = sp.getStringSet(KEY_ALLOWED_APPS, null)
+        val rawStoredApps = sp.getStringSet(KEY_ALLOWED_APPS, null)
             ?.filter { OmniOSAppCatalog.findById(it) != null }
-            ?.toSet()
-            ?: OmniOSAppCatalog.defaultAllowedIds
+            ?.toMutableSet()
+        val storedApps = if (rawStoredApps == null) {
+            OmniOSAppCatalog.defaultAllowedIds
+        } else {
+            if (!sp.getBoolean(KEY_CATALOG_V2_MIGRATED, false)) {
+                rawStoredApps.add("office_viewer")
+                rawStoredApps.add("browser")
+                sp.edit()
+                    .putStringSet(KEY_ALLOWED_APPS, rawStoredApps)
+                    .putBoolean(KEY_CATALOG_V2_MIGRATED, true)
+                    .apply()
+            }
+            rawStoredApps.toSet()
+        }
 
         val visMap = OmniOSAdminSettings.defaultSettingsVisibility().toMutableMap()
         sp.getString(KEY_SETTINGS_VIS, null)?.let { raw ->
@@ -166,6 +190,9 @@ object OmniOSAdminConfigStore {
             theme = sp.getString(KEY_THEME, "dex") ?: "dex",
             darkMode = sp.getBoolean(KEY_DARK_MODE, true),
             animationDurationMs = sp.getInt(KEY_ANIM_DURATION, 300).coerceIn(100, 800),
+            textScalePercent = sp.getInt(KEY_TEXT_SCALE, 100).coerceIn(80, 160),
+            uiDensityPercent = sp.getInt(KEY_UI_DENSITY, 100).coerceIn(85, 150),
+            cursorSpeedPercent = sp.getInt(KEY_CURSOR_SPEED, 100).coerceIn(50, 250),
             requireHostApproval = sp.getBoolean(KEY_REQUIRE_APPROVAL, false),
             settingsVisibility = visMap,
             sharedCastPaths = sharedPaths.distinct()
@@ -176,12 +203,16 @@ object OmniOSAdminConfigStore {
         val updated = _settings.updateAndGet(transform)
         prefs?.edit()?.apply {
             putStringSet(KEY_ALLOWED_APPS, updated.allowedApps)
+            putBoolean(KEY_CATALOG_V2_MIGRATED, true)
             putBoolean(KEY_TOUCH_ENABLED, updated.touchInputEnabled)
             putString(KEY_AUDIO_ROUTE, updated.audioRoute)
             putInt(KEY_BRIGHTNESS, updated.brightness)
             putString(KEY_THEME, updated.theme)
             putBoolean(KEY_DARK_MODE, updated.darkMode)
             putInt(KEY_ANIM_DURATION, updated.animationDurationMs)
+            putInt(KEY_TEXT_SCALE, updated.textScalePercent)
+            putInt(KEY_UI_DENSITY, updated.uiDensityPercent)
+            putInt(KEY_CURSOR_SPEED, updated.cursorSpeedPercent)
             putBoolean(KEY_REQUIRE_APPROVAL, updated.requireHostApproval)
             putString(KEY_SETTINGS_VIS, JSONObject().apply {
                 updated.settingsVisibility.forEach { (k, v) -> put(k, v) }
@@ -248,6 +279,18 @@ object OmniOSAdminConfigStore {
 
     fun setAnimationDuration(durationMs: Int) {
         persistAndNotify { it.copy(animationDurationMs = durationMs.coerceIn(100, 800)) }
+    }
+
+    fun setTextScalePercent(percent: Int) {
+        persistAndNotify { it.copy(textScalePercent = percent.coerceIn(80, 160)) }
+    }
+
+    fun setUiDensityPercent(percent: Int) {
+        persistAndNotify { it.copy(uiDensityPercent = percent.coerceIn(85, 150)) }
+    }
+
+    fun setCursorSpeedPercent(percent: Int) {
+        persistAndNotify { it.copy(cursorSpeedPercent = percent.coerceIn(50, 250)) }
     }
 
     fun setRequireHostApproval(required: Boolean) {

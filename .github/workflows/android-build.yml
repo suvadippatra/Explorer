@@ -66,13 +66,14 @@ jobs:
         run: |
           RAW_INPUT="${{ inputs.release_tag }}"
           RUN_NUM="${{ github.run_number }}"
+          SEMVER_CODE=0
           if [ -z "$RAW_INPUT" ]; then
             VERSION_NAME="0.0.${RUN_NUM}"
-            VERSION_CODE="${RUN_NUM}"
+            SEMVER_CODE="${RUN_NUM}"
           elif [[ "$RAW_INPUT" =~ ^[0-9]+$ ]]; then
             NEXT_PATCH=$((RAW_INPUT + 1))
             VERSION_NAME="0.0.${NEXT_PATCH}"
-            VERSION_CODE=$(( NEXT_PATCH > RUN_NUM ? NEXT_PATCH : RUN_NUM ))
+            SEMVER_CODE="${NEXT_PATCH}"
           else
             CLEAN_VER="${RAW_INPUT#v}"
             VERSION_NAME="${CLEAN_VER}"
@@ -81,10 +82,15 @@ jobs:
               MIN="${BASH_REMATCH[2]}"
               PAT="${BASH_REMATCH[3]}"
               SEMVER_CODE=$(( MAJ * 10000 + MIN * 100 + PAT ))
-              VERSION_CODE=$(( SEMVER_CODE > RUN_NUM ? SEMVER_CODE : RUN_NUM ))
             else
-              VERSION_CODE="${RUN_NUM}"
+              SEMVER_CODE="${RUN_NUM}"
             fi
+          fi
+          # Combine a monotonic base with run_number and semver weight so every subsequent
+          # workflow run always produces a strictly higher versionCode than any prior build.
+          VERSION_CODE=$(( 100000 + (RUN_NUM * 100) + (SEMVER_CODE % 100) ))
+          if [ "$SEMVER_CODE" -gt "$VERSION_CODE" ]; then
+            VERSION_CODE=$(( SEMVER_CODE + RUN_NUM ))
           fi
           echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
           echo "VERSION_CODE=${VERSION_CODE}" >> $GITHUB_ENV
@@ -98,6 +104,8 @@ jobs:
         run: |
           if [ -f "debug.keystore.base64" ] && [ ! -f "debug.keystore" ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+          elif [ -f ".github/signing/ci-signing-key.base64" ] && [ ! -f "debug.keystore" ]; then
+            base64 -d .github/signing/ci-signing-key.base64 > debug.keystore
           elif [ ! -f "debug.keystore" ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -114,8 +122,8 @@ jobs:
             echo "STORE_PASSWORD=${STORE_PASSWORD_SECRET}" >> $GITHUB_ENV
             echo "KEY_PASSWORD=${KEY_PASSWORD_SECRET}" >> $GITHUB_ENV
           else
-            # Reuse the deterministic repository keystore so every release shares the exact same
-            # signing certificate and updates in-place without Android package conflicts.
+            # Reuse the deterministic repository keystore so every release and debug build shares
+            # the exact same signing certificate and updates in-place without package conflicts.
             cp debug.keystore my-upload-key.jks
             keytool -changealias \
               -keystore my-upload-key.jks \

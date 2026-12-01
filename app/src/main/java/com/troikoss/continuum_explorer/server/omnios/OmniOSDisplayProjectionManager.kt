@@ -70,6 +70,9 @@ object OmniOSDisplayProjectionManager {
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) {
                 refreshExternalDisplays()
+                if (displayId != Display.DEFAULT_DISPLAY && OmniOSHostServer.isRunning) {
+                    OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = false)
+                }
             }
 
             override fun onDisplayRemoved(displayId: Int) {
@@ -113,8 +116,7 @@ object OmniOSDisplayProjectionManager {
 
     /**
      * Projects the OmniOS desktop directly onto an attached USB-C / HDMI / Wireless Presentation
-     * display with zero approval gate. Pass an Activity context so Android allows attaching the
-     * secondary Presentation window cleanly.
+     * display with zero approval gate and 100% edge-to-edge full-screen coverage.
      */
     fun startWiredProjection(
         activityContext: Context,
@@ -136,6 +138,7 @@ object OmniOSDisplayProjectionManager {
                 val presentation = OmniOSExternalPresentation(activityContext, targetDisplay, url)
                 presentation.setOnDismissListener {
                     if (activePresentation === presentation) {
+                        presentation.releaseWebView()
                         activePresentation = null
                         _activeProjectedDisplayId.value = null
                     }
@@ -143,7 +146,8 @@ object OmniOSDisplayProjectionManager {
                 presentation.show()
                 activePresentation = presentation
                 _activeProjectedDisplayId.value = displayId
-                Log.i(TAG, "Started wired Presentation on display #$displayId (${targetDisplay.name})")
+                OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = false)
+                Log.i(TAG, "Started wired/wireless Presentation on display #$displayId (${targetDisplay.name})")
                 onResult?.invoke(Result.success(Unit))
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start wired presentation: ${e.message}", e)
@@ -164,6 +168,7 @@ object OmniOSDisplayProjectionManager {
         activePresentation = null
         _activeProjectedDisplayId.value = null
         try {
+            current?.releaseWebView()
             current?.dismiss()
         } catch (_: Exception) {}
     }
@@ -200,13 +205,28 @@ object OmniOSDisplayProjectionManager {
         outerContext: Context,
         display: Display,
         private val targetUrl: String
-    ) : Presentation(outerContext, display) {
+    ) : Presentation(outerContext, display, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
 
         private var webView: WebView? = null
 
         @SuppressLint("SetJavaScriptEnabled")
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
+            window?.apply {
+                setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                @Suppress("DEPRECATION")
+                decorView.systemUiVisibility = (
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    )
+            }
             val root = FrameLayout(context).apply {
                 setBackgroundColor(Color.BLACK)
                 layoutParams = ViewGroup.LayoutParams(
@@ -261,8 +281,7 @@ object OmniOSDisplayProjectionManager {
             setContentView(root)
         }
 
-        override fun onStop() {
-            super.onStop()
+        fun releaseWebView() {
             try {
                 webView?.stopLoading()
                 webView?.destroy()

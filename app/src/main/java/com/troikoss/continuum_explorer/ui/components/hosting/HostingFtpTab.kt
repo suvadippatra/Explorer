@@ -1,233 +1,291 @@
 package com.troikoss.continuum_explorer.ui.components.hosting
 
-import android.content.Intent
-import android.net.Uri
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Environment
+import android.text.format.Formatter
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.ScreenShare
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.StopScreenShare
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.troikoss.continuum_explorer.managers.FtpBucketManager
 import com.troikoss.continuum_explorer.managers.FtpHostedMode
-import com.troikoss.continuum_explorer.managers.SettingsManager
-import com.troikoss.continuum_explorer.server.SyncPlayManager
-import com.troikoss.continuum_explorer.server.SyncPlayRoomState
-import com.troikoss.continuum_explorer.server.UnifiedServerState
-import java.util.Locale
-import kotlin.math.roundToInt
+import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
+import com.troikoss.continuum_explorer.ui.theme.scaled
+import java.io.File
 
 /**
- * Ultra-Clean Tonal Flat Material 3 FTP Hosting Workbench.
- * Includes exclusive FTP Server controls, Shared Scope, Credentials, Uploads, and SyncPlay Party.
+ * Pixel-Minimalist Material 3 FTP Server Tab.
+ * - Zero sub-headings (all button descriptions live in Settings -> Help & Reference).
+ * - Zero text truncation ("...") by dedicating full width to the FTP URL and using short grouped buttons.
+ * - Distinct Mobile single-column vs Tablet/Foldable 2-column Bento layout with smooth resize animations.
  */
 @Composable
 fun HostingFtpTab(
     isWideScreen: Boolean,
-    unifiedState: UnifiedServerState,
-    syncState: SyncPlayRoomState,
-    liveSyncPosMs: Long,
+    isFtpRunning: Boolean,
     ftpUrl: String,
-    syncPlayWebUrl: String,
-    screenShareWebUrl: String,
-    hostedMode: FtpHostedMode,
     portInput: String,
-    isAnonymousAccess: Boolean,
-    usernameInput: String,
-    passwordInput: String,
-    allowUploads: Boolean,
-    uploadPasswordInput: String,
-    uploadFolderPath: String,
-    onToggleFtp: (Boolean) -> Unit,
-    onRestartFtp: () -> Unit,
-    onShowQr: (title: String, content: String, label: String) -> Unit,
-    onScopeChange: (FtpHostedMode) -> Unit,
-    onPickSharedItems: () -> Unit,
     onPortChange: (String) -> Unit,
+    isAnonymousAccess: Boolean,
     onAnonymousChange: (Boolean) -> Unit,
+    usernameInput: String,
     onUsernameChange: (String) -> Unit,
+    passwordInput: String,
     onPasswordChange: (String) -> Unit,
-    onApplyNetwork: () -> Unit,
+    hostedMode: FtpHostedMode,
+    onHostedModeChange: (FtpHostedMode) -> Unit,
+    customFolderPath: String,
+    onSelectCustomFolder: () -> Unit,
+    onOpenBatchPicker: () -> Unit,
+    allowUploads: Boolean,
     onAllowUploadsChange: (Boolean) -> Unit,
+    uploadPasswordInput: String,
     onUploadPasswordChange: (String) -> Unit,
+    uploadFolderPath: String,
     onSelectUploadFolder: () -> Unit,
-    onPickSyncPlayMedia: () -> Unit,
-    onStartScreenShare: () -> Unit,
-    onStopScreenShare: () -> Unit
+    hasUnsavedChanges: Boolean,
+    onStartFtp: () -> Unit,
+    onStopFtp: () -> Unit,
+    onApplyAndRestartFtp: () -> Unit,
+    onShowQr: (title: String, content: String, address: String) -> Unit,
+    onShowLogs: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val leftPane: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FtpCoreControlCard(
-                unifiedState = unifiedState,
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+
+    var showScopeAndFilesModal by remember { mutableStateOf(false) }
+    var directoryRefreshNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        FtpBucketManager.initialize(context)
+    }
+
+    val batchItems = FtpBucketManager.bucketItems.toList()
+
+    if (showScopeAndFilesModal) {
+        Dialog(
+            onDismissRequest = { showScopeAndFilesModal = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.95f)
+                    .widthIn(max = 780.dp)
+                    .padding(vertical = 16.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainerHigh
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "FTP Files & Scope",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { showScopeAndFilesModal = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Scope Manager")
+                        }
+                    }
+
+                    FtpScopeAndFilesManagerModalContent(
+                        context = context,
+                        hostedMode = hostedMode,
+                        onHostedModeChange = onHostedModeChange,
+                        customFolderPath = customFolderPath,
+                        onSelectCustomFolder = onSelectCustomFolder,
+                        batchItems = batchItems,
+                        onOpenBatchPicker = onOpenBatchPicker,
+                        onClearBatch = { FtpBucketManager.clearBucket(context) },
+                        onRemoveBatchItem = { FtpBucketManager.removeItem(context, it) },
+                        refreshNonce = directoryRefreshNonce,
+                        onRefresh = { directoryRefreshNonce++ }
+                    )
+                }
+            }
+        }
+    }
+
+    val leftColumn: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FtpServerControlCard(
+                context = context,
+                isFtpRunning = isFtpRunning,
                 ftpUrl = ftpUrl,
-                hostedMode = hostedMode,
-                portInput = portInput,
-                isAnonymousAccess = isAnonymousAccess,
-                usernameInput = usernameInput,
-                passwordInput = passwordInput,
-                onToggleFtp = onToggleFtp,
-                onRestartFtp = onRestartFtp,
-                onShowQr = { onShowQr("FTP QR", ftpUrl, ftpUrl) },
-                onScopeChange = onScopeChange,
-                onPickSharedItems = onPickSharedItems,
-                onPortChange = onPortChange,
-                onAnonymousChange = onAnonymousChange,
-                onUsernameChange = onUsernameChange,
-                onPasswordChange = onPasswordChange,
-                onApplyNetwork = onApplyNetwork
+                onStartFtp = onStartFtp,
+                onStopFtp = onStopFtp,
+                onReloadFtp = onApplyAndRestartFtp,
+                onShowQr = { onShowQr("FTP Server QR", ftpUrl, ftpUrl) },
+                onShowLogs = onShowLogs
             )
 
-            FtpUploadsCard(
-                allowUploads = allowUploads,
-                uploadPasswordInput = uploadPasswordInput,
-                uploadFolderPath = uploadFolderPath,
-                onAllowUploadsChange = onAllowUploadsChange,
-                onUploadPasswordChange = onUploadPasswordChange,
-                onSelectUploadFolder = onSelectUploadFolder
+            FtpStorageScopeCard(
+                hostedMode = hostedMode,
+                customFolderPath = customFolderPath,
+                batchCount = batchItems.size,
+                onHostedModeChange = onHostedModeChange,
+                onSelectCustomFolder = onSelectCustomFolder,
+                onOpenBatchPicker = onOpenBatchPicker,
+                onOpenScopeModal = { showScopeAndFilesModal = true }
             )
         }
     }
 
-    val rightPane: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FtpScreenShareCard(
-                isScreenCasting = unifiedState.isScreenCasting,
-                screenShareWebUrl = screenShareWebUrl,
-                onStartScreenShare = onStartScreenShare,
-                onStopScreenShare = onStopScreenShare,
-                onShowQr = { onShowQr("Screen Share QR", screenShareWebUrl, screenShareWebUrl) }
-            )
-
-            SyncPlayControlCard(
-                syncState = syncState,
-                livePositionMs = liveSyncPosMs,
-                syncPlayWebUrl = syncPlayWebUrl,
-                isCastingContext = false,
-                onPickMediaFile = onPickSyncPlayMedia,
-                onShowSyncQr = { onShowQr("SyncPlay QR", syncPlayWebUrl, syncPlayWebUrl) }
+    val rightColumn: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FtpAdvancedConfigCard(
+                isFtpRunning = isFtpRunning,
+                portInput = portInput,
+                onPortChange = onPortChange,
+                isAnonymousAccess = isAnonymousAccess,
+                onAnonymousChange = onAnonymousChange,
+                usernameInput = usernameInput,
+                onUsernameChange = onUsernameChange,
+                passwordInput = passwordInput,
+                onPasswordChange = onPasswordChange,
+                allowUploads = allowUploads,
+                onAllowUploadsChange = onAllowUploadsChange,
+                uploadPasswordInput = uploadPasswordInput,
+                onUploadPasswordChange = onUploadPasswordChange,
+                uploadFolderPath = uploadFolderPath,
+                onSelectUploadFolder = onSelectUploadFolder,
+                hasUnsavedChanges = hasUnsavedChanges,
+                onApplyAndRestartFtp = onApplyAndRestartFtp
             )
         }
     }
 
     if (isWideScreen) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Box(modifier = Modifier.weight(1.1f)) { leftPane() }
-            Box(modifier = Modifier.weight(0.9f)) { rightPane() }
+            Box(modifier = Modifier.weight(1f)) { leftColumn() }
+            Box(modifier = Modifier.weight(1f)) { rightColumn() }
         }
     } else {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            leftPane()
-            rightPane()
+            leftColumn()
+            rightColumn()
         }
     }
 }
 
 @Composable
-private fun FtpCoreControlCard(
-    unifiedState: UnifiedServerState,
+private fun FtpServerControlCard(
+    context: Context,
+    isFtpRunning: Boolean,
     ftpUrl: String,
-    hostedMode: FtpHostedMode,
-    portInput: String,
-    isAnonymousAccess: Boolean,
-    usernameInput: String,
-    passwordInput: String,
-    onToggleFtp: (Boolean) -> Unit,
-    onRestartFtp: () -> Unit,
+    onStartFtp: () -> Unit,
+    onStopFtp: () -> Unit,
+    onReloadFtp: () -> Unit,
     onShowQr: () -> Unit,
-    onScopeChange: (FtpHostedMode) -> Unit,
-    onPickSharedItems: () -> Unit,
-    onPortChange: (String) -> Unit,
-    onAnonymousChange: (Boolean) -> Unit,
-    onUsernameChange: (String) -> Unit,
-    onPasswordChange: (String) -> Unit,
-    onApplyNetwork: () -> Unit
+    onShowLogs: () -> Unit
 ) {
-    val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
-    var showPassword by remember { mutableStateOf(false) }
-    val isRunning = unifiedState.isFtpRunning
-    val bucketCount = FtpBucketManager.bucketItems.size
+    val uiScale = LocalUiScale.current
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
         color = cs.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isFtpRunning) cs.primary.copy(alpha = 0.4f) else cs.outlineVariant.copy(alpha = 0.25f)
+        )
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .padding(16.dp)
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -243,191 +301,112 @@ private fun FtpCoreControlCard(
                         modifier = Modifier
                             .size(9.dp)
                             .clip(CircleShape)
-                            .background(if (isRunning) cs.primary else cs.outlineVariant)
+                            .background(if (isFtpRunning) Color(0xFF10B981) else cs.outlineVariant)
                     )
                     Text(
                         text = "FTP Server",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        maxLines = 1
                     )
-                    if (isRunning) {
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isFtpRunning) {
+                        FilledTonalButton(
+                            onClick = onReloadFtp,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(38.dp.scaled(uiScale))
+                                .testTag("ftp_reload_server_button")
+                        ) {
+                            Text("Reload", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Button(
+                        onClick = if (isFtpRunning) onStopFtp else onStartFtp,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isFtpRunning) cs.errorContainer else cs.primary,
+                            contentColor = if (isFtpRunning) cs.onErrorContainer else cs.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(38.dp.scaled(uiScale))
+                            .testTag("ftp_toggle_server_button")
+                    ) {
                         Text(
-                            text = ":${unifiedState.ftp.port}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = cs.primary
+                            text = if (isFtpRunning) "Stop" else "Start",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isRunning) {
-                        IconButton(
-                            onClick = onRestartFtp,
-                            modifier = Modifier.testTag("ftp_restart_button")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Restart FTP", tint = cs.onSurfaceVariant)
-                        }
-                    }
-                    Switch(
-                        checked = isRunning,
-                        onCheckedChange = onToggleFtp,
-                        modifier = Modifier.testTag("ftp_power_switch")
-                    )
-                }
             }
 
-            // Live FTP Address Strip
+            // Dedicated Full-Width Endpoint Pill (Zero "..." Truncation)
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = cs.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = cs.surfaceContainerHighest.copy(alpha = 0.55f)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = ftpUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (isRunning) cs.primary else cs.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(ftpUrl))
-                            Toast.makeText(context, "Copied FTP URL", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.testTag("ftp_copy_url_button")
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy FTP URL", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = onShowQr,
-                        modifier = Modifier.testTag("ftp_qr_button")
-                    ) {
-                        Icon(Icons.Default.QrCode2, contentDescription = "Show FTP QR", modifier = Modifier.size(18.dp))
-                    }
-                }
+                Text(
+                    text = ftpUrl,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isFtpRunning) cs.primary else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    maxLines = 1
+                )
             }
 
-            // Shared Scope Selector
+            // Clean Grouped Button Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = hostedMode == FtpHostedMode.BATCH_FILES,
-                    onClick = { onScopeChange(FtpHostedMode.BATCH_FILES) },
-                    label = { Text("Selected ($bucketCount)") },
-                    modifier = Modifier.testTag("ftp_scope_selected")
-                )
-                FilterChip(
-                    selected = hostedMode == FtpHostedMode.FULL_STORAGE,
-                    onClick = { onScopeChange(FtpHostedMode.FULL_STORAGE) },
-                    label = { Text("Full Storage") },
-                    modifier = Modifier.testTag("ftp_scope_full")
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                FilledTonalButton(
-                    onClick = onPickSharedItems,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("ftp_pick_files_button")
-                ) {
-                    Text("Pick")
-                }
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = cs.outlineVariant.copy(alpha = 0.35f))
-
-            // Port & Auth Configuration
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = portInput,
-                    onValueChange = { onPortChange(it.filter { ch -> ch.isDigit() }.take(5)) },
-                    label = { Text("Port") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .width(116.dp)
-                        .testTag("ftp_port_input")
-                )
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Anonymous", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
-                        checked = isAnonymousAccess,
-                        onCheckedChange = onAnonymousChange,
-                        modifier = Modifier.testTag("ftp_anonymous_switch")
-                    )
-                }
-            }
-
-            if (!isAnonymousAccess) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = usernameInput,
-                        onValueChange = onUsernameChange,
-                        label = { Text("User") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ftp_username_input")
-                    )
-                    OutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = onPasswordChange,
-                        label = { Text("Password") },
-                        singleLine = true,
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = "Toggle password visibility",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ftp_password_input")
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilledTonalButton(
-                    onClick = onApplyNetwork,
-                    shape = RoundedCornerShape(10.dp),
+                    onClick = {
+                        copyToClipboard(context, "FTP URL", ftpUrl)
+                        Toast.makeText(context, "FTP URL copied", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
-                        .height(48.dp)
-                        .testTag("ftp_apply_button")
+                        .weight(1f)
+                        .height(36.dp.scaled(uiScale))
+                        .testTag("ftp_copy_url_button")
                 ) {
-                    Text("Apply")
+                    Text("Copy", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                FilledTonalButton(
+                    onClick = onShowQr,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp.scaled(uiScale))
+                        .testTag("ftp_show_qr_button")
+                ) {
+                    Text("QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                FilledTonalButton(
+                    onClick = onShowLogs,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp.scaled(uiScale))
+                ) {
+                    Text("Activity", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -435,25 +414,35 @@ private fun FtpCoreControlCard(
 }
 
 @Composable
-private fun FtpUploadsCard(
-    allowUploads: Boolean,
-    uploadPasswordInput: String,
-    uploadFolderPath: String,
-    onAllowUploadsChange: (Boolean) -> Unit,
-    onUploadPasswordChange: (String) -> Unit,
-    onSelectUploadFolder: () -> Unit
+private fun FtpStorageScopeCard(
+    hostedMode: FtpHostedMode,
+    customFolderPath: String,
+    batchCount: Int,
+    onHostedModeChange: (FtpHostedMode) -> Unit,
+    onSelectCustomFolder: () -> Unit,
+    onOpenBatchPicker: () -> Unit,
+    onOpenScopeModal: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    var showPass by remember { mutableStateOf(false) }
+    val uiScale = LocalUiScale.current
+
+    val activeScopeTag = when (hostedMode) {
+        FtpHostedMode.FULL_STORAGE -> "Internal"
+        FtpHostedMode.CUSTOM_FOLDER -> File(customFolderPath).name.ifBlank { "Folder" }
+        FtpHostedMode.BATCH_FILES -> "$batchCount Items"
+    }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
         color = cs.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.25f))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .padding(16.dp)
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -461,358 +450,176 @@ private fun FtpUploadsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "File Uploads",
+                    text = "Storage Scope",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    maxLines = 1
                 )
-                Switch(
-                    checked = allowUploads,
-                    onCheckedChange = onAllowUploadsChange,
-                    modifier = Modifier.testTag("ftp_uploads_switch")
-                )
-            }
 
-            if (allowUploads) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = CircleShape,
+                    color = cs.surfaceContainerHighest.copy(alpha = 0.6f)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = uploadFolderPath,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = onSelectUploadFolder,
-                            modifier = Modifier.testTag("ftp_upload_folder_button")
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Folder")
-                        }
-                    }
+                    Text(
+                        text = activeScopeTag,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        maxLines = 1
+                    )
                 }
-
-                OutlinedTextField(
-                    value = uploadPasswordInput,
-                    onValueChange = onUploadPasswordChange,
-                    label = { Text("Upload Password") },
-                    singleLine = true,
-                    visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPass = !showPass }) {
-                            Icon(
-                                imageVector = if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle upload password",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("ftp_upload_password_input")
-                )
             }
-        }
-    }
-}
 
-@Composable
-private fun FtpScreenShareCard(
-    isScreenCasting: Boolean,
-    screenShareWebUrl: String,
-    onStartScreenShare: () -> Unit,
-    onStopScreenShare: () -> Unit,
-    onShowQr: () -> Unit
-) {
-    val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    val cs = MaterialTheme.colorScheme
-
-    var showTuning by remember { mutableStateOf(false) }
-    val resolution by SettingsManager.screenCastResolution
-    val fps by SettingsManager.screenCastFps
-    val quality by SettingsManager.screenCastQuality
-    val rotation by SettingsManager.screenCastRotation
-    val audio by SettingsManager.screenCastAudio
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cs.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+            // Grouped Scope Mode Pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(if (isScreenCasting) cs.primary else cs.outlineVariant)
-                    )
-                    Text(
-                        text = "Screen Share",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isScreenCasting) {
-                        Text(
-                            text = "LIVE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.primary
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(
-                        onClick = { showTuning = !showTuning },
-                        modifier = Modifier.testTag("ftp_screen_share_tune_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "Screen Share Tuning",
-                            tint = if (showTuning) cs.primary else cs.onSurfaceVariant
-                        )
-                    }
-                    if (isScreenCasting) {
-                        FilledTonalButton(
-                            onClick = onStopScreenShare,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = cs.errorContainer,
-                                contentColor = cs.onErrorContainer
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("ftp_screen_share_button")
-                        ) {
-                            Icon(Icons.Default.StopScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Stop")
-                        }
-                    } else {
-                        Button(
-                            onClick = onStartScreenShare,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("ftp_screen_share_button")
-                        ) {
-                            Icon(Icons.Default.ScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Share")
-                        }
-                    }
-                }
+                FtpScopePill(
+                    label = "Full Storage",
+                    selected = hostedMode == FtpHostedMode.FULL_STORAGE,
+                    onClick = { onHostedModeChange(FtpHostedMode.FULL_STORAGE) },
+                    modifier = Modifier.weight(1.1f)
+                )
+                FtpScopePill(
+                    label = "Folder",
+                    selected = hostedMode == FtpHostedMode.CUSTOM_FOLDER,
+                    onClick = { onHostedModeChange(FtpHostedMode.CUSTOM_FOLDER) },
+                    modifier = Modifier.weight(0.95f)
+                )
+                FtpScopePill(
+                    label = "Files",
+                    selected = hostedMode == FtpHostedMode.BATCH_FILES,
+                    onClick = { onHostedModeChange(FtpHostedMode.BATCH_FILES) },
+                    modifier = Modifier.weight(0.95f)
+                )
             }
 
-            if (isScreenCasting) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
+            // Secondary Grouped Action Buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hostedMode == FtpHostedMode.CUSTOM_FOLDER) {
+                    FilledTonalButton(
+                        onClick = onSelectCustomFolder,
+                        shape = CircleShape,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .weight(1f)
+                            .height(36.dp.scaled(uiScale))
                     ) {
-                        Text(
-                            text = screenShareWebUrl,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = cs.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(screenShareWebUrl))
-                                Toast.makeText(context, "Copied Screen Share URL", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.testTag("ftp_screen_share_copy_button")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Screen Share URL", modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(
-                            onClick = onShowQr,
-                            modifier = Modifier.testTag("ftp_screen_share_qr_button")
-                        ) {
-                            Icon(Icons.Default.QrCode2, contentDescription = "Screen Share QR", modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(screenShareWebUrl)))
-                                } catch (_: Exception) {}
-                            },
-                            modifier = Modifier.testTag("ftp_screen_share_open_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open Screen Share", modifier = Modifier.size(16.dp))
-                        }
+                        Text("Choose Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (hostedMode == FtpHostedMode.BATCH_FILES) {
+                    FilledTonalButton(
+                        onClick = onOpenBatchPicker,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp.scaled(uiScale))
+                    ) {
+                        Text("Add Files", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     }
                 }
-            }
 
-            if (showTuning) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
+                FilledTonalButton(
+                    onClick = onOpenScopeModal,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp.scaled(uiScale))
+                        .testTag("ftp_manage_scope_button")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("480p", "720p", "1080p").forEach { res ->
-                                FilterChip(
-                                    selected = resolution == res,
-                                    onClick = {
-                                        SettingsManager.setScreenCastParams(context, res, fps, rotation, audio, quality)
-                                    },
-                                    label = { Text(res) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(0, 90, 180, 270).forEach { deg ->
-                                FilterChip(
-                                    selected = rotation == deg,
-                                    onClick = {
-                                        SettingsManager.setScreenCastParams(context, resolution, fps, deg, audio, quality)
-                                    },
-                                    label = { Text("${deg}°") },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("FPS", style = MaterialTheme.typography.bodySmall)
-                                Text(
-                                    text = "$fps fps",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = cs.primary
-                                )
-                            }
-                            Slider(
-                                value = fps.toFloat(),
-                                onValueChange = {
-                                    SettingsManager.setScreenCastParams(context, resolution, it.roundToInt(), rotation, audio, quality)
-                                },
-                                valueRange = 5f..30f
-                            )
-                        }
-
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Quality", style = MaterialTheme.typography.bodySmall)
-                                Text(
-                                    text = "$quality%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = cs.primary
-                                )
-                            }
-                            Slider(
-                                value = quality.toFloat(),
-                                onValueChange = {
-                                    SettingsManager.setScreenCastParams(context, resolution, fps, rotation, audio, it.roundToInt())
-                                },
-                                valueRange = 30f..95f
-                            )
-                        }
-                    }
+                    Text("Browse Files", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
 }
 
-/**
- * Shared Ultra-Clean Tonal M3 SyncPlay Party Card reused by both FTP Hosting and Casting tabs.
- */
 @Composable
-fun SyncPlayControlCard(
-    syncState: SyncPlayRoomState,
-    livePositionMs: Long,
-    syncPlayWebUrl: String,
-    isCastingContext: Boolean,
-    onPickMediaFile: () -> Unit,
-    onShowSyncQr: () -> Unit,
+private fun FtpScopePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     val cs = MaterialTheme.colorScheme
-
-    var showSettings by remember { mutableStateOf(false) }
-    var pinInput by remember(syncState.passcode) { mutableStateOf(syncState.passcode) }
-    var guestControl by remember(syncState.allowGuestControl) { mutableStateOf(syncState.allowGuestControl) }
-    var syncHostAudio by remember(syncState.syncHostAudioPlayer) { mutableStateOf(syncState.syncHostAudioPlayer) }
-    var leadTimeMs by remember(syncState.scheduleLeadTimeMs) { mutableFloatStateOf(syncState.scheduleLeadTimeMs.toFloat()) }
+    val uiScale = LocalUiScale.current
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.65f),
+        contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+        modifier = modifier.height(36.dp.scaled(uiScale))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun FtpAdvancedConfigCard(
+    isFtpRunning: Boolean,
+    portInput: String,
+    onPortChange: (String) -> Unit,
+    isAnonymousAccess: Boolean,
+    onAnonymousChange: (Boolean) -> Unit,
+    usernameInput: String,
+    onUsernameChange: (String) -> Unit,
+    passwordInput: String,
+    onPasswordChange: (String) -> Unit,
+    allowUploads: Boolean,
+    onAllowUploadsChange: (Boolean) -> Unit,
+    uploadPasswordInput: String,
+    onUploadPasswordChange: (String) -> Unit,
+    uploadFolderPath: String,
+    onSelectUploadFolder: () -> Unit,
+    hasUnsavedChanges: Boolean,
+    onApplyAndRestartFtp: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+    var expanded by remember { mutableStateOf(false) }
+    var showLoginPassword by remember { mutableStateOf(false) }
+
+    val tonalFieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = cs.surfaceContainerHighest.copy(alpha = 0.65f),
+        unfocusedContainerColor = cs.surfaceContainerHighest.copy(alpha = 0.5f),
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent
+    )
+
+    val dropzoneName = remember(uploadFolderPath) {
+        if (uploadFolderPath.isBlank()) "Default" else File(uploadFolderPath).name.ifBlank { "Custom" }
+    }
+
+    Surface(
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
         color = cs.surfaceContainerLow,
-        modifier = modifier.fillMaxWidth()
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.25f))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .padding(16.dp)
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -820,365 +627,483 @@ fun SyncPlayControlCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    text = "Port & Access",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    maxLines = 1
+                )
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(if (syncState.isActive) cs.primary else cs.outlineVariant)
-                    )
-                    Text(
-                        text = if (isCastingContext) "SyncPlay Cast" else "SyncPlay",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (syncState.isActive) {
+                    Surface(
+                        shape = CircleShape,
+                        color = cs.surfaceContainerHighest.copy(alpha = 0.6f)
+                    ) {
                         Text(
-                            text = "${syncState.connectedPeers.size}",
+                            text = ":${portInput.ifBlank { "2121" }}",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
-                            color = cs.primary
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(
-                        onClick = { showSettings = !showSettings },
-                        modifier = Modifier.testTag("syncplay_security_toggle")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Security,
-                            contentDescription = "SyncPlay Settings",
-                            tint = if (showSettings) cs.primary else cs.onSurfaceVariant
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = onPickMediaFile,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("syncplay_pick_media_button")
-                    ) {
-                        Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (syncState.isActive) "Change" else "Media")
-                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = "Expand Port & Access",
+                        tint = cs.onSurfaceVariant
+                    )
                 }
             }
 
-            // Room PIN strip
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = cs.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            AnimatedVisibility(visible = expanded || hasUnsavedChanges) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = "PIN ${syncState.passcode}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Row {
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(syncState.passcode))
-                                Toast.makeText(context, "Copied PIN", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.testTag("syncplay_copy_pin_button")
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy PIN", modifier = Modifier.size(16.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                val nextPin = SyncPlayManager.generatePin()
-                                pinInput = nextPin
-                                SyncPlayManager.updateRoomSecurity(nextPin, guestControl, leadTimeMs.toLong(), syncHostAudio)
-                            },
-                            modifier = Modifier.testTag("syncplay_regen_pin_button")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "New PIN", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-
-            if (showSettings) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = pinInput,
-                            onValueChange = {
-                                pinInput = it
-                                if (it.isNotBlank()) {
-                                    SyncPlayManager.updateRoomSecurity(it, guestControl, leadTimeMs.toLong(), syncHostAudio)
-                                }
-                            },
-                            label = { Text("Room PIN") },
+                        TextField(
+                            value = portInput,
+                            onValueChange = { onPortChange(it.filter { ch -> ch.isDigit() }.take(5)) },
+                            label = { Text("Port") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = tonalFieldColors,
+                            modifier = Modifier
+                                .width(116.dp.scaled(uiScale))
+                                .testTag("ftp_port_input")
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Guest Control", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = guestControl,
-                                onCheckedChange = {
-                                    guestControl = it
-                                    SyncPlayManager.updateRoomSecurity(pinInput, it, leadTimeMs.toLong(), syncHostAudio)
-                                }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Host Audio", style = MaterialTheme.typography.bodyMedium)
-                            Switch(
-                                checked = syncHostAudio,
-                                onCheckedChange = {
-                                    syncHostAudio = it
-                                    SyncPlayManager.updateRoomSecurity(pinInput, guestControl, leadTimeMs.toLong(), it)
-                                }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Lead Window", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = "${leadTimeMs.roundToInt()} ms",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = cs.primary
-                            )
-                        }
-                        Slider(
-                            value = leadTimeMs,
-                            onValueChange = {
-                                leadTimeMs = it
-                                SyncPlayManager.updateRoomSecurity(pinInput, guestControl, it.toLong(), syncHostAudio)
-                            },
-                            valueRange = 20f..350f
-                        )
-                    }
-                }
-            }
 
-            if (syncState.isActive) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.surfaceContainerHighest.copy(alpha = 0.45f),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = syncState.mediaFileName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val mins = (livePositionMs / 1000L) / 60L
-                                val secs = (livePositionMs / 1000L) % 60L
-                                Text(
-                                    text = "${if (syncState.isPlaying) "PLAY" else "PAUSE"} • ${String.format(Locale.US, "%02d:%02d", mins, secs)} • ${syncState.playbackSpeed}x",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = cs.primary
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    if (isCastingContext) SyncPlayManager.stopSession(clearMediaHistory = true)
-                                    else SyncPlayManager.stopSyncPlayAndServer(context)
-                                },
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = cs.errorContainer,
-                                    contentColor = cs.onErrorContainer
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(40.dp)
-                                    .testTag("syncplay_stop_button")
-                            ) {
-                                Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Stop")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    SyncPlayManager.triggerScheduledCommand(
-                                        context = context,
-                                        action = if (syncState.isPlaying) "PAUSE" else "PLAY",
-                                        actorName = "Host"
-                                    )
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1.3f)
-                                    .height(48.dp)
-                                    .testTag("syncplay_play_pause_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (syncState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (syncState.isPlaying) "Pause" else "Play", maxLines = 1)
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    val t = (syncState.currentPositionMs() - 10_000L).coerceAtLeast(0L)
-                                    SyncPlayManager.triggerScheduledCommand(context, "SEEK", targetPositionMs = t, actorName = "Host")
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier
-                                    .weight(0.85f)
-                                    .height(48.dp)
-                                    .testTag("syncplay_seek_back_button")
-                            ) {
-                                Icon(Icons.Default.Replay10, contentDescription = "-10s", modifier = Modifier.size(18.dp))
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    val t = syncState.currentPositionMs() + 10_000L
-                                    SyncPlayManager.triggerScheduledCommand(context, "SEEK", targetPositionMs = t, actorName = "Host")
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier
-                                    .weight(0.85f)
-                                    .height(48.dp)
-                                    .testTag("syncplay_seek_fwd_button")
-                            ) {
-                                Icon(Icons.Default.Forward10, contentDescription = "+10s", modifier = Modifier.size(18.dp))
-                            }
-                            OutlinedButton(
-                                onClick = { SyncPlayManager.stopSession(clearMediaHistory = true) },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .weight(0.95f)
-                                    .height(48.dp)
-                                    .testTag("syncplay_unload_button")
-                            ) {
-                                Text("Unload", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                                val selected = syncState.playbackSpeed == spd
-                                Surface(
-                                    onClick = {
-                                        SyncPlayManager.triggerScheduledCommand(context, "SPEED", speed = spd, actorName = "Host")
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) cs.primaryContainer else cs.surfaceContainerHigh,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = "${spd}x",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) cs.onPrimaryContainer else cs.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!isCastingContext) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = syncPlayWebUrl,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = cs.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    text = "Anonymous",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.onSurface,
+                                    maxLines = 1
                                 )
-                                Row {
-                                    IconButton(onClick = onShowSyncQr) {
-                                        Icon(Icons.Default.QrCode2, contentDescription = "SyncPlay QR", modifier = Modifier.size(16.dp))
+                                Switch(
+                                    checked = isAnonymousAccess,
+                                    onCheckedChange = onAnonymousChange,
+                                    modifier = Modifier.testTag("ftp_anonymous_switch")
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isAnonymousAccess) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextField(
+                                value = usernameInput,
+                                onValueChange = onUsernameChange,
+                                label = { Text("Username") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = tonalFieldColors,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ftp_username_input")
+                            )
+
+                            TextField(
+                                value = passwordInput,
+                                onValueChange = onPasswordChange,
+                                label = { Text("Password") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = tonalFieldColors,
+                                visualTransformation = if (showLoginPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showLoginPassword = !showLoginPassword }) {
+                                        Icon(
+                                            imageVector = if (showLoginPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "Toggle password"
+                                        )
                                     }
-                                    IconButton(onClick = {
-                                        clipboard.setText(AnnotatedString("$syncPlayWebUrl (PIN: ${syncState.passcode})"))
-                                        Toast.makeText(context, "Copied SyncPlay URL", Toast.LENGTH_SHORT).show()
-                                    }) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy SyncPlay URL", modifier = Modifier.size(16.dp))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ftp_password_input")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.surfaceContainerHighest.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Client Uploads",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                                maxLines = 1
+                            )
+                            Switch(
+                                checked = allowUploads,
+                                onCheckedChange = onAllowUploadsChange,
+                                modifier = Modifier.testTag("ftp_allow_uploads_switch")
+                            )
+                        }
+                    }
+
+                    if (allowUploads) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextField(
+                                value = uploadPasswordInput,
+                                onValueChange = onUploadPasswordChange,
+                                label = { Text("Dropzone PIN") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = tonalFieldColors,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ftp_upload_pin_input")
+                            )
+
+                            FilledTonalButton(
+                                onClick = onSelectUploadFolder,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .height(42.dp.scaled(uiScale))
+                                    .testTag("ftp_pick_dropzone_folder_button")
+                            ) {
+                                Text("Folder: $dropzoneName", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = onApplyAndRestartFtp,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp.scaled(uiScale))
+                            .testTag("ftp_apply_restart_button")
+                    ) {
+                        Text(
+                            text = if (isFtpRunning) "Apply & Restart" else "Save",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FtpScopeAndFilesManagerModalContent(
+    context: Context,
+    hostedMode: FtpHostedMode,
+    onHostedModeChange: (FtpHostedMode) -> Unit,
+    customFolderPath: String,
+    onSelectCustomFolder: () -> Unit,
+    batchItems: List<File>,
+    onOpenBatchPicker: () -> Unit,
+    onClearBatch: () -> Unit,
+    onRemoveBatchItem: (File) -> Unit,
+    refreshNonce: Int,
+    onRefresh: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FtpScopePill(
+                label = "Full Storage",
+                selected = hostedMode == FtpHostedMode.FULL_STORAGE,
+                onClick = { onHostedModeChange(FtpHostedMode.FULL_STORAGE) },
+                modifier = Modifier.weight(1f)
+            )
+            FtpScopePill(
+                label = "Folder",
+                selected = hostedMode == FtpHostedMode.CUSTOM_FOLDER,
+                onClick = { onHostedModeChange(FtpHostedMode.CUSTOM_FOLDER) },
+                modifier = Modifier.weight(1f)
+            )
+            FtpScopePill(
+                label = "Files (${batchItems.size})",
+                selected = hostedMode == FtpHostedMode.BATCH_FILES,
+                onClick = { onHostedModeChange(FtpHostedMode.BATCH_FILES) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (hostedMode == FtpHostedMode.CUSTOM_FOLDER) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = customFolderPath.ifBlank { "No folder selected" },
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    color = cs.primary,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    onClick = onSelectCustomFolder,
+                    shape = CircleShape,
+                    modifier = Modifier.height(34.dp.scaled(uiScale))
+                ) {
+                    Text("Change", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (hostedMode == FtpHostedMode.BATCH_FILES) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onOpenBatchPicker,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp.scaled(uiScale))
+                ) {
+                    Text("Add Files", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+                if (batchItems.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = onClearBatch,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = cs.errorContainer,
+                            contentColor = cs.onErrorContainer
+                        ),
+                        modifier = Modifier.height(36.dp.scaled(uiScale))
+                    ) {
+                        Text("Clear", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        FtpDirectoryPreviewBrowser(
+            context = context,
+            hostedMode = hostedMode,
+            customFolderPath = customFolderPath,
+            batchItems = batchItems,
+            onRemoveBatchItem = onRemoveBatchItem,
+            refreshNonce = refreshNonce,
+            onRefresh = onRefresh
+        )
+    }
+}
+
+@Composable
+private fun FtpDirectoryPreviewBrowser(
+    context: Context,
+    hostedMode: FtpHostedMode,
+    customFolderPath: String,
+    batchItems: List<File>,
+    onRemoveBatchItem: (File) -> Unit,
+    refreshNonce: Int,
+    onRefresh: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+
+    val rootDir = remember(hostedMode, customFolderPath) {
+        when (hostedMode) {
+            FtpHostedMode.FULL_STORAGE -> Environment.getExternalStorageDirectory()
+            FtpHostedMode.CUSTOM_FOLDER -> {
+                if (customFolderPath.isNotBlank()) File(customFolderPath) else Environment.getExternalStorageDirectory()
+            }
+            FtpHostedMode.BATCH_FILES -> null
+        }
+    }
+
+    var currentDir by remember(rootDir) { mutableStateOf(rootDir) }
+
+    val displayedEntries = remember(hostedMode, currentDir, batchItems, refreshNonce) {
+        when (hostedMode) {
+            FtpHostedMode.BATCH_FILES -> batchItems.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+            else -> {
+                val dir = currentDir ?: Environment.getExternalStorageDirectory()
+                dir.listFiles()?.toList()
+                    ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                    ?: emptyList()
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 260.dp, max = 420.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = cs.surfaceContainerLowest
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (hostedMode != FtpHostedMode.BATCH_FILES && currentDir != null && rootDir != null) {
+                val canGoUp = currentDir!!.absolutePath != rootDir.absolutePath && currentDir!!.parentFile != null
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (canGoUp) {
+                            IconButton(
+                                onClick = { currentDir = currentDir?.parentFile ?: rootDir },
+                                modifier = Modifier.size(28.dp.scaled(uiScale))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Parent Folder",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = currentDir!!.name.ifEmpty { "/" },
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = "${displayedEntries.size} items",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (displayedEntries.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No files in current scope",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(displayedEntries, key = { it.absolutePath }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = cs.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = item.isDirectory && hostedMode != FtpHostedMode.BATCH_FILES) {
+                                    currentDir = item
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                                        contentDescription = null,
+                                        tint = if (item.isDirectory) cs.primary else cs.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (!item.isDirectory) {
+                                        Text(
+                                            text = Formatter.formatShortFileSize(context, item.length()),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = cs.onSurfaceVariant
+                                        )
                                     }
-                                    IconButton(onClick = {
-                                        try {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(syncPlayWebUrl)))
-                                        } catch (_: Exception) {}
-                                    }) {
-                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open SyncPlay", modifier = Modifier.size(16.dp))
+                                    if (hostedMode == FtpHostedMode.BATCH_FILES) {
+                                        IconButton(
+                                            onClick = { onRemoveBatchItem(item) },
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "Remove file",
+                                                tint = cs.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1188,4 +1113,9 @@ fun SyncPlayControlCard(
             }
         }
     }
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
 }

@@ -36,6 +36,9 @@ data class OmniOSWindowState(
     val isFocused: Boolean = true,
     val closable: Boolean = true,
     val minimizable: Boolean = true,
+    val snapZone: String = "",
+    val preSnapWidth: Int = 0,
+    val preSnapHeight: Int = 0,
     val appData: JSONObject = JSONObject()
 ) {
     fun toJson(needsContentRefresh: Boolean = false): JSONObject = JSONObject().apply {
@@ -52,6 +55,9 @@ data class OmniOSWindowState(
         put("isFocused", isFocused)
         put("closable", closable)
         put("minimizable", minimizable)
+        put("snapZone", snapZone)
+        put("preSnapWidth", preSnapWidth)
+        put("preSnapHeight", preSnapHeight)
         put("needsContentRefresh", needsContentRefresh)
         put("appData", appData)
     }
@@ -97,9 +103,11 @@ data class OmniOSTouchTelemetrySnapshot(
  * Server-authoritative state engine for OmniOS desktop sessions.
  *
  * Manages:
- * - Authoritative window tree (z-ordering, focus, drag/resize, close locks)
+ * - Authoritative window tree (z-ordering, focus, drag/resize, half/quadrant snap, close locks)
  * - Host Admin app whitelist enforcement (immediately closing revoked apps)
  * - Locked full-screen SyncPlay window injection (`closable = false`, `minimizable = true`)
+ * - Interactive 3-dot -> Touchpad Touch -> 4-dot -> Samsung DeX light-sweep boot handshake
+ * - 60fps virtual touchpad cursor, scroll, D-pad, and device keyboard synthesis broadcast
  * - Real Android device diagnostics (RAM, battery, temperature)
  * - Binary touch input telemetry & server-side admin gating
  */
@@ -126,11 +134,33 @@ object OmniOSStateEngine {
     private val _touchTelemetry = MutableStateFlow(OmniOSTouchTelemetrySnapshot())
     val touchTelemetry: StateFlow<OmniOSTouchTelemetrySnapshot> = _touchTelemetry.asStateFlow()
 
+    // Interactive remote boot sequence & host Touchpad controller state
+    private val _isRemoteBootActivated = MutableStateFlow(false)
+    val isRemoteBootActivated: StateFlow<Boolean> = _isRemoteBootActivated.asStateFlow()
+
+    private val _remoteDisplayConnected = MutableStateFlow(false)
+    val remoteDisplayConnected: StateFlow<Boolean> = _remoteDisplayConnected.asStateFlow()
+
+    private val _touchpadFullScreenVisible = MutableStateFlow(false)
+    val touchpadFullScreenVisible: StateFlow<Boolean> = _touchpadFullScreenVisible.asStateFlow()
+
+    private val _showFloatingPipBubble = MutableStateFlow(false)
+    val showFloatingPipBubble: StateFlow<Boolean> = _showFloatingPipBubble.asStateFlow()
+
     @Volatile
     var onDeltaBroadcast: ((JSONArray) -> Unit)? = null
 
     @Volatile
     var onAdminConfigBroadcast: ((JSONObject) -> Unit)? = null
+
+    @Volatile
+    var onBootActivatedBroadcast: (() -> Unit)? = null
+
+    @Volatile
+    var onRemoteInputBroadcast: ((JSONObject) -> Unit)? = null
+
+    @Volatile
+    var onOpenHostBrowserCallback: ((String) -> Unit)? = null
 
     init {
         notifications.add(
@@ -147,6 +177,8 @@ object OmniOSStateEngine {
         windows.clear()
         zCounter.set(20)
         winCounter.set(1)
+        _isRemoteBootActivated.value = false
+        _remoteDisplayConnected.value = false
         synchronized(notifications) {
             notifications.clear()
             notifications.add(
@@ -163,6 +195,52 @@ object OmniOSStateEngine {
         if (room.isActive) {
             syncWithSyncPlayState(room, force = true)
         }
+    }
+
+    /**
+     * Called when a remote/wireless/wired OmniOS client connects.
+     * Immediately opens the full-screen Touchpad window on the host device and enables the
+     * floating PiP control bubble while the remote display shows the 3-dots waiting loader.
+     */
+    fun notifyRemoteDisplayConnected(isBuiltInPreview: Boolean) {
+        if (isBuiltInPreview) return
+        val wasConnected = _remoteDisplayConnected.value
+        _remoteDisplayConnected.value = true
+        _showFloatingPipBubble.value = true
+        if (!wasConnected || !_isRemoteBootActivated.value) {
+            _touchpadFullScreenVisible.value = true
+        }
+    }
+
+    /**
+     * Triggered on the host's first touch of the Touchpad window.
+     * Fires the 4-dot Google Assistant bounce -> Samsung DeX light-sweep animation on the cast display.
+     */
+    fun activateRemoteBootSequence() {
+        if (!_isRemoteBootActivated.value) {
+            _isRemoteBootActivated.value = true
+            onBootActivatedBroadcast?.invoke()
+        }
+    }
+
+    fun setTouchpadFullScreenVisible(visible: Boolean) {
+        _touchpadFullScreenVisible.value = visible
+        if (!visible && (ServerManager.state.value.isCastingRunning || OmniOSHostServer.isRunning)) {
+            _showFloatingPipBubble.value = true
+        }
+    }
+
+    fun setFloatingPipBubbleVisible(visible: Boolean) {
+        _showFloatingPipBubble.value = visible
+    }
+
+    /**
+     * Broadcasts 60fps virtual touchpad pointer deltas, mouse clicks, scrollbar deltas,
+     * D-pad navigation, or device soft-keyboard events to all connected OmniOS displays.
+     */
+    fun dispatchHostRemoteInput(eventJson: JSONObject) {
+        activateRemoteBootSequence()
+        onRemoteInputBroadcast?.invoke(eventJson)
     }
 
     fun handleAdminConfigUpdated(settings: OmniOSAdminSettings) {
@@ -281,8 +359,10 @@ object OmniOSStateEngine {
         val title = customTitle ?: descriptor?.name ?: appId.replaceFirstChar { it.uppercase() }
         val offset = ((winCounter.getAndIncrement() - 1) % 6) * 28
         val (defaultW, defaultH) = when (appId) {
+            "browser" -> 980 to 620
+            "office_viewer" -> 920 to 600
             "files", "markdown_studio", "code_studio", "table_studio", "photo_studio" -> 860 to 560
-            "file_converter", "video", "pdf" -> 800 to 540
+            "file_converter", "video", "pdf" -> 840 to 560
             "syncplay" -> 960 to 620
             "settings", "sysmon" -> 740 to 520
             else -> 720 to 480
@@ -297,7 +377,7 @@ object OmniOSStateEngine {
             appId = appId,
             title = title,
             x = 70 + offset,
-            y = 56 + offset,
+            y = 48 + offset,
             width = defaultW,
             height = defaultH,
             zIndex = zCounter.incrementAndGet(),
@@ -360,10 +440,69 @@ object OmniOSStateEngine {
                     isMaximized = nextMax,
                     isMinimized = false,
                     isFocused = true,
+                    snapZone = if (nextMax) "maximize" else "",
                     zIndex = zCounter.incrementAndGet()
                 )
                 windows[winId] = updated
                 patches.put(windowPatch("update", updated, needsRefresh = false))
+            }
+
+            "snap" -> {
+                val zone = json.optString("zone", "")
+                unfocusAllWindows(patches, excludeId = winId)
+                if (zone == "maximize") {
+                    val updated = current.copy(
+                        isMaximized = true,
+                        isMinimized = false,
+                        isFocused = true,
+                        snapZone = "maximize",
+                        preSnapWidth = if (current.preSnapWidth > 0) current.preSnapWidth else current.width,
+                        preSnapHeight = if (current.preSnapHeight > 0) current.preSnapHeight else current.height,
+                        zIndex = zCounter.incrementAndGet()
+                    )
+                    windows[winId] = updated
+                    patches.put(windowPatch("update", updated, needsRefresh = false))
+                } else if (zone == "unsnap" || zone.isBlank()) {
+                    val restoredW = if (current.preSnapWidth > 0) current.preSnapWidth else json.optInt("width", current.width)
+                    val restoredH = if (current.preSnapHeight > 0) current.preSnapHeight else json.optInt("height", current.height)
+                    val nx = json.optInt("x", current.x).coerceAtLeast(0)
+                    val ny = json.optInt("y", current.y).coerceAtLeast(0)
+                    val updated = current.copy(
+                        x = nx,
+                        y = ny,
+                        width = restoredW.coerceAtLeast(320),
+                        height = restoredH.coerceAtLeast(220),
+                        isMaximized = false,
+                        isMinimized = false,
+                        isFocused = true,
+                        snapZone = "",
+                        preSnapWidth = 0,
+                        preSnapHeight = 0,
+                        zIndex = zCounter.incrementAndGet()
+                    )
+                    windows[winId] = updated
+                    patches.put(windowPatch("update", updated, needsRefresh = false))
+                } else {
+                    val nx = json.optInt("x", current.x).coerceAtLeast(0)
+                    val ny = json.optInt("y", current.y).coerceAtLeast(0)
+                    val nw = json.optInt("width", current.width).coerceAtLeast(280)
+                    val nh = json.optInt("height", current.height).coerceAtLeast(200)
+                    val updated = current.copy(
+                        x = nx,
+                        y = ny,
+                        width = nw,
+                        height = nh,
+                        isMaximized = false,
+                        isMinimized = false,
+                        isFocused = true,
+                        snapZone = zone,
+                        preSnapWidth = if (current.snapZone.isEmpty() && current.preSnapWidth == 0) current.width else current.preSnapWidth,
+                        preSnapHeight = if (current.snapZone.isEmpty() && current.preSnapHeight == 0) current.height else current.preSnapHeight,
+                        zIndex = zCounter.incrementAndGet()
+                    )
+                    windows[winId] = updated
+                    patches.put(windowPatch("update", updated, needsRefresh = false))
+                }
             }
 
             "close" -> {
@@ -382,8 +521,20 @@ object OmniOSStateEngine {
 
             "move" -> {
                 val nx = json.optInt("x", current.x).coerceAtLeast(0)
-                val ny = json.optInt("y", current.y).coerceAtLeast(28)
-                val updated = current.copy(x = nx, y = ny)
+                val ny = json.optInt("y", current.y).coerceAtLeast(0)
+                val nw = if (json.has("width")) json.optInt("width", current.width).coerceAtLeast(320) else current.width
+                val nh = if (json.has("height")) json.optInt("height", current.height).coerceAtLeast(220) else current.height
+                val clearSnap = json.optBoolean("clearSnap", false)
+                val updated = current.copy(
+                    x = nx,
+                    y = ny,
+                    width = nw,
+                    height = nh,
+                    isMaximized = if (clearSnap) false else current.isMaximized,
+                    snapZone = if (clearSnap) "" else current.snapZone,
+                    preSnapWidth = if (clearSnap) 0 else current.preSnapWidth,
+                    preSnapHeight = if (clearSnap) 0 else current.preSnapHeight
+                )
                 windows[winId] = updated
                 patches.put(windowPatch("update", updated, needsRefresh = false))
             }
@@ -391,7 +542,7 @@ object OmniOSStateEngine {
             "resize" -> {
                 val nw = json.optInt("width", current.width).coerceAtLeast(320)
                 val nh = json.optInt("height", current.height).coerceAtLeast(220)
-                val updated = current.copy(width = nw, height = nh)
+                val updated = current.copy(width = nw, height = nh, snapZone = "", isMaximized = false)
                 windows[winId] = updated
                 patches.put(windowPatch("update", updated, needsRefresh = false))
             }
@@ -450,6 +601,13 @@ object OmniOSStateEngine {
                 if (patches.length() > 0) onDeltaBroadcast?.invoke(patches)
             }
 
+            appId == "browser" && action == "open_on_host" -> {
+                val url = json.optString("url", "")
+                if (url.isNotBlank()) {
+                    onOpenHostBrowserCallback?.invoke(url)
+                }
+            }
+
             appId == "files" && action == "open_shared_file" -> {
                 val filePath = json.optString("path", "")
                 val file = File(filePath)
@@ -468,6 +626,19 @@ object OmniOSStateEngine {
         val rawUrl = "/api/files/raw?path=$encodedPath"
 
         when (ext) {
+            "doc", "docx", "ppt", "pptx", "xls", "xlsx" -> {
+                openAppWindow(
+                    appId = "office_viewer",
+                    customTitle = "Office & Slides — ${file.name}",
+                    initialData = JSONObject().apply {
+                        put("filePath", file.absolutePath)
+                        put("fileName", file.name)
+                        put("ext", ext)
+                        put("previewUrl", "/api/files/office/preview?path=$encodedPath")
+                    }
+                )
+            }
+
             "md", "markdown", "txt" -> {
                 val content = try { file.readText().take(512_000) } catch (_: Exception) { "" }
                 openAppWindow(
@@ -508,7 +679,7 @@ object OmniOSStateEngine {
                 )
             }
 
-            "png", "jpg", "jpeg", "webp", "gif", "bmp" -> {
+            "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg" -> {
                 openAppWindow(
                     appId = "photo_studio",
                     customTitle = "Photo Studio — ${file.name}",
@@ -550,8 +721,10 @@ object OmniOSStateEngine {
                     appId = "pdf",
                     customTitle = "PDF — ${file.name}",
                     initialData = JSONObject().apply {
+                        put("filePath", file.absolutePath)
                         put("docName", file.name)
                         put("pdfUrl", rawUrl)
+                        put("pdfInfoUrl", "/api/files/pdf/info?path=$encodedPath")
                     }
                 )
             }
@@ -664,6 +837,7 @@ object OmniOSStateEngine {
             put("quickPanel", buildQuickPanelJson(admin))
             put("systemStats", _systemStats.value.toJson())
             put("syncPlay", SyncPlayManager.buildStateJson("STATE"))
+            put("bootActivated", _isRemoteBootActivated.value)
         }
     }
 

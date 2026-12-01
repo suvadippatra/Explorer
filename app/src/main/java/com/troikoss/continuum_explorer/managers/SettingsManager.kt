@@ -91,6 +91,8 @@ object SettingsManager {
     private const val KEY_HTTP_WEBSITE_PATH = "http_website_path"
     private const val KEY_HTTP_WEBSITE_SECURE_TOKEN = "http_website_secure_token"
     private const val KEY_HTTP_WEBSITE_REQUIRE_AUTH = "http_website_require_auth"
+    private const val KEY_HTTP_PORT = "http_port"
+    private const val KEY_CASTING_PORT = "casting_port"
     private const val KEY_UI_SCALE_PERCENT = "ui_scale_percent"
     private const val KEY_SIDEBAR_COMPRESSED_RAIL = "sidebar_compressed_rail"
 
@@ -117,6 +119,12 @@ object SettingsManager {
 
     private val _httpWebsiteAccessPin = mutableStateOf("248610")
     val httpWebsiteAccessPin: State<String> = _httpWebsiteAccessPin
+
+    private val _httpPort = mutableIntStateOf(8080)
+    val httpPort: State<Int> = _httpPort
+
+    private val _castingPort = mutableIntStateOf(8080)
+    val castingPort: State<Int> = _castingPort
 
     fun toggleWideSidebarCollapsed() {
         _isWideSidebarCollapsed.value = !_isWideSidebarCollapsed.value
@@ -171,6 +179,22 @@ object SettingsManager {
             .putBoolean(KEY_HTTP_WEBSITE_REQUIRE_AUTH, requireAuth)
             .putString(KEY_HTTP_WEBSITE_SECURE_TOKEN, cleanPin)
             .apply()
+        GlobalEvents.triggerConfigUpdate()
+    }
+
+    fun setHttpPort(context: Context, port: Int) {
+        val clamped = port.coerceIn(1024, 65535)
+        _httpPort.value = clamped
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_HTTP_PORT, clamped).apply()
+        GlobalEvents.triggerConfigUpdate()
+    }
+
+    fun setCastingPort(context: Context, port: Int) {
+        val clamped = port.coerceIn(1024, 65535)
+        _castingPort.value = clamped
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_CASTING_PORT, clamped).apply()
         GlobalEvents.triggerConfigUpdate()
     }
 
@@ -469,6 +493,8 @@ object SettingsManager {
         _httpWebsitePath.value = prefs.getString(KEY_HTTP_WEBSITE_PATH, "") ?: ""
         _httpWebsiteRequireAuth.value = prefs.getBoolean(KEY_HTTP_WEBSITE_REQUIRE_AUTH, false)
         _httpWebsiteAccessPin.value = prefs.getString(KEY_HTTP_WEBSITE_SECURE_TOKEN, "248610") ?: "248610"
+        _httpPort.intValue = prefs.getInt(KEY_HTTP_PORT, 8080).coerceIn(1024, 65535)
+        _castingPort.intValue = prefs.getInt(KEY_CASTING_PORT, 8080).coerceIn(1024, 65535)
 
         val loadHandler = { key: String ->
             val saved = prefs.getString(key, DefaultAppHandler.INTERNAL_PREVIEWER.name)

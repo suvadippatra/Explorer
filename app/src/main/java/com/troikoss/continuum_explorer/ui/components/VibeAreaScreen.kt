@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -37,10 +38,12 @@ import com.troikoss.continuum_explorer.data.db.SuiteActivityType
 import com.troikoss.continuum_explorer.data.db.SuiteRecentDatabase
 import com.troikoss.continuum_explorer.data.db.SuiteRecentRecord
 import com.troikoss.continuum_explorer.domain.logic.FileOpenPolicyEngine
+import com.troikoss.continuum_explorer.managers.FtpBucketManager
 import com.troikoss.continuum_explorer.managers.SettingsManager
 import com.troikoss.continuum_explorer.model.UniversalFile
 import com.troikoss.continuum_explorer.rules.MiniAppRegistry
 import com.troikoss.continuum_explorer.rules.MiniAppRuleDescriptor
+import com.troikoss.continuum_explorer.server.ServerManager
 import com.troikoss.continuum_explorer.ui.components.suite.HoverPreviewPopupHost
 import com.troikoss.continuum_explorer.ui.components.suite.SingleRowCommandBar
 import com.troikoss.continuum_explorer.ui.components.suite.TonalSearchPill
@@ -64,9 +67,10 @@ data class EditorTool(
 
 /**
  * Ultra-Clean Tonal Flat Material 3 Desktop & Mobile "My Suite" Workspace.
- * - Single 48dp command bar (no subtitle, no decorative title icon)
- * - Balanced 5-tile horizontal Studio Bento Dock on desktop
- * - Borderless filterable Recent Table / Grid with 2-second desktop hover preview
+ * - Single 48dp command bar with Resume Last File action
+ * - Balanced 5-tile horizontal Studio Bento Dock
+ * - Pinned Project Folders & Pinned Files Quick-Access Bar
+ * - Rich Content Snippets & Inline Quick-Action Menu (Pin, Rename, Host Live, Remove) on every Recent item
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -81,9 +85,11 @@ fun VibeAreaScreen(
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var showOpenFilePicker by remember { mutableStateOf(false) }
     var showTargetDirPicker by remember { mutableStateOf(false) }
+    var showPinFolderPicker by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var renameTargetFile by remember { mutableStateOf<File?>(null) }
+    var renameInputText by remember { mutableStateOf("") }
 
-    var newFileNameInput by remember { mutableStateOf("notes.md") }
     var targetDirectory by remember {
         mutableStateOf(
             File(
@@ -94,35 +100,55 @@ fun VibeAreaScreen(
         )
     }
 
+    var newFileNameInput by remember(targetDirectory) {
+        mutableStateOf(SuiteRecentDatabase.generateNextAvailableFileName(targetDirectory, "Note.md"))
+    }
+
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilterId by remember { mutableStateOf("all") }
+    var selectedFolderFilterPath by remember { mutableStateOf<String?>(null) }
     var isGridView by remember { mutableStateOf(false) }
     val isFullScreen by SettingsManager.isFullScreenTabBarHidden
     val isWideSidebarCollapsed by SettingsManager.isWideSidebarCollapsed
 
     LaunchedEffect(Unit) {
         SuiteRecentDatabase.init(context)
+        FtpBucketManager.initialize(context)
     }
 
     val activeMiniApps = remember { MiniAppRegistry.activeMiniApps }
 
-    val suiteRecentPairs = remember(SuiteRecentDatabase.records.size, searchQuery, selectedFilterId) {
-        val allValid = SuiteRecentDatabase.getValidUniversalFiles(context)
-        allValid.filter { (rec, _) ->
+    val allValidRecentPairs = remember(SuiteRecentDatabase.records.toList()) {
+        SuiteRecentDatabase.getValidUniversalFiles(context)
+    }
+
+    val pinnedFoldersList = remember(SuiteRecentDatabase.pinnedFolders.toList()) {
+        SuiteRecentDatabase.getValidPinnedFolders(context)
+    }
+
+    val pinnedFilePairs = remember(allValidRecentPairs) {
+        allValidRecentPairs.filter { it.first.isPinned }
+    }
+
+    val suiteRecentPairs = remember(allValidRecentPairs, searchQuery, selectedFilterId, selectedFolderFilterPath) {
+        allValidRecentPairs.filter { (rec, _) ->
             val matchesFilter = when (selectedFilterId) {
                 "all" -> true
+                "pinned" -> rec.isPinned
                 "text_editor" -> rec.editorToolId == "text_editor" || rec.extension in setOf("md", "markdown", "txt", "org", "adoc")
                 "code_studio" -> rec.editorToolId == "code_studio" || rec.extension in setOf("kt", "java", "py", "js", "ts", "html", "css", "json", "xml", "yaml", "sh", "sql")
                 "csv_editor" -> rec.editorToolId == "csv_editor" || rec.extension in setOf("csv", "tsv")
                 "image_studio" -> rec.editorToolId == "image_studio" || rec.extension in setOf("jpg", "jpeg", "png", "webp", "bmp")
                 else -> true
             }
+            val matchesFolder = selectedFolderFilterPath == null ||
+                rec.absolutePath.startsWith(selectedFolderFilterPath!!)
             val q = searchQuery.trim()
             val matchesQuery = q.isEmpty() ||
                 rec.fileName.contains(q, ignoreCase = true) ||
                 rec.extension.contains(q, ignoreCase = true) ||
                 rec.editorToolName.contains(q, ignoreCase = true)
-            matchesFilter && matchesQuery
+            matchesFilter && matchesFolder && matchesQuery
         }
     }
 
@@ -140,6 +166,17 @@ fun VibeAreaScreen(
             activityType = activityType
         )
         appState?.openInEdit(uFile)
+    }
+
+    fun hostFileOrFolderLive(file: File) {
+        FtpBucketManager.addItem(context, file)
+        if (file.extension.lowercase() in setOf("html", "htm")) {
+            SettingsManager.setHttpWebsitePath(context, file.absolutePath)
+        }
+        ServerManager.startHttpServer(context)
+        val ip = ServerManager.state.value.ipAddress
+        val port = SettingsManager.httpPort.value
+        Toast.makeText(context, "Hosted live at http://$ip:$port", Toast.LENGTH_LONG).show()
     }
 
     fun handleMiniAppClick(descriptor: MiniAppRuleDescriptor) {
@@ -160,7 +197,8 @@ fun VibeAreaScreen(
         InAppFilePickerDialog(
             title = "Open File",
             selectFolders = false,
-            initialDirectory = Environment.getExternalStorageDirectory(),
+            initialDirectory = selectedFolderFilterPath?.let { File(it) }?.takeIf { it.exists() }
+                ?: Environment.getExternalStorageDirectory(),
             onDismiss = { showOpenFilePicker = false },
             onSelected = { selectedFile ->
                 showOpenFilePicker = false
@@ -177,7 +215,74 @@ fun VibeAreaScreen(
             onDismiss = { showTargetDirPicker = false },
             onSelected = { folder ->
                 showTargetDirPicker = false
-                if (folder.isDirectory) targetDirectory = folder
+                if (folder.isDirectory) {
+                    targetDirectory = folder
+                    newFileNameInput = SuiteRecentDatabase.generateNextAvailableFileName(folder, newFileNameInput)
+                }
+            }
+        )
+    }
+
+    if (showPinFolderPicker) {
+        InAppFilePickerDialog(
+            title = "Pin Project Folder to My Suite",
+            selectFolders = true,
+            initialDirectory = Environment.getExternalStorageDirectory(),
+            onDismiss = { showPinFolderPicker = false },
+            onSelected = { folder ->
+                showPinFolderPicker = false
+                if (folder.isDirectory) {
+                    SuiteRecentDatabase.addPinnedFolder(context, folder)
+                    selectedFolderFilterPath = folder.absolutePath
+                    targetDirectory = folder
+                    Toast.makeText(context, "Pinned folder: ${folder.name}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    renameTargetFile?.let { fileToRename ->
+        AlertDialog(
+            onDismissRequest = { renameTargetFile = null },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Rename File", fontWeight = FontWeight.Bold) },
+            text = {
+                TextField(
+                    value = renameInputText,
+                    onValueChange = { renameInputText = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val renamed = SuiteRecentDatabase.renameRecordFile(context, fileToRename, renameInputText)
+                        if (renamed != null) {
+                            Toast.makeText(context, "Renamed to ${renamed.name}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not rename file", Toast.LENGTH_SHORT).show()
+                        }
+                        renameTargetFile = null
+                    },
+                    shape = CircleShape
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetFile = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -186,7 +291,7 @@ fun VibeAreaScreen(
         val cleanName = newFileNameInput.trim()
         AlertDialog(
             onDismissRequest = { showCreateFileDialog = false },
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("New File", fontWeight = FontWeight.Bold) },
             text = {
@@ -195,9 +300,9 @@ fun VibeAreaScreen(
                         value = newFileNameInput,
                         onValueChange = { newFileNameInput = it },
                         label = { Text("File Name") },
-                        placeholder = { Text("notes.md") },
+                        placeholder = { Text("Note_1.md") },
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -224,12 +329,13 @@ fun VibeAreaScreen(
                             FilterChip(
                                 selected = isSelected,
                                 onClick = {
-                                    newFileNameInput = if (isTodo) {
+                                    val candidate = if (isTodo) {
                                         "todo.txt"
                                     } else {
-                                        val base = newFileNameInput.substringBeforeLast('.', newFileNameInput).ifBlank { "untitled" }
+                                        val base = newFileNameInput.substringBeforeLast('.', newFileNameInput).ifBlank { "Note" }
                                         "$base$presetExt"
                                     }
+                                    newFileNameInput = SuiteRecentDatabase.generateNextAvailableFileName(targetDirectory, candidate)
                                 },
                                 label = { Text(presetExt, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
                             )
@@ -237,11 +343,11 @@ fun VibeAreaScreen(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { showTargetDirPicker = true }
                     ) {
                         Row(
@@ -269,29 +375,35 @@ fun VibeAreaScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val safeName = cleanName.ifBlank { "untitled.md" }
-                    try {
-                        if (!targetDirectory.exists()) targetDirectory.mkdirs()
-                        val outFile = File(targetDirectory, safeName)
-                        if (!outFile.exists()) {
-                            outFile.createNewFile()
-                            val ext = outFile.extension.lowercase()
-                            val seed = when {
-                                safeName.endsWith("todo.txt", ignoreCase = true) -> "(A) New task +Project\n"
-                                ext == "csv" -> "Column 1,Column 2,Column 3\nItem 1,Value,100\n"
-                                ext == "md" -> "# ${outFile.nameWithoutExtension}\n\n"
-                                ext == "html" -> "<!DOCTYPE html>\n<html>\n<head><title>${outFile.nameWithoutExtension}</title></head>\n<body>\n<h1>Hello</h1>\n</body>\n</html>\n"
-                                else -> ""
+                Button(
+                    onClick = {
+                        val safeName = SuiteRecentDatabase.generateNextAvailableFileName(
+                            targetDirectory,
+                            cleanName.ifBlank { "Note.md" }
+                        )
+                        try {
+                            if (!targetDirectory.exists()) targetDirectory.mkdirs()
+                            val outFile = File(targetDirectory, safeName)
+                            if (!outFile.exists()) {
+                                outFile.createNewFile()
+                                val ext = outFile.extension.lowercase()
+                                val seed = when {
+                                    safeName.endsWith("todo.txt", ignoreCase = true) -> "(A) New task +Project\n"
+                                    ext == "csv" -> "Column 1,Column 2,Column 3\nItem 1,Value,100\n"
+                                    ext == "md" -> "# ${outFile.nameWithoutExtension}\n\n"
+                                    ext == "html" -> "<!DOCTYPE html>\n<html>\n<head><title>${outFile.nameWithoutExtension}</title></head>\n<body>\n<h1>Hello</h1>\n</body>\n</html>\n"
+                                    else -> ""
+                                }
+                                if (seed.isNotEmpty()) outFile.writeText(seed)
                             }
-                            if (seed.isNotEmpty()) outFile.writeText(seed)
+                            showCreateFileDialog = false
+                            openFileDirectlyInEditor(outFile, SuiteActivityType.CREATED)
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Create failed: ${e.message}", Toast.LENGTH_SHORT).show()
                         }
-                        showCreateFileDialog = false
-                        openFileDirectlyInEditor(outFile, SuiteActivityType.CREATED)
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "Create failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text("Create") }
+                    },
+                    shape = CircleShape
+                ) { Text("Create") }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateFileDialog = false }) { Text("Cancel") }
@@ -310,6 +422,7 @@ fun VibeAreaScreen(
         val isDesktop = containerWidth >= 680.dp
         val isMediumTablet = containerWidth in 460.dp..679.dp
         val isNarrow = containerWidth < 520.dp
+        val lastRecentFile = allValidRecentPairs.firstOrNull()?.second?.fileRef
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Unified 46dp Single-Row Command Bar
@@ -346,16 +459,44 @@ fun VibeAreaScreen(
                         TonalSearchPill(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = "Search recent files",
+                            placeholder = "Search recent & pinned files",
                             modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth(),
                             testTagName = "suite_search_input"
                         )
                     }
                 },
                 actionsContent = {
+                    if (lastRecentFile != null && !isNarrow) {
+                        FilledTonalButton(
+                            onClick = { openFileDirectlyInEditor(lastRecentFile, SuiteActivityType.EDITED) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier
+                                .height((32f * uiScale).dp)
+                                .testTag("suite_resume_last_button"),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size((15f * uiScale).dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Resume ${lastRecentFile.name.take(14)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+
                     if (isNarrow) {
                         IconButton(
-                            onClick = { showCreateFileDialog = true },
+                            onClick = {
+                                newFileNameInput = SuiteRecentDatabase.generateNextAvailableFileName(targetDirectory, "Note.md")
+                                showCreateFileDialog = true
+                            },
                             modifier = Modifier
                                 .size((36f * uiScale).dp)
                                 .testTag("suite_new_file_button")
@@ -382,7 +523,10 @@ fun VibeAreaScreen(
                         }
                     } else {
                         FilledTonalButton(
-                            onClick = { showCreateFileDialog = true },
+                            onClick = {
+                                newFileNameInput = SuiteRecentDatabase.generateNextAvailableFileName(targetDirectory, "Note.md")
+                                showCreateFileDialog = true
+                            },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .height((32f * uiScale).dp)
@@ -428,6 +572,14 @@ fun VibeAreaScreen(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Pin Project Folder") },
+                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showPinFolderPicker = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text(if (isGridView) "Table View" else "Grid View") },
                                 leadingIcon = {
                                     Icon(
@@ -467,7 +619,7 @@ fun VibeAreaScreen(
                     horizontal = if (isDesktop) 24.dp else 14.dp,
                     vertical = if (isDesktop) 18.dp else 12.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 // Mobile search pill inside body on narrow windows
                 if (isNarrow) {
@@ -475,14 +627,14 @@ fun VibeAreaScreen(
                         TonalSearchPill(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = "Search recent files",
+                            placeholder = "Search recent & pinned files",
                             modifier = Modifier.fillMaxWidth(),
                             testTagName = "suite_search_input_mobile"
                         )
                     }
                 }
 
-                // Balanced Responsive Studio Bento Dock (5-col Desktop, 3+2 Tablet Split, 2+2+1 Compact Mobile Grid)
+                // Balanced Responsive Studio Bento Dock
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
@@ -557,6 +709,169 @@ fun VibeAreaScreen(
                     }
                 }
 
+                // Pinned Project Folders & Pinned Files Quick-Access Bar
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderSpecial,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Workspaces:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            val allSelected = selectedFolderFilterPath == null
+                            Surface(
+                                onClick = { selectedFolderFilterPath = null },
+                                shape = CircleShape,
+                                color = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Text(
+                                    text = "All Folders",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (allSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            pinnedFoldersList.forEach { folder ->
+                                val isSelected = selectedFolderFilterPath == folder.absolutePath
+                                Surface(
+                                    onClick = {
+                                        selectedFolderFilterPath = if (isSelected) null else folder.absolutePath
+                                        targetDirectory = folder
+                                    },
+                                    shape = CircleShape,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 11.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = folder.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Unpin folder",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    if (selectedFolderFilterPath == folder.absolutePath) {
+                                                        selectedFolderFilterPath = null
+                                                    }
+                                                    SuiteRecentDatabase.removePinnedFolder(context, folder.absolutePath)
+                                                }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                onClick = { showPinFolderPicker = true },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.testTag("suite_pin_folder_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Pin Folder",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+
+                        // Pinned Files Horizontal Pill Cards
+                        if (pinnedFilePairs.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                pinnedFilePairs.forEach { (rec, uFile) ->
+                                    val fileRef = uFile.fileRef ?: File(rec.absolutePath)
+                                    Surface(
+                                        onClick = { openFileDirectlyInEditor(fileRef, SuiteActivityType.EDITED) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Star,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = rec.fileName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Unpin file",
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        SuiteRecentDatabase.togglePin(context, rec.absolutePath)
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Recent Files Section Header + Filter Chips + View Toggle
                 item {
                     Row(
@@ -580,6 +895,7 @@ fun VibeAreaScreen(
                             )
                             val filters = listOf(
                                 "all" to "All",
+                                "pinned" to "Pinned",
                                 "text_editor" to "Markdown",
                                 "code_studio" to "Code",
                                 "csv_editor" to "Table",
@@ -644,7 +960,10 @@ fun VibeAreaScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (searchQuery.isNotBlank()) "No matching files" else "No recent files yet",
+                                    text = if (searchQuery.isNotBlank() || selectedFolderFilterPath != null)
+                                        "No matching files in current filter"
+                                    else
+                                        "No recent files yet",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -675,6 +994,13 @@ fun VibeAreaScreen(
                                     fileRef = fileRef,
                                     hoverController = hoverController,
                                     onClick = { openFileDirectlyInEditor(fileRef, SuiteActivityType.EDITED) },
+                                    onTogglePin = { SuiteRecentDatabase.togglePin(context, rec.absolutePath) },
+                                    onRename = {
+                                        renameInputText = fileRef.name
+                                        renameTargetFile = fileRef
+                                    },
+                                    onHostLive = { hostFileOrFolderLive(fileRef) },
+                                    onRemove = { SuiteRecentDatabase.removeRecord(context, rec.absolutePath) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -697,7 +1023,7 @@ fun VibeAreaScreen(
                                     text = "Name",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(0.46f)
+                                    modifier = Modifier.weight(0.44f)
                                 )
                                 Text(
                                     text = "Studio",
@@ -709,14 +1035,15 @@ fun VibeAreaScreen(
                                     text = "Size",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(0.14f)
+                                    modifier = Modifier.weight(0.13f)
                                 )
                                 Text(
                                     text = "Modified",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(0.18f)
+                                    modifier = Modifier.weight(0.15f)
                                 )
+                                Spacer(modifier = Modifier.width(34.dp))
                             }
                         }
                     }
@@ -733,7 +1060,14 @@ fun VibeAreaScreen(
                             isDesktop = isDesktop,
                             isAlternate = index % 2 == 1,
                             hoverController = hoverController,
-                            onClick = { openFileDirectlyInEditor(fileRef, SuiteActivityType.EDITED) }
+                            onClick = { openFileDirectlyInEditor(fileRef, SuiteActivityType.EDITED) },
+                            onTogglePin = { SuiteRecentDatabase.togglePin(context, rec.absolutePath) },
+                            onRename = {
+                                renameInputText = fileRef.name
+                                renameTargetFile = fileRef
+                            },
+                            onHostLive = { hostFileOrFolderLive(fileRef) },
+                            onRemove = { SuiteRecentDatabase.removeRecord(context, rec.absolutePath) }
                         )
                     }
                 }
@@ -802,10 +1136,15 @@ private fun SuiteRecentTableRow(
     isDesktop: Boolean,
     isAlternate: Boolean,
     hoverController: com.troikoss.continuum_explorer.ui.components.suite.HoverPreviewController,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onHostLive: () -> Unit,
+    onRemove: () -> Unit
 ) {
     val context = LocalContext.current
     var rowBounds by remember { mutableStateOf<Rect?>(null) }
+    var showRowMenu by remember { mutableStateOf(false) }
 
     val rowBg = if (isAlternate) MaterialTheme.colorScheme.surfaceContainerLow
     else MaterialTheme.colorScheme.surface
@@ -835,21 +1174,29 @@ private fun SuiteRecentTableRow(
             )
             .testTag("suite_recent_row_${record.fileName}")
     ) {
-        if (isDesktop) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 46.dp)
+                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isDesktop) {
                 Row(
-                    modifier = Modifier.weight(0.46f),
+                    modifier = Modifier.weight(0.44f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(modifier = Modifier.size(22.dp)) {
                         IconHelper.FileThumbnail(file = uFile, modifier = Modifier.fillMaxSize())
+                    }
+                    if (record.isPinned) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                     Text(
                         text = record.fileName,
@@ -882,7 +1229,7 @@ private fun SuiteRecentTableRow(
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    modifier = Modifier.weight(0.14f)
+                    modifier = Modifier.weight(0.13f)
                 )
 
                 Text(
@@ -891,35 +1238,83 @@ private fun SuiteRecentTableRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(0.18f)
+                    modifier = Modifier.weight(0.15f)
                 )
+            } else {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(modifier = Modifier.size(28.dp)) {
+                        IconHelper.FileThumbnail(file = uFile, modifier = Modifier.fillMaxSize())
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (record.isPinned) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = "Pinned",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Text(
+                                text = record.fileName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "${record.editorToolName} • $sizeText • $modifiedText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(modifier = Modifier.size(28.dp)) {
-                    IconHelper.FileThumbnail(file = uFile, modifier = Modifier.fillMaxSize())
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = record.fileName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$sizeText • $modifiedText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+
+            // Inline Quick-Action Menu
+            Box {
+                IconButton(
+                    onClick = { showRowMenu = true },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "File Actions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+                SuiteRecentItemDropdownMenu(
+                    expanded = showRowMenu,
+                    isPinned = record.isPinned,
+                    onDismiss = { showRowMenu = false },
+                    onTogglePin = {
+                        showRowMenu = false
+                        onTogglePin()
+                    },
+                    onRename = {
+                        showRowMenu = false
+                        onRename()
+                    },
+                    onHostLive = {
+                        showRowMenu = false
+                        onHostLive()
+                    },
+                    onRemove = {
+                        showRowMenu = false
+                        onRemove()
+                    }
+                )
             }
         }
     }
@@ -933,10 +1328,19 @@ private fun SuiteRecentGridTile(
     fileRef: File,
     hoverController: com.troikoss.continuum_explorer.ui.components.suite.HoverPreviewController,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onHostLive: () -> Unit,
+    onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var tileBounds by remember { mutableStateOf<Rect?>(null) }
+    var showTileMenu by remember { mutableStateOf(false) }
+    val isImage = record.extension in setOf("jpg", "jpeg", "png", "webp", "bmp")
+    val snippet = remember(fileRef.absolutePath, fileRef.lastModified()) {
+        SuiteRecentDatabase.readContentPreviewSnippet(fileRef)
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -959,28 +1363,106 @@ private fun SuiteRecentGridTile(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(84.dp)
+                    .height(86.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(modifier = Modifier.size(44.dp)) {
-                        IconHelper.FileThumbnail(file = uFile, modifier = Modifier.fillMaxSize())
+                if (!isImage && snippet.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = snippet,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 13.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(46.dp)) {
+                            IconHelper.FileThumbnail(file = uFile, modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
             }
-            Text(
-                text = record.fileName,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (record.isPinned) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = record.fileName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { showTileMenu = true },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "File Actions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    SuiteRecentItemDropdownMenu(
+                        expanded = showTileMenu,
+                        isPinned = record.isPinned,
+                        onDismiss = { showTileMenu = false },
+                        onTogglePin = {
+                            showTileMenu = false
+                            onTogglePin()
+                        },
+                        onRename = {
+                            showTileMenu = false
+                            onRename()
+                        },
+                        onHostLive = {
+                            showTileMenu = false
+                            onHostLive()
+                        },
+                        onRemove = {
+                            showTileMenu = false
+                            onRemove()
+                        }
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = ".${record.extension.uppercase()}",
+                    text = if (isImage && snippet.isNotBlank()) snippet else ".${record.extension.uppercase()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -991,5 +1473,56 @@ private fun SuiteRecentGridTile(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SuiteRecentItemDropdownMenu(
+    expanded: Boolean,
+    isPinned: Boolean,
+    onDismiss: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onHostLive: () -> Unit,
+    onRemove: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        DropdownMenuItem(
+            text = { Text(if (isPinned) "Unpin from Top" else "Pin to Top") },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (isPinned) Icons.Default.StarOutline else Icons.Default.Star,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            onClick = onTogglePin
+        )
+        DropdownMenuItem(
+            text = { Text("Rename") },
+            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+            onClick = onRename
+        )
+        DropdownMenuItem(
+            text = { Text("Host via Web Portal") },
+            leadingIcon = { Icon(Icons.Default.Language, contentDescription = null) },
+            onClick = onHostLive
+        )
+        DropdownMenuItem(
+            text = { Text("Remove from Recent", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            onClick = onRemove
+        )
     }
 }

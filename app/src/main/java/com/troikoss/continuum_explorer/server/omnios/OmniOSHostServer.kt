@@ -21,7 +21,7 @@ import io.ktor.server.application.call
 import io.ktor.server.application.install
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
-import io.ktor.server.netty.Netty
+import io.ktor.server.cio.CIO
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.origin
 import io.ktor.server.request.receiveText
@@ -153,6 +153,27 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }.toString()
             )
         }
+        OmniOSStateEngine.onBootActivatedBroadcast = {
+            broadcastToApproved(
+                JSONObject().apply {
+                    put("op", 0x32) // BOOT_ACTIVATE (4-dot Assistant -> Samsung DeX sweep)
+                    put("bootActivated", true)
+                }.toString()
+            )
+        }
+        OmniOSStateEngine.onRemoteInputBroadcast = { inputJson ->
+            broadcastToApproved(
+                JSONObject().apply {
+                    put("op", 0x06) // REMOTE_INPUT_EVENT
+                    put("input", inputJson)
+                }.toString()
+            )
+        }
+        OmniOSStateEngine.onOpenHostBrowserCallback = { url ->
+            appContextRef?.let { ctx ->
+                OmniOSDocumentPreviewEngine.openInHostDefaultBrowser(ctx, url)
+            }
+        }
     }
 
     /**
@@ -168,6 +189,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
             for (rec in activeSessions.values) {
                 if (!rec.approved && rec.token == token) {
                     rec.approved = true
+                    OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = false)
                     try {
                         rec.session.send(Frame.Text(fullSync))
                     } catch (_: Exception) {}
@@ -206,7 +228,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
         OmniOSStateEngine.resetSessionState()
         OmniOSStateEngine.refreshSystemMetrics(appContext)
 
-        val server = embeddedServer(Netty, port = port, host = "0.0.0.0") {
+        val server = embeddedServer(CIO, port = port, host = "0.0.0.0") {
             install(WebSockets) {
                 pingPeriod = Duration.ofSeconds(12)
                 timeout = Duration.ofSeconds(30)
@@ -311,6 +333,15 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         if (json.has("animationDuration")) {
                             OmniOSAdminConfigStore.setAnimationDuration(json.getInt("animationDuration"))
                         }
+                        if (json.has("textScalePercent")) {
+                            OmniOSAdminConfigStore.setTextScalePercent(json.getInt("textScalePercent"))
+                        }
+                        if (json.has("uiDensityPercent")) {
+                            OmniOSAdminConfigStore.setUiDensityPercent(json.getInt("uiDensityPercent"))
+                        }
+                        if (json.has("cursorSpeedPercent")) {
+                            OmniOSAdminConfigStore.setCursorSpeedPercent(json.getInt("cursorSpeedPercent"))
+                        }
                         if (json.has("allowedApps")) {
                             val arr = json.getJSONArray("allowedApps")
                             val set = mutableSetOf<String>()
@@ -348,7 +379,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     }
                 }
 
-                // --- 4. SANDBOXED SHARED FILES BROWSER & DOWNLOADS (FTP-LIKE CAPABILITY IN CASTING) ---
+                // --- 4. SANDBOXED SHARED FILES BROWSER, PDF RENDERER, OFFICE EXTRACTOR & CAST BROWSER ---
                 get("/api/files/list") {
                     val requestedPath = call.request.queryParameters["path"]?.trim().orEmpty()
                     val result = buildSharedFilesListingJson(requestedPath)
@@ -380,6 +411,81 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         return@get
                     }
                     call.respondFileWithRangeSupport(file, inline = true)
+                }
+
+                get("/api/files/pdf/info") {
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respondText("""{"success":false,"error":"File is not in host-shared paths"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                        return@get
+                    }
+                    val info = OmniOSDocumentPreviewEngine.getPdfInfoJson(file)
+                    call.respondText(info.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/files/pdf/page") {
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val pageIdx = call.request.queryParameters["page"]?.toIntOrNull() ?: 0
+                    val width = call.request.queryParameters["width"]?.toIntOrNull() ?: 1440
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respond(HttpStatusCode.Forbidden, "File is not in host-shared paths")
+                        return@get
+                    }
+                    val bytes = OmniOSDocumentPreviewEngine.renderPdfPageBytes(file, pageIdx, width)
+                    if (bytes == null) {
+                        call.respond(HttpStatusCode.NotFound, "Unable to render PDF page")
+                    } else {
+                        call.respondBytes(bytes, ContentType.Image.JPEG)
+                    }
+                }
+
+                get("/api/files/office/preview") {
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respondText("""{"success":false,"error":"File is not in host-shared paths"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                        return@get
+                    }
+                    val previewJson = OmniOSDocumentPreviewEngine.buildOfficePreviewJson(file)
+                    call.respondText(previewJson.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/browser/proxy") {
+                    val targetUrl = call.request.queryParameters["url"]?.trim().orEmpty()
+                    try {
+                        val (html, _) = OmniOSDocumentPreviewEngine.fetchProxiedWebPage(targetUrl)
+                        call.respondText(html, ContentType.Text.Html)
+                    } catch (e: Exception) {
+                        val fallbackHtml = """
+                            <!DOCTYPE html>
+                            <html>
+                            <head><meta charset="utf-8"><style>
+                              body { font-family: system-ui, sans-serif; background:#0d1322; color:#f1f5f9; padding:32px; }
+                              .card { background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12); border-radius:14px; padding:24px; max-width:640px; margin:24px auto; }
+                              h2 { margin-top:0; color:#60a5fa; }
+                              code { color:#93c5fd; word-break:break-all; }
+                            </style></head>
+                            <body>
+                              <div class="card">
+                                <h2>Unable to load in embedded frame</h2>
+                                <p>Target URL: <code>${targetUrl}</code></p>
+                                <p>Error: ${e.message ?: "Connection refused"}</p>
+                                <p>Use the <b>Open on Device Browser</b> button in the toolbar to view this site on the host device's default browser.</p>
+                              </div>
+                            </body>
+                            </html>
+                        """.trimIndent()
+                        call.respondText(fallbackHtml, ContentType.Text.Html)
+                    }
+                }
+
+                post("/api/browser/open-on-host") {
+                    val body = try { JSONObject(call.receiveText()) } catch (_: Exception) { JSONObject() }
+                    val url = body.optString("url", "")
+                    val ok = OmniOSDocumentPreviewEngine.openInHostDefaultBrowser(appContext, url)
+                    call.respondText(JSONObject().put("success", ok).toString(), ContentType.Application.Json)
                 }
 
                 // --- 5. MY SUITE MINI-APPS LIVE HOST BRIDGE ---
@@ -605,7 +711,9 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 webSocket("/ws/sdui") {
                     val clientIp = call.request.origin.remoteHost
                     val token = call.request.queryParameters["token"]
+                    val mode = call.request.queryParameters["mode"].orEmpty()
                     val deviceName = call.request.queryParameters["name"] ?: "Display ($clientIp)"
+                    val isBuiltInPreview = mode == "builtin_screen"
 
                     // Web Cast, Built-in Screen, Wired Cast, Wireless Display require no host approval;
                     // App-to-App Cast asks permission on the Receiver side before opening this surface.
@@ -626,6 +734,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     try {
                         when (authResult.status) {
                             CastingSessionAuthStatus.APPROVED -> {
+                                OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = isBuiltInPreview)
                                 sendFullSync(this)
                             }
                             CastingSessionAuthStatus.PENDING -> {
@@ -691,6 +800,8 @@ object OmniOSHostServer : OmniOSCastingBridge {
     override suspend fun stop(graceful: Boolean) {
         OmniOSDiscoveryManager.unregisterHostService()
         OmniOSDisplayProjectionManager.stopWiredProjection()
+        OmniOSStateEngine.setTouchpadFullScreenVisible(false)
+        OmniOSStateEngine.setFloatingPipBubbleVisible(false)
         metricsJob?.cancel()
         metricsJob = null
         val current = engine
@@ -759,6 +870,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 0x11 -> OmniOSStateEngine.handleAppAction(json) // APP_ACTION
 
                 0x31 -> handleAdminCommandFromClient(json) // ADMIN_COMMAND
+
+                0x32 -> OmniOSStateEngine.activateRemoteBootSequence() // BOOT_ACTIVATE
+
+                0x06 -> OmniOSStateEngine.dispatchHostRemoteInput(json.optJSONObject("input") ?: json) // REMOTE_INPUT_EVENT
             }
         } catch (e: Exception) {
             Log.w(TAG, "Malformed SDUI JSON: ${e.message}")
@@ -772,6 +887,9 @@ object OmniOSHostServer : OmniOSCastingBridge {
             "set_dark_mode" -> if (vis["appearance"] == true) OmniOSAdminConfigStore.setDarkMode(json.optBoolean("darkMode", true))
             "set_brightness" -> if (vis["appearance"] == true) OmniOSAdminConfigStore.setBrightness(json.optInt("brightness", 100))
             "set_animation_duration" -> if (vis["animation"] == true) OmniOSAdminConfigStore.setAnimationDuration(json.optInt("duration", 300))
+            "set_text_scale" -> if (vis["appearance"] == true) OmniOSAdminConfigStore.setTextScalePercent(json.optInt("textScalePercent", 100))
+            "set_ui_density" -> if (vis["appearance"] == true) OmniOSAdminConfigStore.setUiDensityPercent(json.optInt("uiDensityPercent", 100))
+            "set_cursor_speed" -> OmniOSAdminConfigStore.setCursorSpeedPercent(json.optInt("cursorSpeedPercent", 100))
             "set_audio_route" -> if (vis["sound"] == true) OmniOSAdminConfigStore.setAudioRoute(json.optString("route", "receiver"))
             "set_custom_icon" -> if (vis["appearance"] == true) {
                 OmniOSAdminConfigStore.setCustomIcon(json.optString("iconId"), json.optString("svg"))
