@@ -156,6 +156,11 @@ fun MiniAppLandingScreen(
     var canvasWidth by remember { mutableIntStateOf(1080) }
     var canvasHeight by remember { mutableIntStateOf(1080) }
 
+    LaunchedEffect(Unit) {
+        SuiteRecentDatabase.init(context)
+        SuiteRecentDatabase.pruneStaleRecords(context)
+    }
+
     val recentStudioFiles = remember(SuiteRecentDatabase.records.toList(), toolId) {
         SuiteRecentDatabase.getValidUniversalFiles(context).filter { (rec, _) ->
             when (toolId) {
@@ -536,6 +541,33 @@ fun MiniAppLandingScreen(
                                     }
                                 }
 
+                                if (toolId == "image_studio") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = canvasWidth.toString(),
+                                            onValueChange = { txt ->
+                                                txt.filter { it.isDigit() }.toIntOrNull()?.let { canvasWidth = it.coerceIn(64, 4096) }
+                                            },
+                                            label = { Text("W (px)", fontSize = 10.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedTextField(
+                                            value = canvasHeight.toString(),
+                                            onValueChange = { txt ->
+                                                txt.filter { it.isDigit() }.toIntOrNull()?.let { canvasHeight = it.coerceIn(64, 4096) }
+                                            },
+                                            label = { Text("H (px)", fontSize = 10.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+
                                 Button(
                                     onClick = { createAndLaunchNewFile(newFileName) },
                                     shape = CircleShape,
@@ -757,6 +789,33 @@ fun MiniAppLandingScreen(
                                         Text("Create")
                                     }
                                 }
+                                if (toolId == "image_studio") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = canvasWidth.toString(),
+                                            onValueChange = { txt ->
+                                                txt.filter { it.isDigit() }.toIntOrNull()?.let { canvasWidth = it.coerceIn(64, 4096) }
+                                            },
+                                            label = { Text("Width px", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedTextField(
+                                            value = canvasHeight.toString(),
+                                            onValueChange = { txt ->
+                                                txt.filter { it.isDigit() }.toIntOrNull()?.let { canvasHeight = it.coerceIn(64, 4096) }
+                                            },
+                                            label = { Text("Height px", fontSize = 11.sp) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier

@@ -21,6 +21,8 @@ app/build
 .kotlin/
 .aistudio/
 /.aistudio/
+metadata.json
+/metadata.json
 public/assets/aistudio/
 assets/aistudio/
 

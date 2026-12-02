@@ -46,6 +46,26 @@ enum class AppFontFamily(val label: String) {
     JETBRAINS_MONO("JetBrains Mono")
 }
 
+enum class ColorPaletteSource(val label: String) {
+    DYNAMIC_WALLPAPER("Dynamic Wallpaper"),
+    PIXEL_BLUE("Pixel Blue"),
+    SAGE("Emerald Sage"),
+    TERRACOTTA("Warm Terracotta"),
+    VIOLET("Indigo Violet"),
+    MONOCHROME("Obsidian Monochrome")
+}
+
+enum class AppLayoutDensity(val label: String, val scaleFactor: Float) {
+    COMPACT("Compact", 0.90f),
+    STANDARD("Standard", 1.00f),
+    COMFORTABLE("Comfortable", 1.12f)
+}
+
+enum class DesktopModeOverride(val label: String) {
+    AUTO("Auto (Adaptive)"),
+    FORCE_DESKTOP("Force Desktop Layout"),
+    FORCE_MOBILE("Force Mobile Layout")
+}
 
 enum class DefaultAppHandler {
     INTERNAL_PREVIEWER,
@@ -95,6 +115,30 @@ object SettingsManager {
     private const val KEY_CASTING_PORT = "casting_port"
     private const val KEY_UI_SCALE_PERCENT = "ui_scale_percent"
     private const val KEY_SIDEBAR_COMPRESSED_RAIL = "sidebar_compressed_rail"
+    private const val KEY_COLOR_PALETTE_SOURCE = "color_palette_source"
+    private const val KEY_AMOLED_PURE_BLACK = "amoled_pure_black"
+    private const val KEY_REDUCE_MOTION = "reduce_motion"
+    private const val KEY_LAYOUT_DENSITY = "layout_density"
+    private const val KEY_DESKTOP_MODE_OVERRIDE = "desktop_mode_override"
+    private const val KEY_THUMBNAIL_RAM_CACHE_MB = "thumbnail_ram_cache_mb"
+
+    private val _colorPaletteSource = mutableStateOf(ColorPaletteSource.DYNAMIC_WALLPAPER)
+    val colorPaletteSource: State<ColorPaletteSource> = _colorPaletteSource
+
+    private val _isAmoledPureBlack = mutableStateOf(false)
+    val isAmoledPureBlack: State<Boolean> = _isAmoledPureBlack
+
+    private val _isReduceMotion = mutableStateOf(false)
+    val isReduceMotion: State<Boolean> = _isReduceMotion
+
+    private val _layoutDensity = mutableStateOf(AppLayoutDensity.STANDARD)
+    val layoutDensity: State<AppLayoutDensity> = _layoutDensity
+
+    private val _desktopModeOverride = mutableStateOf(DesktopModeOverride.AUTO)
+    val desktopModeOverride: State<DesktopModeOverride> = _desktopModeOverride
+
+    private val _thumbnailRamCacheMb = mutableIntStateOf(64)
+    val thumbnailRamCacheMb: State<Int> = _thumbnailRamCacheMb
 
     private val _isFullScreenTabBarHidden = mutableStateOf(false)
     val isFullScreenTabBarHidden: State<Boolean> = _isFullScreenTabBarHidden
@@ -490,6 +534,27 @@ object SettingsManager {
         _isSubpageHeaderPinned.value = prefs.getBoolean(KEY_SUBPAGE_HEADER_PINNED, true)
         _isSidebarCompressedToRail.value = prefs.getBoolean(KEY_SIDEBAR_COMPRESSED_RAIL, false)
         _uiScalePercent.intValue = prefs.getInt(KEY_UI_SCALE_PERCENT, 100).coerceIn(85, 130)
+        val savedPalette = prefs.getString(KEY_COLOR_PALETTE_SOURCE, ColorPaletteSource.DYNAMIC_WALLPAPER.name)
+        _colorPaletteSource.value = try {
+            ColorPaletteSource.valueOf(savedPalette ?: ColorPaletteSource.DYNAMIC_WALLPAPER.name)
+        } catch (_: Exception) {
+            ColorPaletteSource.DYNAMIC_WALLPAPER
+        }
+        _isAmoledPureBlack.value = prefs.getBoolean(KEY_AMOLED_PURE_BLACK, false)
+        _isReduceMotion.value = prefs.getBoolean(KEY_REDUCE_MOTION, false)
+        val savedDensity = prefs.getString(KEY_LAYOUT_DENSITY, AppLayoutDensity.STANDARD.name)
+        _layoutDensity.value = try {
+            AppLayoutDensity.valueOf(savedDensity ?: AppLayoutDensity.STANDARD.name)
+        } catch (_: Exception) {
+            AppLayoutDensity.STANDARD
+        }
+        val savedDesktopOverride = prefs.getString(KEY_DESKTOP_MODE_OVERRIDE, DesktopModeOverride.AUTO.name)
+        _desktopModeOverride.value = try {
+            DesktopModeOverride.valueOf(savedDesktopOverride ?: DesktopModeOverride.AUTO.name)
+        } catch (_: Exception) {
+            DesktopModeOverride.AUTO
+        }
+        _thumbnailRamCacheMb.intValue = prefs.getInt(KEY_THUMBNAIL_RAM_CACHE_MB, 64).coerceIn(32, 128)
         _httpWebsitePath.value = prefs.getString(KEY_HTTP_WEBSITE_PATH, "") ?: ""
         _httpWebsiteRequireAuth.value = prefs.getBoolean(KEY_HTTP_WEBSITE_REQUIRE_AUTH, false)
         _httpWebsiteAccessPin.value = prefs.getString(KEY_HTTP_WEBSITE_SECURE_TOKEN, "248610") ?: "248610"
@@ -940,6 +1005,78 @@ object SettingsManager {
         prefNames.forEach { name ->
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().apply()
         }
+        GlobalEvents.triggerConfigUpdate()
+    }
+
+    fun setColorPaletteSource(context: Context, source: ColorPaletteSource) {
+        if (_colorPaletteSource.value == source) return
+        _colorPaletteSource.value = source
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_COLOR_PALETTE_SOURCE, source.name).apply()
+    }
+
+    fun setAmoledPureBlack(context: Context, enabled: Boolean) {
+        if (_isAmoledPureBlack.value == enabled) return
+        _isAmoledPureBlack.value = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AMOLED_PURE_BLACK, enabled).apply()
+    }
+
+    fun setReduceMotion(context: Context, enabled: Boolean) {
+        if (_isReduceMotion.value == enabled) return
+        _isReduceMotion.value = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_REDUCE_MOTION, enabled).apply()
+    }
+
+    fun setLayoutDensity(context: Context, density: AppLayoutDensity) {
+        if (_layoutDensity.value == density) return
+        _layoutDensity.value = density
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_LAYOUT_DENSITY, density.name).apply()
+        GlobalEvents.triggerConfigUpdate()
+    }
+
+    fun setDesktopModeOverride(context: Context, overrideMode: DesktopModeOverride) {
+        if (_desktopModeOverride.value == overrideMode) return
+        _desktopModeOverride.value = overrideMode
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_DESKTOP_MODE_OVERRIDE, overrideMode.name).apply()
+        GlobalEvents.triggerConfigUpdate()
+    }
+
+    fun setThumbnailRamCacheMb(context: Context, mb: Int) {
+        val clamped = mb.coerceIn(32, 128)
+        if (_thumbnailRamCacheMb.intValue == clamped) return
+        _thumbnailRamCacheMb.intValue = clamped
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_THUMBNAIL_RAM_CACHE_MB, clamped).apply()
+    }
+
+    fun clearThumbnailCaches(context: Context) {
+        runCatching {
+            val loader = coil.Coil.imageLoader(context)
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
+    }
+
+    fun exportSettingsJson(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val obj = org.json.JSONObject()
+        for ((k, v) in prefs.all) {
+            when (v) {
+                is Boolean, is Int, is Long, is Float, is Double, is String -> obj.put(k, v)
+                is Set<*> -> obj.put(k, org.json.JSONArray(v.toList()))
+            }
+        }
+        return obj.toString(2)
+    }
+
+    fun resetAllSettingsToDefault(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        resetAllFolderOverrides(context)
+        init(context)
         GlobalEvents.triggerConfigUpdate()
     }
 }

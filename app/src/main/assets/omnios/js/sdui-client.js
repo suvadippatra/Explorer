@@ -10,6 +10,7 @@ window.OmniOS = window.OmniOS || {};
   'use strict';
 
   const OMNIOS_APP_CATALOG = [
+    { id: 'host_connect', name: 'Host Connect', desktop: true },
     { id: 'files', name: 'File Manager', desktop: true },
     { id: 'office_viewer', name: 'Office & Slides', desktop: true },
     { id: 'browser', name: 'Web Browser', desktop: true },
@@ -75,6 +76,7 @@ window.OmniOS = window.OmniOS || {};
       };
 
       this.windowDragState = null;
+      this.recentGeometryLocks = new Map();
     }
 
     init() {
@@ -172,6 +174,8 @@ window.OmniOS = window.OmniOS || {};
     initEventListeners() {
       window.addEventListener('pointermove', (e) => this.handleWindowPointerMove(e));
       window.addEventListener('pointerup', (e) => this.handleWindowPointerUp(e));
+      window.addEventListener('pointercancel', (e) => this.handleWindowPointerUp(e));
+      window.addEventListener('blur', () => this.handleWindowPointerUp());
       this.startClock();
 
       const toggleFullscreen = () => {
@@ -327,12 +331,40 @@ window.OmniOS = window.OmniOS || {};
       this.showDisconnectBarrier(true, 'Connecting to OmniOS Host...');
 
       try {
+        if (this.reconnectTimer) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+          try { this.ws.onclose = null; this.ws.close(); } catch (_) {}
+        }
+
+        if (!this._lifecycleBound) {
+          this._lifecycleBound = true;
+          window.addEventListener('online', () => {
+            if (!this.connected) {
+              this.reconnectAttempts = 0;
+              this.connect();
+            }
+          });
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && !this.connected) {
+              this.reconnectAttempts = 0;
+              this.connect();
+            }
+          });
+        }
+
         this.ws = new WebSocket(wsUrl);
         this.ws.binaryType = 'arraybuffer';
 
         this.ws.onopen = () => {
           this.connected = true;
           this.reconnectAttempts = 0;
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
           this.startHeartbeat();
           this.send(OmniOSProtocol.OPCODES.SYNC_REQUEST, { clientTime: Date.now() });
         };
@@ -343,7 +375,9 @@ window.OmniOS = window.OmniOS || {};
         };
 
         this.ws.onclose = () => this.handleDisconnect();
-        this.ws.onerror = () => this.handleDisconnect();
+        this.ws.onerror = () => {
+          try { this.ws.close(); } catch (_) {}
+        };
       } catch (_) {
         this.handleDisconnect();
       }
@@ -352,10 +386,15 @@ window.OmniOS = window.OmniOS || {};
     handleDisconnect() {
       this.connected = false;
       this.stopHeartbeat();
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
       const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), this.maxReconnectDelay);
       this.showDisconnectBarrier(true, `Reconnecting to OmniOS Host in ${(delay / 1000).toFixed(1)}s...`);
       this.reconnectAttempts++;
-      setTimeout(() => {
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
         if (!this.connected) this.connect();
       }, delay);
     }
@@ -639,6 +678,12 @@ window.OmniOS = window.OmniOS || {};
         nightOverlay.style.display = this.serverState.adminConfig.nightLightEnabled ? 'block' : 'none';
       }
 
+      document.body.classList.toggle('omnios-presentation-mode', Boolean(this.serverState.adminConfig.presentationModeEnabled));
+      if (this.dom.desktopIcons) {
+        this.dom.desktopIcons.style.opacity = this.serverState.adminConfig.presentationModeEnabled ? '0' : '1';
+        this.dom.desktopIcons.style.pointerEvents = this.serverState.adminConfig.presentationModeEnabled ? 'none' : '';
+      }
+
       this.renderDock();
       this.renderLauncher();
       this.renderDesktopShortcuts();
@@ -675,14 +720,22 @@ window.OmniOS = window.OmniOS || {};
         this.dom.windowContainer.appendChild(winEl);
       }
 
-      winEl.style.left = `${win.x}px`;
-      winEl.style.top = `${win.y}px`;
-      winEl.style.width = `${win.width}px`;
-      winEl.style.height = `${win.height}px`;
+      const isActivelyDragging = Boolean(this.windowDragState && this.windowDragState.winId === winId);
+      const lockExpiry = this.recentGeometryLocks?.get(winId) || 0;
+      const isGeometryLocked = isActivelyDragging || Date.now() < lockExpiry;
+
+      if (!isGeometryLocked) {
+        winEl.style.left = `${win.x}px`;
+        winEl.style.top = `${win.y}px`;
+        winEl.style.width = `${win.width}px`;
+        winEl.style.height = `${win.height}px`;
+      }
       winEl.style.zIndex = win.zIndex || 10;
 
       winEl.classList.toggle('minimized', Boolean(win.isMinimized));
-      winEl.classList.toggle('maximized', Boolean(win.isMaximized));
+      if (!isGeometryLocked) {
+        winEl.classList.toggle('maximized', Boolean(win.isMaximized));
+      }
       winEl.classList.toggle('focused', Boolean(win.isFocused));
       winEl.classList.toggle('active', Boolean(win.isFocused));
 
@@ -706,6 +759,10 @@ window.OmniOS = window.OmniOS || {};
       if (bodyEl && (!bodyEl.hasChildNodes() || win.needsContentRefresh)) {
         this.renderAppContent(win.appId, winId, bodyEl, win.appData || {});
         win.needsContentRefresh = false;
+      }
+      if (OmniOS.Workspaces) {
+        OmniOS.Workspaces.getWorkspaceForWindow(winId, win.appId);
+        OmniOS.Workspaces.applyWorkspaceVisibility();
       }
     }
 
@@ -844,7 +901,27 @@ window.OmniOS = window.OmniOS || {};
           zone: 'unsnap'
         });
       }
+      const containerEl = this.dom.windowContainer || winEl.offsetParent || document.body;
+      const containerRect = containerEl.getBoundingClientRect();
       const rect = winEl.getBoundingClientRect();
+      const relX = Math.round(rect.left - containerRect.left);
+      const relY = Math.round(rect.top - containerRect.top);
+
+      if (e && e.target && typeof e.target.setPointerCapture === 'function' && typeof e.pointerId === 'number') {
+        try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+
+      let resizeHud = null;
+      if (mode === 'resize') {
+        resizeHud = winEl.querySelector('.win-resize-hud');
+        if (!resizeHud) {
+          resizeHud = document.createElement('div');
+          resizeHud.className = 'win-resize-hud';
+          winEl.appendChild(resizeHud);
+        }
+        resizeHud.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+      }
+
       this.windowDragState = {
         winId,
         winEl,
@@ -852,14 +929,20 @@ window.OmniOS = window.OmniOS || {};
         dir: dir || 'se',
         startX: e.clientX,
         startY: e.clientY,
-        initialX: rect.left,
-        initialY: rect.top,
-        initialW: rect.width,
-        initialH: rect.height,
+        initialX: relX,
+        initialY: relY,
+        initialW: Math.round(rect.width),
+        initialH: Math.round(rect.height),
+        containerW: Math.max(320, Math.round(containerRect.width || window.innerWidth)),
+        containerH: Math.max(240, Math.round(containerRect.height || window.innerHeight)),
+        containerLeft: containerRect.left,
+        containerTop: containerRect.top,
+        resizeHud,
         snapTarget: null,
         lastSent: 0
       };
       winEl.classList.add('dragging');
+      document.body.classList.add('omnios-window-dragging');
     }
 
     handleWindowPointerMove(e) {
@@ -868,20 +951,20 @@ window.OmniOS = window.OmniOS || {};
       const dx = e.clientX - s.startX;
       const dy = e.clientY - s.startY;
       const now = Date.now();
-      const minTop = ['dex', 'windows'].includes(this.serverState.adminConfig.theme) ? 0 : 28;
+      const minTop = 0;
 
       if (s.mode === 'move') {
-        const newX = Math.max(0, Math.min(window.innerWidth - 80, s.initialX + dx));
-        const newY = Math.max(minTop, Math.min(window.innerHeight - 60, s.initialY + dy));
-        s.winEl.style.left = `${newX}px`;
-        s.winEl.style.top = `${newY}px`;
+        const newX = Math.max(0, Math.min(s.containerW - 80, s.initialX + dx));
+        const newY = Math.max(minTop, Math.min(s.containerH - 60, s.initialY + dy));
+        s.winEl.style.left = `${Math.round(newX)}px`;
+        s.winEl.style.top = `${Math.round(newY)}px`;
 
         if (OmniOS.SnapHelper) {
           s.snapTarget = OmniOS.SnapHelper.computeSnapTarget(e.clientX, e.clientY, this.serverState.adminConfig.theme);
           OmniOS.SnapHelper.updateSnapOverlay(s.snapTarget);
         }
 
-        if (now - s.lastSent > 33) {
+        if (now - s.lastSent > 40) {
           s.lastSent = now;
           this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
             action: 'move',
@@ -900,46 +983,48 @@ window.OmniOS = window.OmniOS || {};
         let newH = s.initialH;
 
         if (dir.includes('e')) {
-          newW = Math.max(minW, s.initialW + dx);
+          const maxW = Math.max(minW, s.containerW - s.initialX);
+          newW = Math.max(minW, Math.min(maxW, s.initialW + dx));
         }
         if (dir.includes('s')) {
-          newH = Math.max(minH, s.initialH + dy);
+          const maxH = Math.max(minH, s.containerH - s.initialY);
+          newH = Math.max(minH, Math.min(maxH, s.initialH + dy));
         }
         if (dir.includes('w')) {
-          const proposedW = s.initialW - dx;
-          if (proposedW >= minW) {
-            newW = proposedW;
-            newX = Math.max(0, s.initialX + dx);
-          } else {
-            newW = minW;
-            newX = Math.max(0, s.initialX + (s.initialW - minW));
-          }
+          const maxLeft = s.initialX + s.initialW - minW;
+          const clampedX = Math.max(0, Math.min(maxLeft, s.initialX + dx));
+          newW = Math.max(minW, (s.initialX + s.initialW) - clampedX);
+          newX = clampedX;
         }
         if (dir.includes('n')) {
-          const proposedH = s.initialH - dy;
-          if (proposedH >= minH) {
-            newH = proposedH;
-            newY = Math.max(minTop, s.initialY + dy);
-          } else {
-            newH = minH;
-            newY = Math.max(minTop, s.initialY + (s.initialH - minH));
-          }
+          const maxTop = s.initialY + s.initialH - minH;
+          const clampedY = Math.max(minTop, Math.min(maxTop, s.initialY + dy));
+          newH = Math.max(minH, (s.initialY + s.initialH) - clampedY);
+          newY = clampedY;
         }
 
-        s.winEl.style.left = `${newX}px`;
-        s.winEl.style.top = `${newY}px`;
-        s.winEl.style.width = `${newW}px`;
-        s.winEl.style.height = `${newH}px`;
+        const rx = Math.round(newX);
+        const ry = Math.round(newY);
+        const rw = Math.round(newW);
+        const rh = Math.round(newH);
 
-        if (now - s.lastSent > 33) {
+        s.winEl.style.left = `${rx}px`;
+        s.winEl.style.top = `${ry}px`;
+        s.winEl.style.width = `${rw}px`;
+        s.winEl.style.height = `${rh}px`;
+        if (s.resizeHud) {
+          s.resizeHud.textContent = `${rw} × ${rh}`;
+        }
+
+        if (now - s.lastSent > 45) {
           s.lastSent = now;
           this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
             action: 'resize',
             winId: s.winId,
-            x: Math.round(newX),
-            y: Math.round(newY),
-            width: Math.round(newW),
-            height: Math.round(newH)
+            x: rx,
+            y: ry,
+            width: rw,
+            height: rh
           });
         }
       }
@@ -949,10 +1034,16 @@ window.OmniOS = window.OmniOS || {};
       if (!this.windowDragState) return;
       const s = this.windowDragState;
       s.winEl.classList.remove('dragging');
+      document.body.classList.remove('omnios-window-dragging');
+      if (s.resizeHud && s.resizeHud.parentNode) {
+        s.resizeHud.remove();
+      }
 
       if (OmniOS.SnapHelper) {
         OmniOS.SnapHelper.updateSnapOverlay(null);
       }
+
+      this.recentGeometryLocks.set(s.winId, Date.now() + 220);
 
       if (s.mode === 'move' && s.snapTarget) {
         const snap = s.snapTarget;
@@ -974,22 +1065,29 @@ window.OmniOS = window.OmniOS || {};
         return;
       }
 
+      const containerEl = this.dom.windowContainer || s.winEl.offsetParent || document.body;
+      const containerRect = containerEl.getBoundingClientRect();
       const rect = s.winEl.getBoundingClientRect();
-      if (s.mode === 'resize') {
-        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
-          action: 'move',
-          winId: s.winId,
-          x: Math.round(rect.left),
-          y: Math.round(rect.top)
-        });
+      const finalX = Math.max(0, Math.round(rect.left - containerRect.left));
+      const finalY = Math.max(0, Math.round(rect.top - containerRect.top));
+      const finalW = Math.max(280, Math.round(rect.width));
+      const finalH = Math.max(200, Math.round(rect.height));
+
+      const winState = this.serverState.windows[s.winId];
+      if (winState) {
+        winState.x = finalX;
+        winState.y = finalY;
+        winState.width = finalW;
+        winState.height = finalH;
       }
+
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
         action: s.mode === 'move' ? 'move' : 'resize',
         winId: s.winId,
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height)
+        x: finalX,
+        y: finalY,
+        width: finalW,
+        height: finalH
       });
       this.windowDragState = null;
     }
@@ -1002,6 +1100,7 @@ window.OmniOS = window.OmniOS || {};
       container.innerHTML = '';
 
       switch (appId) {
+        case 'host_connect': this.renderHostConnectApp(winId, container, appData); break;
         case 'files': this.renderFileManagerApp(winId, container, appData); break;
         case 'office_viewer':
           if (OmniOS.AppRenderers?.renderOfficeViewer) {
@@ -1036,11 +1135,303 @@ window.OmniOS = window.OmniOS || {};
       }
     }
 
-    // 1. File Manager (Live Host-Shared Sandbox + Full Storage + Upload to Host + Open in My Suite)
+    renderHostConnectApp(winId, container, appData = {}) {
+      const targetPresets = [
+        { label: 'Downloads', dir: '/storage/emulated/0/Download' },
+        { label: 'OmniOS Uploads', dir: '/storage/emulated/0/Download/OmniOS_Uploads' },
+        { label: 'Documents', dir: '/storage/emulated/0/Documents' },
+        { label: 'Pictures', dir: '/storage/emulated/0/Pictures' },
+        { label: 'Movies', dir: '/storage/emulated/0/Movies' },
+        { label: 'Music', dir: '/storage/emulated/0/Music' }
+      ];
+      const recentTransfers = window.__omniRecentTransfers || [];
+      window.__omniRecentTransfers = recentTransfers;
+      let selectedDir = appData.dir || targetPresets[0].dir;
+
+      container.innerHTML = `
+        <div style="display:flex;flex-direction:column;height:100%;background:linear-gradient(160deg,#070B14 0%,#0E1629 100%);color:#F8FAFC;overflow-y:auto;padding:18px;gap:16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              ${this.getAppIconSvg('host_connect', 34)}
+              <div style="font-size:1.1rem;font-weight:800;letter-spacing:-0.02em;">Host Connect</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button class="os-btn small" id="hc-open-files-${winId}">Open Host Files</button>
+              <button class="os-btn small primary" id="hc-browse-btn-${winId}">Select Files</button>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;" id="hc-dir-pills-${winId}">
+            ${targetPresets.map((p, idx) => `
+              <button class="os-btn small hc-dir-pill ${idx === 0 ? 'primary' : ''}" data-dir="${this.escapeAttr(p.dir)}">${this.escapeHtml(p.label)}</button>
+            `).join('')}
+          </div>
+
+          <div id="hc-dropzone-${winId}" style="border:2px dashed rgba(56,189,248,0.45);border-radius:18px;padding:30px 18px;text-align:center;background:rgba(15,23,42,0.58);cursor:pointer;transition:all 180ms ease;">
+            <div style="font-size:2rem;margin-bottom:6px;">📡</div>
+            <div style="font-size:0.95rem;font-weight:700;color:#F8FAFC;">Drop Files Here or Click to Upload to Android Host</div>
+            <div id="hc-target-label-${winId}" style="margin-top:6px;font-size:0.76rem;color:#38BDF8;font-family:var(--font-mono);">${this.escapeHtml(selectedDir)}</div>
+            <input type="file" id="hc-file-input-${winId}" multiple style="display:none;" />
+          </div>
+
+          <div id="hc-progress-card-${winId}" class="hidden" style="background:rgba(15,23,42,0.85);border:1px solid rgba(56,189,248,0.35);border-radius:14px;padding:12px 14px;">
+            <div style="display:flex;justify-content:space-between;font-size:0.8rem;font-weight:700;margin-bottom:6px;">
+              <span id="hc-prog-name-${winId}">Uploading...</span>
+              <span id="hc-prog-pct-${winId}" style="color:#38BDF8;">0%</span>
+            </div>
+            <div style="height:8px;border-radius:99px;background:rgba(255,255,255,0.1);overflow:hidden;">
+              <div id="hc-prog-bar-${winId}" style="height:100%;width:0%;background:linear-gradient(90deg,#38BDF8,#22C55E);transition:width 120ms ease;"></div>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;">
+            <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:0.82rem;font-weight:700;color:#BAE6FD;">Clipboard Handoff</div>
+              <textarea id="hc-clipboard-input" rows="3" placeholder="Beamed text from Android Host appears here, or paste text to copy..." style="width:100%;resize:none;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:rgba(6,10,20,0.75);color:#F8FAFC;padding:10px;font-size:0.8rem;">${this.escapeHtml(window.__omniHostClipboard || '')}</textarea>
+              <div style="display:flex;gap:8px;">
+                <button class="os-btn small" id="hc-clip-copy-${winId}">Copy</button>
+                <button class="os-btn small" id="hc-clip-clear-${winId}">Clear</button>
+              </div>
+            </div>
+
+            <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-size:0.82rem;font-weight:700;color:#BAE6FD;">Recent Transfers</span>
+                <span id="hc-count-${winId}" style="font-size:0.72rem;color:#94A3B8;">${recentTransfers.length} files</span>
+              </div>
+              <div id="hc-recent-list-${winId}" style="display:flex;flex-direction:column;gap:6px;max-height:150px;overflow-y:auto;"></div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const dropzone = container.querySelector(`#hc-dropzone-${winId}`);
+      const fileInput = container.querySelector(`#hc-file-input-${winId}`);
+      const browseBtn = container.querySelector(`#hc-browse-btn-${winId}`);
+      const openFilesBtn = container.querySelector(`#hc-open-files-${winId}`);
+      const targetLabel = container.querySelector(`#hc-target-label-${winId}`);
+      const progCard = container.querySelector(`#hc-progress-card-${winId}`);
+      const progName = container.querySelector(`#hc-prog-name-${winId}`);
+      const progPct = container.querySelector(`#hc-prog-pct-${winId}`);
+      const progBar = container.querySelector(`#hc-prog-bar-${winId}`);
+      const recentList = container.querySelector(`#hc-recent-list-${winId}`);
+      const countEl = container.querySelector(`#hc-count-${winId}`);
+      const clipBox = container.querySelector('#hc-clipboard-input');
+
+      const renderRecents = () => {
+        if (!recentList) return;
+        if (countEl) countEl.textContent = `${recentTransfers.length} files`;
+        if (recentTransfers.length === 0) {
+          recentList.innerHTML = `<div style="font-size:0.76rem;color:#64748B;padding:12px 0;text-align:center;">No files uploaded in this session</div>`;
+          return;
+        }
+        recentList.innerHTML = recentTransfers.slice(0, 12).map(item => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
+            <div style="min-width:0;">
+              <div style="font-size:0.78rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(item.name)}</div>
+              <div style="font-size:0.68rem;color:#94A3B8;">${this.escapeHtml(item.sizeText)}</div>
+            </div>
+            <button class="os-btn small hc-open-uploaded" data-path="${this.escapeAttr(item.path)}">Open</button>
+          </div>
+        `).join('');
+        recentList.querySelectorAll('.hc-open-uploaded').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const p = btn.getAttribute('data-path');
+            if (p) this.send(OmniOSProtocol.OPCODES.APP_ACTION, { appId: 'files', action: 'open_shared_file', path: p });
+          });
+        });
+      };
+
+      const uploadOneFile = (file) => new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const url = this.withAuth(`/api/files/upload?name=${encodeURIComponent(file.name)}&dir=${encodeURIComponent(selectedDir)}`);
+        xhr.open('POST', url, true);
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.round((ev.loaded / ev.total) * 100);
+            progCard?.classList.remove('hidden');
+            if (progName) progName.textContent = `Uploading ${file.name}`;
+            if (progPct) progPct.textContent = `${pct}%`;
+            if (progBar) progBar.style.width = `${pct}%`;
+            OmniOS.ContinuumIsland?.showProgress(`Uploading ${file.name}`, pct);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            let savedPath = `${selectedDir}/${file.name}`;
+            try {
+              const resp = JSON.parse(xhr.responseText || '{}');
+              if (resp.path) savedPath = resp.path;
+            } catch (_) {}
+            const kb = file.size > 1048576 ? `${(file.size / 1048576).toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+            recentTransfers.unshift({ name: file.name, path: savedPath, sizeText: kb });
+            renderRecents();
+            OmniOS.ContinuumIsland?.showProgress(`Uploaded ${file.name}`, 100);
+            resolve(savedPath);
+          } else {
+            reject(new Error(`HTTP ${xhr.status}`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error'));
+        xhr.send(file);
+      });
+
+      const handleFiles = async (fileList) => {
+        const files = Array.from(fileList || []);
+        if (files.length === 0) return;
+        for (const f of files) {
+          try {
+            await uploadOneFile(f);
+            this.showNotificationToast({ title: 'Host Connect', body: `Uploaded ${f.name} to Host` });
+          } catch (err) {
+            this.showNotificationToast({ title: 'Upload Failed', body: `${f.name}: ${err.message}` });
+          }
+        }
+        setTimeout(() => progCard?.classList.add('hidden'), 1400);
+      };
+
+      container.querySelectorAll('.hc-dir-pill').forEach(pill => {
+        pill.addEventListener('click', () => {
+          selectedDir = pill.getAttribute('data-dir') || targetPresets[0].dir;
+          container.querySelectorAll('.hc-dir-pill').forEach(p => p.classList.remove('primary'));
+          pill.classList.add('primary');
+          if (targetLabel) targetLabel.textContent = selectedDir;
+        });
+      });
+
+      browseBtn?.addEventListener('click', () => fileInput?.click());
+      dropzone?.addEventListener('click', () => fileInput?.click());
+      openFilesBtn?.addEventListener('click', () => this.openApp('files', { dir: selectedDir }));
+
+      fileInput?.addEventListener('change', (e) => {
+        handleFiles(e.target.files);
+        fileInput.value = '';
+      });
+
+      dropzone?.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.style.borderColor = '#38BDF8';
+        dropzone.style.background = 'rgba(56,189,248,0.14)';
+      });
+      dropzone?.addEventListener('dragleave', () => {
+        dropzone.style.borderColor = 'rgba(56,189,248,0.45)';
+        dropzone.style.background = 'rgba(15,23,42,0.58)';
+      });
+      dropzone?.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.style.borderColor = 'rgba(56,189,248,0.45)';
+        dropzone.style.background = 'rgba(15,23,42,0.58)';
+        handleFiles(e.dataTransfer?.files);
+      });
+
+      container.querySelector(`#hc-clip-copy-${winId}`)?.addEventListener('click', () => {
+        const val = clipBox?.value || '';
+        if (val && navigator.clipboard) {
+          navigator.clipboard.writeText(val).catch(() => {});
+          this.showNotificationToast({ title: 'Host Connect', body: 'Copied clipboard text' });
+        }
+      });
+      container.querySelector(`#hc-clip-clear-${winId}`)?.addEventListener('click', () => {
+        if (clipBox) clipBox.value = '';
+      });
+
+      renderRecents();
+    }
+
+    // Helper: Built-In Host File Picker Modal for My Suite & Media Players
+    openHostFilePickerModal(container, { title = 'Open Host File', allowedExts = [], initialDir = '' } = {}, onSelectFile) {
+      const existing = container.querySelector('.host-picker-overlay');
+      if (existing) existing.remove();
+
+      const overlay = document.createElement('div');
+      overlay.className = 'host-picker-overlay';
+      overlay.style.cssText = 'position:absolute;inset:0;background:rgba(5,8,16,0.88);backdrop-filter:blur(12px);z-index:80;display:flex;flex-direction:column;padding:14px;';
+      overlay.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+          <strong style="font-size:13px;">${this.escapeHtml(title)}</strong>
+          <button class="os-btn small hp-root">🏠 Root</button>
+          <button class="os-btn small hp-back">‹ Back</button>
+          <span class="hp-path" style="font-size:11px;opacity:0.7;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Host Storage</span>
+          <button class="os-btn small hp-close">✕ Close</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-bottom:8px;overflow-x:auto;padding-bottom:2px;">
+          <button class="os-btn small hp-jump" data-dir="">Shared</button>
+          <button class="os-btn small hp-jump" data-dir="/storage/emulated/0/Download">Downloads</button>
+          <button class="os-btn small hp-jump" data-dir="/storage/emulated/0/Documents">Documents</button>
+          <button class="os-btn small hp-jump" data-dir="/storage/emulated/0/Pictures">Pictures</button>
+          <button class="os-btn small hp-jump" data-dir="/storage/emulated/0/Movies">Movies</button>
+          <button class="os-btn small hp-jump" data-dir="/storage/emulated/0/Music">Music</button>
+        </div>
+        <div class="hp-list" style="flex:1;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;align-content:start;"></div>
+      `;
+      container.style.position = 'relative';
+      container.appendChild(overlay);
+
+      const listEl = overlay.querySelector('.hp-list');
+      const pathEl = overlay.querySelector('.hp-path');
+      let parentDir = '';
+
+      const loadDir = async (dir) => {
+        listEl.innerHTML = `<div style="grid-column:1/-1;padding:18px;text-align:center;opacity:0.7;font-size:12px;">Loading host files...</div>`;
+        try {
+          const url = dir ? `/api/files/list?path=${encodeURIComponent(dir)}` : '/api/files/list';
+          const res = await fetch(this.withAuth(url));
+          const data = await res.json();
+          parentDir = data.parentPath || '';
+          pathEl.textContent = data.displayPath || dir || 'Host Storage';
+          const items = (data.files || []).filter(f => {
+            if (f.type === 'folder') return true;
+            if (!allowedExts || allowedExts.length === 0) return true;
+            return allowedExts.includes((f.ext || '').toLowerCase());
+          });
+          if (items.length === 0) {
+            listEl.innerHTML = `<div style="grid-column:1/-1;padding:24px;text-align:center;opacity:0.65;font-size:12px;">No matching files in this folder. Use the quick folder buttons above to browse Downloads, Documents, Pictures, Movies, or Music.</div>`;
+            return;
+          }
+          listEl.innerHTML = items.map(f => `
+            <div class="hp-item glass-card" data-path="${this.escapeAttr(f.path)}" data-name="${this.escapeAttr(f.name)}" data-type="${f.type}" data-ext="${this.escapeAttr(f.ext || '')}" data-dl="${this.escapeAttr(f.downloadUrl || '')}" style="padding:10px;border-radius:10px;cursor:pointer;display:flex;align-items:center;gap:8px;">
+              <span style="font-size:18px;">${f.type === 'folder' ? '📁' : this.getFileTypeIcon(f.ext)}</span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${this.escapeHtml(f.name)}</div>
+                <div style="font-size:10px;opacity:0.65;">${this.escapeHtml(f.size || (f.type === 'folder' ? 'Folder' : ''))}</div>
+              </div>
+            </div>
+          `).join('');
+          listEl.querySelectorAll('.hp-item').forEach(el => {
+            el.addEventListener('click', () => {
+              const t = el.getAttribute('data-type');
+              const p = el.getAttribute('data-path');
+              if (t === 'folder') {
+                loadDir(p);
+              } else {
+                overlay.remove();
+                onSelectFile({
+                  path: p,
+                  name: el.getAttribute('data-name') || 'file',
+                  ext: el.getAttribute('data-ext') || '',
+                  downloadUrl: el.getAttribute('data-dl') || `/api/files/raw?path=${encodeURIComponent(p)}`
+                });
+              }
+            });
+          });
+        } catch (_) {
+          listEl.innerHTML = `<div style="grid-column:1/-1;padding:18px;text-align:center;color:#f87171;font-size:12px;">Failed to load folder.</div>`;
+        }
+      };
+
+      overlay.querySelector('.hp-close').addEventListener('click', () => overlay.remove());
+      overlay.querySelector('.hp-root').addEventListener('click', () => loadDir(''));
+      overlay.querySelector('.hp-back').addEventListener('click', () => loadDir(parentDir));
+      overlay.querySelectorAll('.hp-jump').forEach(b => b.addEventListener('click', () => loadDir(b.getAttribute('data-dir') || '')));
+      loadDir(initialDir);
+    }
+
+    // 1. File Manager (Live Host-Shared Sandbox + Full Storage + Image Thumbnails + Grid/List Toggle + Upload to Host)
     renderFileManagerApp(winId, container, appData) {
       let currentPath = appData.currentPath || '';
       let parentPath = '';
       let uploadTargetDir = '';
+      let viewMode = 'grid';
 
       container.innerHTML = `
         <div class="file-manager-root" style="display:flex;flex-direction:column;height:100%;">
@@ -1048,6 +1439,7 @@ window.OmniOS = window.OmniOS || {};
             <button class="fm-btn fm-root os-btn small" title="Root Folders">🏠 Home</button>
             <button class="fm-btn fm-back os-btn small">‹ Back</button>
             <div class="fm-path-bar" style="flex:1;min-width:140px;font-size:12px;opacity:0.9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;background:rgba(0,0,0,0.22);border-radius:6px;">Host Storage</div>
+            <button class="fm-btn fm-view-toggle os-btn small" title="Toggle Grid / List View">☰ List</button>
             <button class="fm-btn fm-mkdir os-btn small" title="Create New Folder on Host">📁 + Folder</button>
             <button class="fm-btn fm-upload os-btn small primary" title="Upload Any File to Host Device">⬆️ Upload to Host</button>
             <button class="fm-btn fm-refresh os-btn small">↻</button>
@@ -1066,7 +1458,7 @@ window.OmniOS = window.OmniOS || {};
           <div class="fm-grid" style="flex:1;overflow:auto;padding:12px;"></div>
           <div class="fm-footer" style="display:flex;align-items:center;justify-content:space-between;padding:6px 12px;border-top:1px solid rgba(255,255,255,0.06);font-size:11px;opacity:0.75;">
             <span class="fm-count-label">0 items</span>
-            <span>Drag &amp; drop any file here to upload directly to Host storage</span>
+            <span>Click or double-click any file to open in My Suite / Media Player • Drag &amp; drop to upload</span>
           </div>
         </div>
       `;
@@ -1075,10 +1467,86 @@ window.OmniOS = window.OmniOS || {};
       const grid = container.querySelector('.fm-grid');
       const rootBtn = container.querySelector('.fm-root');
       const backBtn = container.querySelector('.fm-back');
+      const viewToggleBtn = container.querySelector('.fm-view-toggle');
       const mkdirBtn = container.querySelector('.fm-mkdir');
       const uploadBtn = container.querySelector('.fm-upload');
       const refreshBtn = container.querySelector('.fm-refresh');
       const countLabel = container.querySelector('.fm-count-label');
+      let cachedFiles = [];
+
+      const renderItems = (files) => {
+        if (viewMode === 'list') {
+          grid.style.display = 'flex';
+          grid.style.flexDirection = 'column';
+          grid.style.gap = '6px';
+        } else {
+          grid.style.display = '';
+          grid.style.flexDirection = '';
+          grid.style.gap = '';
+        }
+
+        if (files.length === 0) {
+          grid.innerHTML = `
+            <div style="grid-column:1/-1;padding:36px;text-align:center;opacity:0.78;font-size:13px;border:1px dashed rgba(255,255,255,0.16);border-radius:14px;">
+              <div style="font-size:28px;margin-bottom:8px;">📂</div>
+              <div style="font-weight:700;margin-bottom:4px;">Folder is empty</div>
+              <div style="font-size:12px;opacity:0.75;margin-bottom:14px;">Click "⬆️ Upload to Host" or drag &amp; drop files here to upload directly to the Android host.</div>
+            </div>
+          `;
+          return;
+        }
+
+        const isImgExt = (ext) => ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes((ext || '').toLowerCase());
+
+        grid.innerHTML = files.map(f => {
+          const authDl = f.downloadUrl ? this.withAuth(f.downloadUrl) : '';
+          const thumbHtml = (f.type === 'file' && isImgExt(f.ext) && authDl)
+            ? `<img src="${this.escapeAttr(authDl)}" loading="lazy" style="width:${viewMode === 'list' ? '32px' : '48px'};height:${viewMode === 'list' ? '32px' : '48px'};object-fit:cover;border-radius:8px;margin:0 auto;" />`
+            : `<div class="fm-icon" style="${viewMode === 'list' ? 'font-size:20px;margin:0;' : ''}">${f.type === 'folder' ? '📁' : this.getFileTypeIcon(f.ext)}</div>`;
+
+          if (viewMode === 'list') {
+            return `
+              <div class="fm-item" data-path="${this.escapeAttr(f.path)}" data-type="${f.type}" data-ext="${this.escapeAttr(f.ext || '')}" style="display:flex;align-items:center;gap:12px;padding:8px 12px;text-align:left;">
+                ${thumbHtml}
+                <div class="fm-name" title="${this.escapeAttr(f.name)}" style="flex:1;font-weight:600;">${this.escapeHtml(f.name)}</div>
+                <div class="fm-size" style="width:90px;text-align:right;">${this.escapeHtml(f.size || '')}</div>
+                ${f.type === 'file' && authDl ? `<a class="os-btn small fm-dl-btn" href="${this.escapeAttr(authDl)}" download="${this.escapeAttr(f.name)}" style="text-decoration:none;font-size:11px;padding:3px 8px;">Download</a>` : ''}
+              </div>
+            `;
+          }
+
+          return `
+            <div class="fm-item" data-path="${this.escapeAttr(f.path)}" data-type="${f.type}" data-ext="${this.escapeAttr(f.ext || '')}" style="position:relative;">
+              ${thumbHtml}
+              <div class="fm-name" title="${this.escapeAttr(f.name)}">${this.escapeHtml(f.name)}</div>
+              <div class="fm-size">${this.escapeHtml(f.size || '')}</div>
+              ${f.type === 'file' && authDl ? `<a class="os-btn small fm-dl-btn" href="${this.escapeAttr(authDl)}" download="${this.escapeAttr(f.name)}" style="margin-top:6px;display:inline-block;text-decoration:none;font-size:11px;padding:3px 8px;">Download</a>` : ''}
+            </div>
+          `;
+        }).join('');
+
+        grid.querySelectorAll('.fm-dl-btn').forEach(a => a.addEventListener('click', (e) => e.stopPropagation()));
+        grid.querySelectorAll('.fm-item').forEach(item => {
+          const openItem = () => {
+            const p = item.getAttribute('data-path');
+            const t = item.getAttribute('data-type');
+            if (t === 'folder') {
+              loadDirectory(p);
+            } else {
+              this.send(OmniOSProtocol.OPCODES.APP_ACTION, {
+                winId,
+                appId: 'files',
+                action: 'open_shared_file',
+                path: p
+              });
+            }
+          };
+          item.addEventListener('click', (e) => {
+            if (e.target.closest('.fm-dl-btn')) return;
+            openItem();
+          });
+        });
+      };
 
       const loadDirectory = async (dirPath) => {
         grid.innerHTML = `<div style="padding:24px;text-align:center;opacity:0.7;font-size:13px;">Loading host files...</div>`;
@@ -1093,61 +1561,19 @@ window.OmniOS = window.OmniOS || {};
           pathBar.title = currentPath || 'Host Storage Root';
           backBtn.disabled = !currentPath;
 
-          const files = data.files || [];
-          if (countLabel) countLabel.textContent = `${files.length} item(s) • Upload Target: ${uploadTargetDir.split('/').pop() || 'OmniOS_Uploads'}`;
-
-          if (files.length === 0) {
-            grid.innerHTML = `
-              <div style="grid-column:1/-1;padding:36px;text-align:center;opacity:0.78;font-size:13px;border:1px dashed rgba(255,255,255,0.16);border-radius:14px;">
-                <div style="font-size:28px;margin-bottom:8px;">📂</div>
-                <div style="font-weight:700;margin-bottom:4px;">Folder is empty</div>
-                <div style="font-size:12px;opacity:0.75;margin-bottom:14px;">Click "⬆️ Upload to Host" or drag &amp; drop files here to upload directly to the Android host.</div>
-              </div>
-            `;
-            return;
-          }
-
-          grid.innerHTML = files.map(f => `
-            <div class="fm-item" data-path="${this.escapeAttr(f.path)}" data-type="${f.type}" data-ext="${this.escapeAttr(f.ext || '')}" style="position:relative;">
-              <div class="fm-icon">${f.type === 'folder' ? '📁' : this.getFileTypeIcon(f.ext)}</div>
-              <div class="fm-name" title="${this.escapeAttr(f.name)}">${this.escapeHtml(f.name)}</div>
-              <div class="fm-size">${this.escapeHtml(f.size || '')}</div>
-              ${f.type === 'file' && f.downloadUrl ? `<a class="os-btn small fm-dl-btn" href="${this.escapeAttr(this.withAuth(f.downloadUrl))}" download="${this.escapeAttr(f.name)}" style="margin-top:6px;display:inline-block;text-decoration:none;font-size:11px;padding:3px 8px;">Download</a>` : ''}
-            </div>
-          `).join('');
-
-          grid.querySelectorAll('.fm-dl-btn').forEach(a => a.addEventListener('click', (e) => e.stopPropagation()));
-          grid.querySelectorAll('.fm-item').forEach(item => {
-            const openItem = () => {
-              const p = item.getAttribute('data-path');
-              const t = item.getAttribute('data-type');
-              if (t === 'folder') {
-                loadDirectory(p);
-              } else {
-                this.send(OmniOSProtocol.OPCODES.APP_ACTION, {
-                  winId,
-                  appId: 'files',
-                  action: 'open_shared_file',
-                  path: p
-                });
-              }
-            };
-            let lastPointerType = 'mouse';
-            item.addEventListener('pointerdown', (e) => { lastPointerType = e.pointerType || 'mouse'; });
-            item.addEventListener('click', (e) => {
-              if (e.target.closest('.fm-dl-btn')) return;
-              if (lastPointerType === 'touch' || lastPointerType === 'pen') openItem();
-            });
-            item.addEventListener('dblclick', (e) => {
-              if (e.target.closest('.fm-dl-btn')) return;
-              openItem();
-            });
-          });
+          cachedFiles = data.files || [];
+          if (countLabel) countLabel.textContent = `${cachedFiles.length} item(s) • Upload Target: ${uploadTargetDir.split('/').pop() || 'OmniOS_Uploads'}`;
+          renderItems(cachedFiles);
         } catch (err) {
           grid.innerHTML = `<div style="padding:24px;text-align:center;color:#f87171;font-size:13px;">Could not load host files.</div>`;
         }
       };
 
+      viewToggleBtn.addEventListener('click', () => {
+        viewMode = viewMode === 'grid' ? 'list' : 'grid';
+        viewToggleBtn.textContent = viewMode === 'grid' ? '☰ List' : '⊞ Grid';
+        renderItems(cachedFiles);
+      });
       rootBtn.addEventListener('click', () => loadDirectory(''));
       backBtn.addEventListener('click', () => loadDirectory(parentPath));
       refreshBtn.addEventListener('click', () => loadDirectory(currentPath));
@@ -1204,7 +1630,7 @@ window.OmniOS = window.OmniOS || {};
       return '📄';
     }
 
-    // 2. My Suite — Markdown Studio
+    // 2. My Suite — Markdown Studio (Auth + Open Host File + Formatting Bar + Tab Indentation + Word/Line Stats)
     renderMarkdownStudioApp(winId, container, appData) {
       let filePath = appData.filePath || '';
       let fileName = appData.fileName || 'note.md';
@@ -1212,13 +1638,22 @@ window.OmniOS = window.OmniOS || {};
 
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;height:100%;">
-          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
-            <input class="md-filename" value="${this.escapeAttr(fileName)}" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:inherit;border-radius:6px;padding:4px 8px;font-size:12px;width:180px;" />
-            <button class="os-btn small primary md-save-btn">Save to Host</button>
-            <span class="md-status" style="font-size:11px;opacity:0.75;margin-left:auto;"></span>
+          <div style="display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+            <button class="os-btn small md-open-btn" title="Open Markdown or Text File from Host">📂 Open</button>
+            <input class="md-filename" value="${this.escapeAttr(fileName)}" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:inherit;border-radius:6px;padding:4px 8px;font-size:12px;width:165px;" />
+            <button class="os-btn small md-fmt" data-wrap="**"><strong>B</strong></button>
+            <button class="os-btn small md-fmt" data-wrap="*"><em>I</em></button>
+            <button class="os-btn small md-fmt" data-prefix="# ">H1</button>
+            <button class="os-btn small md-fmt" data-prefix="## ">H2</button>
+            <button class="os-btn small md-fmt" data-wrap="\`">Code</button>
+            <button class="os-btn small md-fmt" data-prefix="- ">• List</button>
+            <button class="os-btn small md-fmt" data-prefix="- [ ] ">☑ Todo</button>
+            <button class="os-btn small primary md-save-btn">💾 Save to Host</button>
+            <span class="md-stats" style="font-size:11px;opacity:0.65;margin-left:auto;"></span>
+            <span class="md-status" style="font-size:11px;color:#38bdf8;"></span>
           </div>
           <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;min-height:0;">
-            <textarea class="md-editor" style="width:100%;height:100%;resize:none;padding:14px;background:rgba(0,0,0,0.22);color:inherit;border:none;border-right:1px solid rgba(255,255,255,0.08);font-family:monospace;font-size:13px;outline:none;">${this.escapeHtml(initialContent)}</textarea>
+            <textarea class="md-editor" style="width:100%;height:100%;resize:none;padding:14px;background:rgba(0,0,0,0.22);color:inherit;border:none;border-right:1px solid rgba(255,255,255,0.08);font-family:monospace;font-size:13px;line-height:1.55;outline:none;">${this.escapeHtml(initialContent)}</textarea>
             <div class="md-preview" style="padding:16px;overflow:auto;font-size:14px;line-height:1.6;"></div>
           </div>
         </div>
@@ -1228,6 +1663,7 @@ window.OmniOS = window.OmniOS || {};
       const preview = container.querySelector('.md-preview');
       const nameInput = container.querySelector('.md-filename');
       const statusEl = container.querySelector('.md-status');
+      const statsEl = container.querySelector('.md-stats');
 
       const renderMd = (text) => {
         const safe = this.escapeHtml(text)
@@ -1237,18 +1673,76 @@ window.OmniOS = window.OmniOS || {};
           .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
           .replace(/\*(.+?)\*/g, '<em>$1</em>')
           .replace(/`([^`]+)`/g, '<code style="background:rgba(255,255,255,0.12);padding:1px 5px;border-radius:4px;">$1</code>')
+          .replace(/^- \[x\] (.*)$/gim, '<div>☑️ <s>$1</s></div>')
+          .replace(/^- \[ \] (.*)$/gm, '<div>☐ $1</div>')
           .replace(/^- (.*)$/gm, '<li>$1</li>')
           .replace(/\n/g, '<br/>');
         preview.innerHTML = safe;
+        const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+        const lines = text.split('\n').length;
+        if (statsEl) statsEl.textContent = `${words}w • ${lines}L`;
       };
 
       renderMd(editor.value);
       editor.addEventListener('input', () => renderMd(editor.value));
+      editor.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const s = editor.selectionStart;
+          const end = editor.selectionEnd;
+          editor.value = editor.value.substring(0, s) + '    ' + editor.value.substring(end);
+          editor.selectionStart = editor.selectionEnd = s + 4;
+          renderMd(editor.value);
+        }
+      });
+
+      container.querySelectorAll('.md-fmt').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const wrap = btn.getAttribute('data-wrap');
+          const prefix = btn.getAttribute('data-prefix');
+          const s = editor.selectionStart;
+          const end = editor.selectionEnd;
+          const sel = editor.value.substring(s, end) || 'text';
+          if (wrap) {
+            const rep = `${wrap}${sel}${wrap}`;
+            editor.value = editor.value.substring(0, s) + rep + editor.value.substring(end);
+            editor.selectionStart = s + wrap.length;
+            editor.selectionEnd = s + wrap.length + sel.length;
+          } else if (prefix) {
+            const rep = `${prefix}${sel}`;
+            editor.value = editor.value.substring(0, s) + rep + editor.value.substring(end);
+            editor.selectionStart = editor.selectionEnd = s + rep.length;
+          }
+          editor.focus();
+          renderMd(editor.value);
+        });
+      });
+
+      container.querySelector('.md-open-btn').addEventListener('click', () => {
+        this.openHostFilePickerModal(container, {
+          title: 'Open Markdown or Text File',
+          allowedExts: ['md', 'txt', 'json', 'log', 'csv', 'xml', 'html']
+        }, async (file) => {
+          statusEl.textContent = 'Loading...';
+          try {
+            const res = await fetch(this.withAuth(file.downloadUrl));
+            const txt = await res.text();
+            filePath = file.path;
+            fileName = file.name;
+            nameInput.value = file.name;
+            editor.value = txt;
+            renderMd(txt);
+            statusEl.textContent = `Loaded ${file.name}`;
+          } catch (_) {
+            statusEl.textContent = 'Load failed';
+          }
+        });
+      });
 
       container.querySelector('.md-save-btn').addEventListener('click', async () => {
         statusEl.textContent = 'Saving...';
         try {
-          const res = await fetch('/api/suite/save', {
+          const res = await fetch(this.withAuth('/api/suite/save'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ filePath, fileName: nameInput.value, content: editor.value, tool: 'markdown_studio' })
@@ -1267,20 +1761,22 @@ window.OmniOS = window.OmniOS || {};
       });
     }
 
-    // 3. My Suite — Code Studio
+    // 3. My Suite — Code Studio (Auth + Open Host File + Tab Key Support + Line/Char Counter)
     renderCodeStudioApp(winId, container, appData) {
       let filePath = appData.filePath || '';
       let fileName = appData.fileName || 'script.kt';
-      const lang = (appData.language || fileName.split('.').pop() || 'txt').toUpperCase();
+      let lang = (appData.language || fileName.split('.').pop() || 'txt').toUpperCase();
       const initialCode = appData.content || '// Code Studio — OmniOS Host Bridge\nfun main() {\n    println("Running from Android Host")\n}\n';
 
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;height:100%;">
-          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
+          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+            <button class="os-btn small code-open-btn" title="Open Source Code File from Host">📂 Open</button>
             <input class="code-filename" value="${this.escapeAttr(fileName)}" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:inherit;border-radius:6px;padding:4px 8px;font-size:12px;width:190px;" />
-            <span style="font-size:11px;padding:2px 8px;border-radius:6px;background:rgba(14,165,233,0.2);color:#7dd3fc;">${this.escapeHtml(lang)}</span>
-            <button class="os-btn small primary code-save-btn">Save</button>
-            <span class="code-status" style="font-size:11px;opacity:0.75;margin-left:auto;"></span>
+            <span class="code-lang-badge" style="font-size:11px;padding:2px 8px;border-radius:6px;background:rgba(14,165,233,0.2);color:#7dd3fc;">${this.escapeHtml(lang)}</span>
+            <button class="os-btn small primary code-save-btn">💾 Save to Host</button>
+            <span class="code-stats" style="font-size:11px;opacity:0.65;margin-left:auto;"></span>
+            <span class="code-status" style="font-size:11px;color:#38bdf8;"></span>
           </div>
           <div style="flex:1;display:flex;min-height:0;background:rgba(0,0,0,0.3);">
             <pre class="code-gutter" style="margin:0;padding:12px 10px;text-align:right;opacity:0.45;font-family:monospace;font-size:12px;line-height:1.5;user-select:none;overflow:hidden;"></pre>
@@ -1292,20 +1788,56 @@ window.OmniOS = window.OmniOS || {};
       const editor = container.querySelector('.code-editor');
       const gutter = container.querySelector('.code-gutter');
       const nameInput = container.querySelector('.code-filename');
+      const langBadge = container.querySelector('.code-lang-badge');
       const statusEl = container.querySelector('.code-status');
+      const statsEl = container.querySelector('.code-stats');
 
       const syncLines = () => {
         const count = Math.max(1, editor.value.split('\n').length);
         gutter.textContent = Array.from({ length: count }, (_, i) => i + 1).join('\n');
+        if (statsEl) statsEl.textContent = `${count} lines • ${editor.value.length} chars`;
       };
       syncLines();
       editor.addEventListener('input', syncLines);
       editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
+      editor.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const s = editor.selectionStart;
+          const end = editor.selectionEnd;
+          editor.value = editor.value.substring(0, s) + '    ' + editor.value.substring(end);
+          editor.selectionStart = editor.selectionEnd = s + 4;
+          syncLines();
+        }
+      });
+
+      container.querySelector('.code-open-btn').addEventListener('click', () => {
+        this.openHostFilePickerModal(container, {
+          title: 'Open Code / Config File',
+          allowedExts: ['kt', 'java', 'js', 'ts', 'py', 'json', 'html', 'css', 'xml', 'sh', 'yaml', 'yml', 'md', 'txt', 'gradle', 'properties']
+        }, async (file) => {
+          statusEl.textContent = 'Loading...';
+          try {
+            const res = await fetch(this.withAuth(file.downloadUrl));
+            const txt = await res.text();
+            filePath = file.path;
+            fileName = file.name;
+            nameInput.value = file.name;
+            lang = (file.ext || 'txt').toUpperCase();
+            if (langBadge) langBadge.textContent = lang;
+            editor.value = txt;
+            syncLines();
+            statusEl.textContent = `Loaded ${file.name}`;
+          } catch (_) {
+            statusEl.textContent = 'Load failed';
+          }
+        });
+      });
 
       container.querySelector('.code-save-btn').addEventListener('click', async () => {
         statusEl.textContent = 'Saving...';
         try {
-          const res = await fetch('/api/suite/save', {
+          const res = await fetch(this.withAuth('/api/suite/save'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ filePath, fileName: nameInput.value, content: editor.value, tool: 'code_studio' })
@@ -1323,21 +1855,22 @@ window.OmniOS = window.OmniOS || {};
       });
     }
 
-    // 4. My Suite — Table Studio (CSV/TSV Interactive Grid)
+    // 4. My Suite — Table Studio (CSV/TSV Interactive Grid + Auth + Open Host CSV)
     renderTableStudioApp(winId, container, appData) {
       let filePath = appData.filePath || '';
       let fileName = appData.fileName || 'sheet.csv';
       const raw = appData.content || 'Column A,Column B,Column C\nItem 1,100,Active\nItem 2,240,Ready';
-      const rows = raw.trim().split(/\r?\n/).map(line => line.split(','));
+      let rows = raw.trim().split(/\r?\n/).map(line => line.split(','));
 
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;height:100%;">
-          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
+          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+            <button class="os-btn small tbl-open-btn" title="Open CSV/TSV from Host">📂 Open CSV</button>
             <input class="tbl-filename" value="${this.escapeAttr(fileName)}" style="background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);color:inherit;border-radius:6px;padding:4px 8px;font-size:12px;width:160px;" />
             <button class="os-btn small tbl-add-row">+ Row</button>
             <button class="os-btn small tbl-add-col">+ Col</button>
-            <button class="os-btn small primary tbl-save-btn">Save CSV</button>
-            <span class="tbl-status" style="font-size:11px;opacity:0.75;margin-left:auto;"></span>
+            <button class="os-btn small primary tbl-save-btn">💾 Save CSV</button>
+            <span class="tbl-status" style="font-size:11px;color:#38bdf8;margin-left:auto;"></span>
           </div>
           <div class="tbl-scroll" style="flex:1;overflow:auto;padding:12px;"></div>
         </div>
@@ -1374,6 +1907,27 @@ window.OmniOS = window.OmniOS || {};
       };
 
       drawTable();
+      container.querySelector('.tbl-open-btn').addEventListener('click', () => {
+        this.openHostFilePickerModal(container, {
+          title: 'Open CSV / TSV Table',
+          allowedExts: ['csv', 'tsv', 'txt']
+        }, async (file) => {
+          statusEl.textContent = 'Loading...';
+          try {
+            const res = await fetch(this.withAuth(file.downloadUrl));
+            const txt = await res.text();
+            filePath = file.path;
+            fileName = file.name;
+            nameInput.value = file.name;
+            const sep = file.ext === 'tsv' ? '\t' : ',';
+            rows = txt.trim().split(/\r?\n/).map(line => line.split(sep));
+            drawTable();
+            statusEl.textContent = `Loaded ${file.name}`;
+          } catch (_) {
+            statusEl.textContent = 'Load failed';
+          }
+        });
+      });
       container.querySelector('.tbl-add-row').addEventListener('click', () => {
         const cols = Math.max(1, rows[0]?.length || 3);
         rows.push(Array(cols).fill(''));
@@ -1387,7 +1941,7 @@ window.OmniOS = window.OmniOS || {};
         statusEl.textContent = 'Saving...';
         const csv = rows.map(r => r.join(',')).join('\n');
         try {
-          const res = await fetch('/api/suite/save', {
+          const res = await fetch(this.withAuth('/api/suite/save'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ filePath, fileName: nameInput.value, content: csv, tool: 'table_studio' })
@@ -1405,41 +1959,53 @@ window.OmniOS = window.OmniOS || {};
       });
     }
 
-    // 5. My Suite — Photo Studio
+    // 5. My Suite — Photo Studio (Open Host Image + Save to Host + Export PNG + Flip/Rotate/Filters)
     renderPhotoStudioApp(winId, container, appData) {
-      const imgUrl = appData.imageUrl || '';
-      const fileName = appData.fileName || 'photo.png';
-      let brightness = 100, contrast = 100, saturate = 100, rotation = 0;
+      let imgUrl = appData.imageUrl ? this.withAuth(appData.imageUrl) : '';
+      let filePath = appData.filePath || '';
+      let fileName = appData.fileName || 'photo.png';
+      let brightness = 100, contrast = 100, saturate = 100, rotation = 0, flipH = 1, flipV = 1;
 
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;height:100%;">
-          <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
-            <span style="font-size:12px;font-weight:600;">${this.escapeHtml(fileName)}</span>
-            <label style="font-size:11px;">Bright <input type="range" class="ph-bright" min="30" max="180" value="100" style="width:70px;vertical-align:middle;"></label>
-            <label style="font-size:11px;">Contrast <input type="range" class="ph-contrast" min="40" max="180" value="100" style="width:70px;vertical-align:middle;"></label>
-            <label style="font-size:11px;">Sat <input type="range" class="ph-sat" min="0" max="200" value="100" style="width:70px;vertical-align:middle;"></label>
-            <button class="os-btn small ph-rotate">Rotate 90°</button>
-            <button class="os-btn small primary ph-export" style="margin-left:auto;">Export PNG</button>
+          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+            <button class="os-btn small ph-open-btn" title="Open Image from Host Storage">📂 Open Image</button>
+            <span class="ph-filename" style="font-size:12px;font-weight:600;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(fileName)}</span>
+            <label style="font-size:11px;">Bright <input type="range" class="ph-bright" min="30" max="180" value="100" style="width:64px;vertical-align:middle;"></label>
+            <label style="font-size:11px;">Contrast <input type="range" class="ph-contrast" min="40" max="180" value="100" style="width:64px;vertical-align:middle;"></label>
+            <label style="font-size:11px;">Sat <input type="range" class="ph-sat" min="0" max="200" value="100" style="width:64px;vertical-align:middle;"></label>
+            <button class="os-btn small ph-rotate" title="Rotate 90°">↻ 90°</button>
+            <button class="os-btn small ph-fliph" title="Flip Horizontal">↔</button>
+            <button class="os-btn small ph-flipv" title="Flip Vertical">↕</button>
+            <button class="os-btn small ph-reset" title="Reset Adjustments">Reset</button>
+            <button class="os-btn small primary ph-save-host" style="margin-left:auto;">💾 Save to Host</button>
+            <button class="os-btn small ph-export">⬇️ PNG</button>
+            <span class="ph-status" style="font-size:11px;color:#38bdf8;"></span>
           </div>
-          <div style="flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;background:rgba(0,0,0,0.35);padding:16px;">
+          <div class="ph-stage" style="flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;background:rgba(0,0,0,0.35);padding:16px;">
             ${imgUrl ? `<img class="ph-img" src="${this.escapeAttr(imgUrl)}" crossorigin="anonymous" style="max-width:100%;max-height:100%;border-radius:8px;transition:transform 0.2s ease;" />` :
-              `<div style="opacity:0.65;font-size:13px;text-align:center;">Open any shared image from File Manager to edit in Photo Studio.</div>`}
+              `<div style="text-align:center;">
+                 <div style="font-size:36px;margin-bottom:8px;">🎨</div>
+                 <div style="opacity:0.75;font-size:13px;margin-bottom:12px;">Open any shared image from Host Storage to edit in Photo Studio.</div>
+                 <button class="os-btn primary ph-open-empty-btn">📂 Browse Host Images</button>
+               </div>`}
           </div>
         </div>
       `;
 
-      const img = container.querySelector('.ph-img');
+      const stage = container.querySelector('.ph-stage');
+      const nameEl = container.querySelector('.ph-filename');
+      const statusEl = container.querySelector('.ph-status');
+
       const applyFilter = () => {
+        const img = container.querySelector('.ph-img');
         if (!img) return;
         img.style.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`;
-        img.style.transform = `rotate(${rotation}deg)`;
+        img.style.transform = `rotate(${rotation}deg) scale(${flipH}, ${flipV})`;
       };
 
-      container.querySelector('.ph-bright')?.addEventListener('input', (e) => { brightness = e.target.value; applyFilter(); });
-      container.querySelector('.ph-contrast')?.addEventListener('input', (e) => { contrast = e.target.value; applyFilter(); });
-      container.querySelector('.ph-sat')?.addEventListener('input', (e) => { saturate = e.target.value; applyFilter(); });
-      container.querySelector('.ph-rotate')?.addEventListener('click', () => { rotation = (rotation + 90) % 360; applyFilter(); });
-      container.querySelector('.ph-export')?.addEventListener('click', () => {
+      const renderCanvasBlob = (cb) => {
+        const img = container.querySelector('.ph-img');
         if (!img || !img.naturalWidth) return;
         const canvas = document.createElement('canvas');
         const swap = rotation % 180 !== 0;
@@ -1449,25 +2015,96 @@ window.OmniOS = window.OmniOS || {};
         ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturate}%)`;
         ctx.translate(canvas.width / 2, canvas.height / 2);
         ctx.rotate((rotation * Math.PI) / 180);
+        ctx.scale(flipH, flipV);
         ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-        const a = document.createElement('a');
-        a.href = canvas.toDataURL('image/png');
-        a.download = `edited_${fileName.replace(/\.[^.]+$/, '')}.png`;
-        a.click();
+        cb(canvas);
+      };
+
+      const triggerOpenImage = () => {
+        this.openHostFilePickerModal(container, {
+          title: 'Select Image from Host Storage',
+          allowedExts: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
+          initialDir: '/storage/emulated/0/Pictures'
+        }, (file) => {
+          filePath = file.path;
+          fileName = file.name;
+          imgUrl = this.withAuth(file.downloadUrl);
+          if (nameEl) nameEl.textContent = file.name;
+          stage.innerHTML = `<img class="ph-img" src="${this.escapeAttr(imgUrl)}" crossorigin="anonymous" style="max-width:100%;max-height:100%;border-radius:8px;transition:transform 0.2s ease;" />`;
+          applyFilter();
+        });
+      };
+
+      container.querySelector('.ph-open-btn')?.addEventListener('click', triggerOpenImage);
+      container.querySelector('.ph-open-empty-btn')?.addEventListener('click', triggerOpenImage);
+      container.querySelector('.ph-bright')?.addEventListener('input', (e) => { brightness = e.target.value; applyFilter(); });
+      container.querySelector('.ph-contrast')?.addEventListener('input', (e) => { contrast = e.target.value; applyFilter(); });
+      container.querySelector('.ph-sat')?.addEventListener('input', (e) => { saturate = e.target.value; applyFilter(); });
+      container.querySelector('.ph-rotate')?.addEventListener('click', () => { rotation = (rotation + 90) % 360; applyFilter(); });
+      container.querySelector('.ph-fliph')?.addEventListener('click', () => { flipH *= -1; applyFilter(); });
+      container.querySelector('.ph-flipv')?.addEventListener('click', () => { flipV *= -1; applyFilter(); });
+      container.querySelector('.ph-reset')?.addEventListener('click', () => {
+        brightness = 100; contrast = 100; saturate = 100; rotation = 0; flipH = 1; flipV = 1;
+        const b = container.querySelector('.ph-bright'); if (b) b.value = 100;
+        const c = container.querySelector('.ph-contrast'); if (c) c.value = 100;
+        const s = container.querySelector('.ph-sat'); if (s) s.value = 100;
+        applyFilter();
+      });
+
+      container.querySelector('.ph-save-host')?.addEventListener('click', () => {
+        renderCanvasBlob((canvas) => {
+          statusEl.textContent = 'Saving to Host...';
+          canvas.toBlob(async (blob) => {
+            if (!blob) return;
+            const outName = `edited_${fileName.replace(/\.[^.]+$/, '')}.png`;
+            const targetDir = filePath ? filePath.substring(0, filePath.lastIndexOf('/')) : '/storage/emulated/0/Pictures';
+            try {
+              const url = this.withAuth(`/api/files/upload?name=${encodeURIComponent(outName)}&dir=${encodeURIComponent(targetDir)}`);
+              const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'image/png' },
+                body: blob
+              });
+              const data = await res.json();
+              statusEl.textContent = data.success ? `Saved: ${data.fileName}` : (data.error || 'Save failed');
+            } catch (_) {
+              statusEl.textContent = 'Save failed';
+            }
+          }, 'image/png');
+        });
+      });
+
+      container.querySelector('.ph-export')?.addEventListener('click', () => {
+        renderCanvasBlob((canvas) => {
+          const a = document.createElement('a');
+          a.href = canvas.toDataURL('image/png');
+          a.download = `edited_${fileName.replace(/\.[^.]+$/, '')}.png`;
+          a.click();
+        });
       });
     }
 
-    // 6. My Suite — File Converter (Real Host Native Conversion Engine)
+    // 6. My Suite — File Converter (Real Host Native Conversion Engine + Auth + Folder Selector)
     renderFileConverterApp(winId, container, appData) {
+      let currentFolder = '';
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;height:100%;padding:16px;gap:12px;">
-          <div style="font-weight:700;font-size:14px;">Host File Converter</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <div style="font-weight:700;font-size:14px;">Host File Converter</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="os-btn small conv-dir-btn" data-dir="">Shared</button>
+              <button class="os-btn small conv-dir-btn" data-dir="/storage/emulated/0/Download">Downloads</button>
+              <button class="os-btn small conv-dir-btn" data-dir="/storage/emulated/0/Documents">Documents</button>
+              <button class="os-btn small conv-dir-btn" data-dir="/storage/emulated/0/Pictures">Pictures</button>
+              <button class="os-btn small conv-browse-btn">📂 Browse...</button>
+            </div>
+          </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <select class="conv-file-select" style="flex:1;min-width:200px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.15);border-radius:8px;padding:8px;font-size:12px;"></select>
             <select class="conv-target-select" style="width:130px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.15);border-radius:8px;padding:8px;font-size:12px;"></select>
-            <button class="os-btn primary conv-run-btn">Convert</button>
+            <button class="os-btn primary conv-run-btn">Convert on Host</button>
           </div>
-          <div class="conv-result glass-card" style="padding:14px;font-size:12px;opacity:0.85;">Select a host-shared file and target format to convert directly on the Android host.</div>
+          <div class="conv-result glass-card" style="padding:14px;font-size:12px;opacity:0.85;">Select a host file and target format (.PNG, .JPG, .WEBP, .PDF, .HTML, .TXT, .CSV, .JSON) to convert directly on the Android host.</div>
         </div>
       `;
 
@@ -1480,7 +2117,7 @@ window.OmniOS = window.OmniOS || {};
         targetSel.innerHTML = '<option value="">...</option>';
         if (!path) return;
         try {
-          const res = await fetch(`/api/suite/converter/targets?path=${encodeURIComponent(path)}`);
+          const res = await fetch(this.withAuth(`/api/suite/converter/targets?path=${encodeURIComponent(path)}`));
           const data = await res.json();
           const targets = data.targets || [];
           targetSel.innerHTML = targets.length
@@ -1491,22 +2128,55 @@ window.OmniOS = window.OmniOS || {};
         }
       };
 
-      const loadFiles = async () => {
+      const loadFiles = async (dir = '') => {
+        currentFolder = dir;
         try {
-          const res = await fetch('/api/files/list');
+          const url = dir ? `/api/files/list?path=${encodeURIComponent(dir)}` : '/api/files/list';
+          const res = await fetch(this.withAuth(url));
           const data = await res.json();
-          const list = (data.files || []).filter(f => f.type === 'file');
+          let items = data.files || [];
+          let list = items.filter(f => f.type === 'file');
+
+          // If root only returned folders (e.g. Internal Storage / Downloads), automatically inspect the first folder or Downloads
+          if (list.length === 0 && !dir) {
+            const firstFolder = items.find(f => f.type === 'folder');
+            const fallbackPath = firstFolder ? firstFolder.path : '/storage/emulated/0/Download';
+            const subRes = await fetch(this.withAuth(`/api/files/list?path=${encodeURIComponent(fallbackPath)}`));
+            const subData = await subRes.json();
+            list = (subData.files || []).filter(f => f.type === 'file');
+          }
+
           if (appData.filePath && !list.some(f => f.path === appData.filePath)) {
             list.unshift({ name: appData.fileName || 'Selected File', path: appData.filePath, type: 'file' });
           }
           if (list.length === 0) {
-            fileSel.innerHTML = '<option value="">No shared files available</option>';
+            fileSel.innerHTML = '<option value="">No files in folder — click "📂 Browse..." above</option>';
+            targetSel.innerHTML = '<option value="">-</option>';
             return;
           }
           fileSel.innerHTML = list.map(f => `<option value="${this.escapeAttr(f.path)}" ${f.path === appData.filePath ? 'selected' : ''}>${this.escapeHtml(f.name)}</option>`).join('');
           loadTargets(fileSel.value);
         } catch (_) {}
       };
+
+      container.querySelectorAll('.conv-dir-btn').forEach(btn => {
+        btn.addEventListener('click', () => loadFiles(btn.getAttribute('data-dir') || ''));
+      });
+      container.querySelector('.conv-browse-btn')?.addEventListener('click', () => {
+        this.openHostFilePickerModal(container, { title: 'Select File to Convert' }, (file) => {
+          appData.filePath = file.path;
+          appData.fileName = file.name;
+          const exists = Array.from(fileSel.options).some(o => o.value === file.path);
+          if (!exists) {
+            const opt = document.createElement('option');
+            opt.value = file.path;
+            opt.textContent = file.name;
+            fileSel.prepend(opt);
+          }
+          fileSel.value = file.path;
+          loadTargets(file.path);
+        });
+      });
 
       fileSel.addEventListener('change', () => loadTargets(fileSel.value));
       runBtn.addEventListener('click', async () => {
@@ -1515,14 +2185,15 @@ window.OmniOS = window.OmniOS || {};
         if (!path || !targetFormat) return;
         resultEl.textContent = 'Converting on Android host...';
         try {
-          const res = await fetch('/api/suite/converter/run', {
+          const res = await fetch(this.withAuth('/api/suite/converter/run'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path, targetFormat })
           });
           const data = await res.json();
           if (data.success) {
-            resultEl.innerHTML = `Converted: <strong>${this.escapeHtml(data.outputName)}</strong> — <a href="${this.escapeAttr(data.downloadUrl)}" download="${this.escapeAttr(data.outputName)}" class="os-btn small primary" style="margin-left:8px;text-decoration:none;">Download Result</a>`;
+            const authDl = this.withAuth(data.downloadUrl);
+            resultEl.innerHTML = `Converted: <strong>${this.escapeHtml(data.outputName)}</strong> — <a href="${this.escapeAttr(authDl)}" download="${this.escapeAttr(data.outputName)}" class="os-btn small primary" style="margin-left:8px;text-decoration:none;">⬇️ Download Result</a>`;
           } else {
             resultEl.textContent = `Conversion failed: ${data.error || 'Unknown error'}`;
           }
@@ -1531,7 +2202,7 @@ window.OmniOS = window.OmniOS || {};
         }
       });
 
-      loadFiles();
+      loadFiles(currentFolder);
     }
 
     // 7. SyncPlay Frame-Accurate Synchronized Media Stage (Locked Fullscreen, Minimizable, Non-Closable)
@@ -1688,59 +2359,367 @@ window.OmniOS = window.OmniOS || {};
       });
     }
 
-    // 8. Video Player
+    // 8. Video Player (Subtitles, Playback Speed, Fit Mode, Resume Position & Codec Fallback)
     renderVideoPlayerApp(winId, container, appData) {
-      const src = appData.videoSrc || '';
+      let rawPath = appData.filePath || '';
+      let src = appData.videoSrc ? this.withAuth(appData.videoSrc) : '';
+      let currentTitle = appData.fileName || 'OmniOS Cinema';
+      let fitMode = 'contain';
+      let playbackRate = 1.0;
       const muted = (this.serverState.adminConfig.audioRoute || 'receiver') === 'host' ? 'muted' : '';
-      container.innerHTML = `
-        <div class="media-player-root video-theme">
-          <div class="media-screen">
-            ${src ? `<video src="${this.escapeAttr(src)}" controls autoplay ${muted} class="media-video-element"></video>` : `
-              <div class="empty-media-state">
-                <div class="empty-icon">🎬</div>
-                <div class="empty-title">OmniOS Video Player</div>
-                <div class="empty-desc">Open any shared video from File Manager</div>
+
+      const extractRawPath = (urlStr) => {
+        if (rawPath) return rawPath;
+        try {
+          const u = new URL(urlStr, window.location.origin);
+          return u.searchParams.get('path') || '';
+        } catch (_) {
+          return '';
+        }
+      };
+
+      const renderPlayer = () => {
+        const activePath = extractRawPath(src);
+        const subtitleUrl = activePath ? this.withAuth(`/api/files/subtitle?path=${encodeURIComponent(activePath)}`) : '';
+
+        container.innerHTML = `
+          <div class="media-player-root video-theme" style="display:flex;flex-direction:column;height:100%;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:rgba(0,0,0,0.55);border-bottom:1px solid rgba(255,255,255,0.08);flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                <button class="os-btn small vp-open-btn">📂 Open Video</button>
+                <span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(currentTitle)}</span>
               </div>
-            `}
+              <div style="display:flex;align-items:center;gap:6px;">
+                <select class="os-select vp-speed-select" style="font-size:11px;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:#fff;border:1px solid rgba(255,255,255,0.14);">
+                  <option value="0.5">0.5x</option>
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2.0x</option>
+                </select>
+                <button class="os-btn small vp-fit-btn" title="Toggle Aspect Fit">Fit: Contain</button>
+              </div>
+            </div>
+            <div class="media-screen" style="position:relative;flex:1;display:flex;align-items:center;justify-content:center;background:#000;min-height:0;">
+              ${src ? `
+                <video src="${this.escapeAttr(src)}" controls autoplay ${muted} crossorigin="anonymous" class="media-video-element" style="width:100%;height:100%;object-fit:${fitMode};">
+                  ${subtitleUrl ? `<track kind="subtitles" label="Subtitles" srclang="en" src="${this.escapeAttr(subtitleUrl)}" default />` : ''}
+                </video>
+                <div class="vp-codec-fallback hidden" style="position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,14,24,0.92);padding:24px;text-align:center;gap:10px;">
+                  <div style="font-size:34px;">⚠️</div>
+                  <div style="font-weight:700;font-size:14px;">Browser Codec Unsupported (HEVC / AC3 / DTS)</div>
+                  <div style="font-size:12px;opacity:0.78;max-width:360px;">This browser cannot natively decode the container or audio stream. You can download the stream or play it on the Host device.</div>
+                  <div style="display:flex;gap:8px;margin-top:6px;">
+                    <a href="${this.escapeAttr(src)}" download="${this.escapeAttr(currentTitle)}" class="os-btn primary" style="text-decoration:none;">⬇ Download File</a>
+                    <button class="os-btn vp-retry-btn">↻ Retry Stream</button>
+                  </div>
+                </div>
+              ` : `
+                <div class="empty-media-state" style="text-align:center;padding:24px;">
+                  <div class="empty-icon" style="font-size:40px;margin-bottom:8px;">🎬</div>
+                  <div class="empty-title" style="font-weight:700;margin-bottom:6px;">OmniOS Video Player</div>
+                  <div class="empty-desc" style="font-size:12px;opacity:0.75;margin-bottom:14px;">Select any video file from Host Storage with automatic subtitle & resume support</div>
+                  <button class="os-btn primary vp-open-empty-btn">📂 Browse Host Videos</button>
+                </div>
+              `}
+            </div>
           </div>
-        </div>
-      `;
+        `;
+
+        const videoEl = container.querySelector('.media-video-element');
+        const fallbackEl = container.querySelector('.vp-codec-fallback');
+        const speedSelect = container.querySelector('.vp-speed-select');
+        const fitBtn = container.querySelector('.vp-fit-btn');
+
+        if (videoEl) {
+          const storageKey = `omnios_vp_pos_${activePath || currentTitle}`;
+          videoEl.addEventListener('loadedmetadata', () => {
+            videoEl.playbackRate = playbackRate;
+            const savedPos = parseFloat(localStorage.getItem(storageKey) || '0');
+            if (savedPos > 3 && savedPos < (videoEl.duration || 0) - 5) {
+              videoEl.currentTime = savedPos;
+            }
+          });
+          videoEl.addEventListener('timeupdate', () => {
+            if (videoEl.currentTime > 2) {
+              try { localStorage.setItem(storageKey, String(Math.floor(videoEl.currentTime))); } catch (_) {}
+            }
+          });
+          videoEl.addEventListener('error', () => {
+            if (fallbackEl) {
+              fallbackEl.classList.remove('hidden');
+              fallbackEl.style.display = 'flex';
+            }
+          });
+        }
+
+        speedSelect?.addEventListener('change', (e) => {
+          playbackRate = parseFloat(e.target.value) || 1.0;
+          if (videoEl) videoEl.playbackRate = playbackRate;
+        });
+
+        fitBtn?.addEventListener('click', () => {
+          fitMode = fitMode === 'contain' ? 'cover' : fitMode === 'cover' ? 'fill' : 'contain';
+          fitBtn.textContent = `Fit: ${fitMode.charAt(0).toUpperCase() + fitMode.slice(1)}`;
+          if (videoEl) videoEl.style.objectFit = fitMode;
+        });
+
+        container.querySelector('.vp-retry-btn')?.addEventListener('click', () => {
+          if (fallbackEl) fallbackEl.style.display = 'none';
+          if (videoEl) {
+            videoEl.load();
+            videoEl.play().catch(() => {});
+          }
+        });
+
+        const openVideoPicker = () => {
+          this.openHostFilePickerModal(container, {
+            title: 'Select Video from Host Storage',
+            allowedExts: ['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v'],
+            initialDir: '/storage/emulated/0/Movies'
+          }, (file) => {
+            rawPath = file.path || '';
+            src = this.withAuth(file.downloadUrl);
+            currentTitle = file.name;
+            renderPlayer();
+          });
+        };
+        container.querySelector('.vp-open-btn')?.addEventListener('click', openVideoPicker);
+        container.querySelector('.vp-open-empty-btn')?.addEventListener('click', openVideoPicker);
+      };
+      renderPlayer();
     }
 
-    // 9. Audio Player
+    // 9. Audio Player (Persistent Background AudioEngine + ID3 Metadata + Cover Art + LRC Lyrics)
     renderAudioPlayerApp(winId, container, appData) {
-      const track = appData.currentTrack || { title: 'OmniOS Audio', artist: 'Host Shared Media' };
-      const src = appData.audioSrc || '';
-      container.innerHTML = `
-        <div class="media-player-root audio-theme p-6" style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:16px;">
-          <div class="audio-disc-animation"><div class="vinyl-disc"></div></div>
-          <div class="audio-info text-center">
-            <h3 class="text-lg font-bold">${this.escapeHtml(track.title)}</h3>
-            <p class="text-sm text-muted">${this.escapeHtml(track.artist)}</p>
+      if (!OmniOS.AudioEngine) {
+        const globalAudio = document.createElement('audio');
+        globalAudio.id = 'omnios-persistent-audio';
+        globalAudio.crossOrigin = 'anonymous';
+        globalAudio.style.display = 'none';
+        document.body.appendChild(globalAudio);
+        OmniOS.AudioEngine = {
+          audio: globalAudio,
+          track: { title: 'OmniOS Audio', artist: 'Select a track from Host Storage', album: '', coverUrl: '', lyrics: [], rawPath: '', src: '' },
+          playlist: [],
+          listeners: new Set(),
+          notify() {
+            this.listeners.forEach(fn => { try { fn(); } catch (_) {} });
+          }
+        };
+        globalAudio.addEventListener('timeupdate', () => OmniOS.AudioEngine.notify());
+        globalAudio.addEventListener('play', () => OmniOS.AudioEngine.notify());
+        globalAudio.addEventListener('pause', () => OmniOS.AudioEngine.notify());
+      }
+
+      const engine = OmniOS.AudioEngine;
+      const muted = (this.serverState.adminConfig.audioRoute || 'receiver') === 'host';
+      engine.audio.muted = muted;
+
+      const loadTrackFromSrc = async (rawSrc, fallbackTitle, explicitPath = '') => {
+        const authSrc = this.withAuth(rawSrc);
+        let filePath = explicitPath;
+        if (!filePath) {
+          try {
+            const u = new URL(authSrc, window.location.origin);
+            filePath = u.searchParams.get('path') || '';
+          } catch (_) {}
+        }
+
+        engine.track = {
+          title: fallbackTitle || 'Audio Track',
+          artist: 'Host Audio Stream',
+          album: '',
+          coverUrl: '',
+          lyrics: [],
+          rawPath: filePath,
+          src: authSrc
+        };
+        if (engine.audio.src !== new URL(authSrc, window.location.origin).href) {
+          engine.audio.src = authSrc;
+          engine.audio.play().catch(() => {});
+        }
+        renderAudio();
+
+        if (filePath) {
+          try {
+            const res = await fetch(this.withAuth(`/api/files/audio-meta?path=${encodeURIComponent(filePath)}`));
+            if (res.ok) {
+              const meta = await res.json();
+              engine.track.title = meta.title || engine.track.title;
+              engine.track.artist = meta.artist || engine.track.artist;
+              engine.track.album = meta.album || '';
+              engine.track.coverUrl = meta.hasCover && meta.coverUrl ? this.withAuth(meta.coverUrl) : '';
+              if (meta.lyrics) {
+                engine.track.lyrics = meta.lyrics.split(/\r?\n/).map(line => {
+                  const m = line.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/);
+                  if (m) return { sec: parseInt(m[1], 10) * 60 + parseFloat(m[2]), text: m[3].trim() };
+                  return { sec: -1, text: line.trim() };
+                }).filter(l => l.text);
+              }
+              renderAudio();
+            }
+          } catch (_) {}
+        }
+      };
+
+      const renderAudio = () => {
+        const t = engine.track;
+        const isPlaying = !engine.audio.paused && Boolean(t.src);
+        container.innerHTML = `
+          <div class="media-player-root audio-theme p-5" style="display:flex;flex-direction:column;align-items:center;justify-content:space-between;height:100%;gap:12px;">
+            <div style="display:flex;align-items:center;gap:14px;width:100%;max-width:460px;">
+              <div style="width:78px;height:78px;border-radius:16px;overflow:hidden;flex-shrink:0;background:rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,0.12);">
+                ${t.coverUrl
+                  ? `<img src="${this.escapeAttr(t.coverUrl)}" style="width:100%;height:100%;object-fit:cover;" alt="Cover" />`
+                  : `<div class="vinyl-disc" style="width:54px;height:54px;"></div>`}
+              </div>
+              <div style="min-width:0;flex:1;">
+                <h3 style="font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(t.title)}</h3>
+                <p style="font-size:12px;opacity:0.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(t.artist)}</p>
+                ${t.album ? `<p style="font-size:11px;opacity:0.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${this.escapeHtml(t.album)}</p>` : ''}
+                <span style="display:inline-block;margin-top:4px;font-size:10px;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,0.16);color:#38bdf8;">
+                  ${isPlaying ? '▶ Playing in Background Engine' : '⏸ Ready'}
+                </span>
+              </div>
+            </div>
+
+            <div class="ap-lyrics-box" style="width:100%;max-width:460px;flex:1;min-height:48px;max-height:110px;overflow-y:auto;padding:8px 12px;border-radius:10px;background:rgba(0,0,0,0.28);font-size:12px;text-align:center;display:flex;flex-direction:column;justify-content:center;">
+              ${t.lyrics && t.lyrics.length > 0
+                ? t.lyrics.map((l, idx) => `<div class="ap-lyric-line" data-idx="${idx}" style="padding:2px 0;opacity:0.75;">${this.escapeHtml(l.text)}</div>`).join('')
+                : '<div style="opacity:0.5;font-size:11px;">Background music stays active even if you minimize or close this window.</div>'}
+            </div>
+
+            <div style="width:100%;max-width:460px;display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="ap-cur-time" style="font-size:11px;font-family:monospace;width:38px;">0:00</span>
+                <input type="range" min="0" max="100" value="0" class="ap-seek-slider" style="flex:1;" />
+                <span class="ap-dur-time" style="font-size:11px;font-family:monospace;width:38px;text-align:right;">0:00</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <button class="os-btn ap-play-btn">${isPlaying ? '⏸ Pause' : '▶ Play'}</button>
+                <button class="os-btn primary ap-open-btn">📂 Browse Host Music</button>
+              </div>
+            </div>
           </div>
-          ${src ? `<audio src="${this.escapeAttr(src)}" controls autoplay style="width:90%;max-width:420px;"></audio>` : '<div class="text-xs text-muted">Open a shared audio file from File Manager.</div>'}
-        </div>
-      `;
+        `;
+
+        const playBtn = container.querySelector('.ap-play-btn');
+        const seekSlider = container.querySelector('.ap-seek-slider');
+        const curTimeEl = container.querySelector('.ap-cur-time');
+        const durTimeEl = container.querySelector('.ap-dur-time');
+
+        const formatSec = (s) => {
+          if (!isFinite(s) || s < 0) return '0:00';
+          const m = Math.floor(s / 60);
+          const sec = Math.floor(s % 60);
+          return `${m}:${sec < 10 ? '0' : ''}${sec}`;
+        };
+
+        const syncProgress = () => {
+          const cur = engine.audio.currentTime || 0;
+          const dur = engine.audio.duration || 0;
+          if (curTimeEl) curTimeEl.textContent = formatSec(cur);
+          if (durTimeEl) durTimeEl.textContent = formatSec(dur);
+          if (seekSlider && dur > 0) {
+            seekSlider.value = String(Math.round((cur / dur) * 100));
+          }
+          if (playBtn) {
+            playBtn.textContent = engine.audio.paused ? '▶ Play' : '⏸ Pause';
+          }
+        };
+
+        syncProgress();
+        engine.listeners.clear();
+        engine.listeners.add(syncProgress);
+
+        playBtn?.addEventListener('click', () => {
+          if (!engine.track.src) return;
+          if (engine.audio.paused) {
+            engine.audio.play().catch(() => {});
+          } else {
+            engine.audio.pause();
+          }
+          syncProgress();
+        });
+
+        seekSlider?.addEventListener('input', (e) => {
+          const dur = engine.audio.duration || 0;
+          if (dur > 0) {
+            engine.audio.currentTime = (parseFloat(e.target.value) / 100) * dur;
+          }
+        });
+
+        container.querySelector('.ap-open-btn')?.addEventListener('click', () => {
+          this.openHostFilePickerModal(container, {
+            title: 'Select Audio Track from Host Storage',
+            allowedExts: ['mp3', 'wav', 'flac', 'm4a', 'ogg', 'aac'],
+            initialDir: '/storage/emulated/0/Music'
+          }, (file) => {
+            loadTrackFromSrc(file.downloadUrl, file.name, file.path || '');
+          });
+        });
+      };
+
+      if (appData.audioSrc) {
+        loadTrackFromSrc(appData.audioSrc, appData.currentTrack?.title || appData.fileName || 'Audio Track', appData.filePath || '');
+      } else {
+        renderAudio();
+      }
     }
 
-    // 10. PDF Viewer
+    // 10. PDF Viewer (Auth + In-App Host PDF Picker)
     renderPdfViewerApp(winId, container, appData) {
-      const pdfUrl = appData.pdfUrl || '';
-      container.innerHTML = pdfUrl
-        ? `<iframe src="${this.escapeAttr(pdfUrl)}" style="width:100%;height:100%;border:none;background:#1e293b;"></iframe>`
-        : `<div class="p-6 text-center text-muted">Open any shared PDF from File Manager to view it here.</div>`;
+      let pdfUrl = appData.pdfUrl ? this.withAuth(appData.pdfUrl) : '';
+      let fileName = appData.fileName || 'Document.pdf';
+
+      const renderPdf = () => {
+        container.innerHTML = `
+          <div style="display:flex;flex-direction:column;height:100%;">
+            <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.08);">
+              <button class="os-btn small pdf-open-btn">📂 Open Host PDF</button>
+              <span style="font-size:12px;font-weight:600;">${this.escapeHtml(fileName)}</span>
+            </div>
+            <div style="flex:1;min-height:0;">
+              ${pdfUrl
+                ? `<iframe src="${this.escapeAttr(pdfUrl)}" style="width:100%;height:100%;border:none;background:#1e293b;"></iframe>`
+                : `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;">
+                     <div style="font-size:36px;">📄</div>
+                     <div style="font-size:13px;opacity:0.75;">Open any PDF from Host Storage to view it here.</div>
+                     <button class="os-btn primary pdf-open-empty-btn">📂 Browse Host PDFs</button>
+                   </div>`}
+            </div>
+          </div>
+        `;
+        const openPdfPicker = () => {
+          this.openHostFilePickerModal(container, {
+            title: 'Select PDF Document from Host Storage',
+            allowedExts: ['pdf'],
+            initialDir: '/storage/emulated/0/Documents'
+          }, (file) => {
+            pdfUrl = this.withAuth(file.downloadUrl);
+            fileName = file.name;
+            renderPdf();
+          });
+        };
+        container.querySelector('.pdf-open-btn')?.addEventListener('click', openPdfPicker);
+        container.querySelector('.pdf-open-empty-btn')?.addEventListener('click', openPdfPicker);
+      };
+      renderPdf();
     }
 
-    // 11. Terminal
+    // 11. Terminal (Read-Only Host Shell Commands + Theme & File Launchers)
     renderTerminalApp(winId, container) {
+      let cwd = '/storage/emulated/0';
       container.innerHTML = `
         <div class="terminal-root font-mono p-4 bg-black text-green-400 h-full flex flex-col">
           <div class="terminal-output flex-1 overflow-y-auto mb-2 text-xs leading-5">
-            <div>OmniOS Host Terminal</div>
-            <div>Type 'help' for status commands.</div>
+            <div>OmniOS Continuum Shell (Read-Only Host File Bridge)</div>
+            <div>Type 'help' for available commands (ls, cd, pwd, cat, find, df, open, theme, stats, clear).</div>
           </div>
           <div class="terminal-input-line flex items-center gap-2">
-            <span class="text-blue-400">host@omnios:~$</span>
+            <span class="text-blue-400 terminal-prompt">host@omnios:${cwd}$</span>
             <input type="text" class="terminal-input flex-1 bg-transparent border-none text-green-400 outline-none text-xs font-mono" />
           </div>
         </div>
@@ -1748,34 +2727,121 @@ window.OmniOS = window.OmniOS || {};
 
       const input = container.querySelector('.terminal-input');
       const output = container.querySelector('.terminal-output');
-      input?.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter') return;
-        const cmd = input.value.trim();
-        input.value = '';
-        if (!cmd) return;
-        const line = document.createElement('div');
-        line.textContent = `host@omnios:~$ ${cmd}`;
-        output.appendChild(line);
+      const promptEl = container.querySelector('.terminal-prompt');
 
-        const res = document.createElement('div');
-        res.className = 'text-gray-300';
+      const appendLine = (text, cls = 'text-gray-300') => {
+        const div = document.createElement('div');
+        div.className = cls;
+        div.style.whiteSpace = 'pre-wrap';
+        div.textContent = text;
+        output.appendChild(div);
+        output.scrollTop = output.scrollHeight;
+      };
+
+      const resolvePath = (arg) => {
+        if (!arg || arg === '.') return cwd;
+        if (arg === '~') return '/storage/emulated/0';
+        if (arg === '..') {
+          const idx = cwd.lastIndexOf('/');
+          return idx > 0 ? cwd.substring(0, idx) : '/';
+        }
+        if (arg.startsWith('/')) return arg;
+        return `${cwd.replace(/\/$/, '')}/${arg}`;
+      };
+
+      input?.addEventListener('keydown', async (e) => {
+        if (e.key !== 'Enter') return;
+        const raw = input.value.trim();
+        input.value = '';
+        if (!raw) return;
+        appendLine(`host@omnios:${cwd}$ ${raw}`, 'text-green-400');
+
+        const parts = raw.split(/\s+/);
+        const cmd = parts[0].toLowerCase();
+        const arg = parts.slice(1).join(' ');
+
         if (cmd === 'help') {
-          res.textContent = 'Commands: status, apps, stats, clear';
+          appendLine('Commands:\n  ls [dir]        List directory contents\n  cd <dir>        Change directory\n  pwd             Print working directory\n  cat <file>      View text file contents\n  find <query>    Search files on Host\n  open <file>     Open file in OmniOS desktop window\n  theme <name>    Switch OS theme (dex, windows, macos, linux)\n  df / stats      Show Host memory, storage & battery diagnostics\n  status / apps   Show active OmniOS state\n  clear           Clear terminal output');
+        } else if (cmd === 'pwd') {
+          appendLine(cwd);
+        } else if (cmd === 'cd') {
+          const target = resolvePath(arg || '~');
+          try {
+            const res = await fetch(this.withAuth(`/api/files/list?path=${encodeURIComponent(target)}`));
+            const data = await res.json();
+            if (res.ok && data.currentPath) {
+              cwd = data.currentPath;
+              if (promptEl) promptEl.textContent = `host@omnios:${cwd}$`;
+            } else {
+              appendLine(`cd: ${data.error || 'Directory not accessible'}`, 'text-red-400');
+            }
+          } catch (err) {
+            appendLine(`cd error: ${err.message}`, 'text-red-400');
+          }
+        } else if (cmd === 'ls') {
+          const target = resolvePath(arg);
+          try {
+            const res = await fetch(this.withAuth(`/api/files/list?path=${encodeURIComponent(target)}`));
+            const data = await res.json();
+            if (res.ok && Array.isArray(data.files)) {
+              const formatted = data.files.map(f => f.isDir ? `[DIR]  ${f.name}/` : `${String(f.sizeFormatted || '').padEnd(9, ' ')} ${f.name}`).join('\n');
+              appendLine(formatted || '(empty directory)');
+            } else {
+              appendLine(`ls: ${data.error || 'Failed'}`, 'text-red-400');
+            }
+          } catch (err) {
+            appendLine(`ls error: ${err.message}`, 'text-red-400');
+          }
+        } else if (cmd === 'cat') {
+          if (!arg) { appendLine('Usage: cat <filename>', 'text-red-400'); return; }
+          const target = resolvePath(arg);
+          try {
+            const res = await fetch(this.withAuth(`/api/suite/read?path=${encodeURIComponent(target)}`));
+            const data = await res.json();
+            if (res.ok && data.content !== undefined) {
+              appendLine(String(data.content).slice(0, 4000));
+            } else {
+              appendLine(`cat: ${data.error || 'Cannot read file'}`, 'text-red-400');
+            }
+          } catch (err) {
+            appendLine(`cat error: ${err.message}`, 'text-red-400');
+          }
+        } else if (cmd === 'find') {
+          if (!arg) { appendLine('Usage: find <query>', 'text-red-400'); return; }
+          try {
+            const res = await fetch(this.withAuth(`/api/files/search?q=${encodeURIComponent(arg)}`));
+            const data = await res.json();
+            if (res.ok && Array.isArray(data.results)) {
+              appendLine(data.results.map(r => r.path).join('\n') || 'No matching files.');
+            }
+          } catch (err) {
+            appendLine(`find error: ${err.message}`, 'text-red-400');
+          }
+        } else if (cmd === 'open') {
+          if (!arg) { appendLine('Usage: open <filename>', 'text-red-400'); return; }
+          const target = resolvePath(arg);
+          this.sendWindowAction({ action: 'open_shared_file', path: target });
+          appendLine(`Opening ${target} on OmniOS desktop...`);
+        } else if (cmd === 'theme') {
+          const t = arg.toLowerCase();
+          if (['dex', 'windows', 'macos', 'linux'].includes(t)) {
+            this.sendAdminCommand({ cmd: 'set_theme', theme: t });
+            appendLine(`Theme switched to ${t}`);
+          } else {
+            appendLine('Usage: theme <dex|windows|macos|linux>', 'text-red-400');
+          }
         } else if (cmd === 'status') {
-          res.textContent = `OmniOS Online | Theme: ${this.serverState.adminConfig.theme} | Touch: ${this.serverState.adminConfig.touchInputEnabled ? 'ON' : 'LOCKED'} | Audio: ${this.serverState.adminConfig.audioRoute}`;
+          appendLine(`OmniOS Online | Theme: ${this.serverState.adminConfig.theme} | Touch: ${this.serverState.adminConfig.touchInputEnabled ? 'ON' : 'LOCKED'} | Audio: ${this.serverState.adminConfig.audioRoute}`);
         } else if (cmd === 'apps') {
-          res.textContent = `Allowed Apps: ${(this.serverState.adminConfig.allowedApps || []).join(', ')}`;
-        } else if (cmd === 'stats') {
+          appendLine(`Allowed Apps: ${(this.serverState.adminConfig.allowedApps || []).join(', ')}`);
+        } else if (cmd === 'stats' || cmd === 'df') {
           const s = this.serverState.systemStats;
-          res.textContent = `RAM: ${s.ram} | Temp: ${s.temp}°C | Battery: ${s.battery}%`;
+          appendLine(`CPU/Mem Load: ${s.cpu}% | RAM: ${s.ram} | Temp: ${s.temp}°C | Battery: ${s.battery}% (${s.charging ? 'Charging' : 'Battery'})`);
         } else if (cmd === 'clear') {
           output.innerHTML = '';
-          return;
         } else {
-          res.textContent = `Unknown command: ${cmd}`;
+          appendLine(`Unknown command: ${cmd}. Type 'help' for available commands.`, 'text-red-400');
         }
-        output.appendChild(res);
-        output.scrollTop = output.scrollHeight;
       });
     }
 
@@ -2290,31 +3356,104 @@ window.OmniOS = window.OmniOS || {};
 
     renderQuickPanel() {
       if (!this.dom.quickPanel) return;
-      const qp = this.serverState.quickPanel;
-      const audioRoute = this.serverState.adminConfig.audioRoute || 'receiver';
+      const qp = this.serverState.quickPanel || {};
+      const cfg = this.serverState.adminConfig || {};
+      const audioRoute = cfg.audioRoute || 'receiver';
+      const netEnabled = qp.networkServicesEnabled !== false;
+      const nightLight = Boolean(qp.nightLightEnabled || cfg.nightLightEnabled);
+      const dnd = Boolean(qp.dndEnabled || cfg.dndEnabled);
+      const presentation = Boolean(qp.presentationModeEnabled || cfg.presentationModeEnabled);
+      const fullStorage = Boolean(qp.fullStorageAccess || cfg.fullStorageAccess);
+      const uiDensity = cfg.uiDensityPercent || 100;
 
       this.dom.quickPanel.innerHTML = `
-        <div class="quick-panel-card glass-panel p-5">
-          <div class="grid grid-cols-2 gap-3 mb-4">
-            <button class="qp-tile ${qp.wifi ? 'active' : ''}" data-feature="wifi"><span>📶</span><span class="text-xs font-semibold">Wi-Fi</span></button>
-            <button class="qp-tile ${qp.bluetooth ? 'active' : ''}" data-feature="bluetooth"><span>ᛒ</span><span class="text-xs font-semibold">Bluetooth</span></button>
-            <button class="qp-tile ${qp.darkMode ? 'active' : ''}" data-feature="darkMode"><span>🌙</span><span class="text-xs font-semibold">Dark Mode</span></button>
-            <button class="qp-tile ${this.serverState.adminConfig.touchInputEnabled ? 'active' : 'disabled'}" data-feature="touch"><span>👆</span><span class="text-xs font-semibold">Touch</span></button>
+        <div class="quick-panel-card glass-panel p-5" style="min-width:300px;">
+          <div class="grid grid-cols-2 gap-2.5 mb-4">
+            <button class="qp-tile ${netEnabled ? 'active' : ''}" data-feature="networkServices" title="Toggle OmniOS Network File/Suite Access">
+              <span>🌐</span>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
+                <span class="text-xs font-semibold">Network Gate</span>
+                <span style="font-size:10px;opacity:0.75;">${this.escapeHtml(qp.hostConnectivityLabel || (netEnabled ? 'Online' : 'Offline Gate'))}</span>
+              </div>
+            </button>
+            <button class="qp-tile ${qp.darkMode ? 'active' : ''}" data-feature="darkMode">
+              <span>🌙</span>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
+                <span class="text-xs font-semibold">Appearance</span>
+                <span style="font-size:10px;opacity:0.75;">${qp.darkMode ? 'Dark' : 'Light'}</span>
+              </div>
+            </button>
+            <button class="qp-tile ${nightLight ? 'active' : ''}" data-feature="nightLight">
+              <span>🔆</span>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
+                <span class="text-xs font-semibold">Night Light</span>
+                <span style="font-size:10px;opacity:0.75;">${nightLight ? 'Warm Filter' : 'Off'}</span>
+              </div>
+            </button>
+            <button class="qp-tile ${dnd ? 'active' : ''}" data-feature="dnd">
+              <span>🔕</span>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
+                <span class="text-xs font-semibold">Do Not Disturb</span>
+                <span style="font-size:10px;opacity:0.75;">${dnd ? 'Silent Toasts' : 'Alerts On'}</span>
+              </div>
+            </button>
+            <button class="qp-tile ${presentation ? 'active' : ''}" data-feature="presentationMode">
+              <span>📽️</span>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
+                <span class="text-xs font-semibold">Cinema Mode</span>
+                <span style="font-size:10px;opacity:0.75;">${presentation ? 'Clean Stage' : 'Standard'}</span>
+              </div>
+            </button>
+            <button class="qp-tile ${fullStorage ? 'active' : ''}" data-feature="fullStorage">
+              <span>💾</span>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
+                <span class="text-xs font-semibold">Storage Scope</span>
+                <span style="font-size:10px;opacity:0.75;">${fullStorage ? 'Full Storage' : 'Sandbox'}</span>
+              </div>
+            </button>
           </div>
-          <div class="mb-4">
-            <label class="text-xs font-semibold text-muted block mb-1.5">Audio Route</label>
+
+          <div class="mb-3" style="display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
+            <span class="text-xs font-semibold">👆 Direct Touch Gate</span>
+            <span class="text-2xs font-bold ${cfg.touchInputEnabled ? 'text-green-400' : 'text-amber-400'}">
+              ${cfg.touchInputEnabled ? 'Touch Enabled' : 'Locked by Host'}
+            </span>
+          </div>
+
+          <div class="mb-3">
+            <div class="flex justify-between items-center mb-1.5">
+              <label class="text-xs font-semibold text-muted">Audio Output Route</label>
+              <span class="text-2xs text-muted">${this.escapeHtml(qp.audioOutputLabel || 'Host Speaker')}</span>
+            </div>
             <div class="audio-route-group">
               <button class="audio-route-btn ${audioRoute === 'receiver' ? 'active' : ''}" data-audio="receiver">Receiver</button>
               <button class="audio-route-btn ${audioRoute === 'host' ? 'active' : ''}" data-audio="host">Host</button>
               <button class="audio-route-btn ${audioRoute === 'both' ? 'active' : ''}" data-audio="both">Both</button>
             </div>
           </div>
+
+          <div class="slider-group mb-3">
+            <div class="flex justify-between items-center mb-1">
+              <label class="text-xs font-semibold text-muted">Master Volume</label>
+              <span class="text-2xs font-mono text-muted qp-volume-val">${qp.volume ?? 80}%</span>
+            </div>
+            <input type="range" min="0" max="100" value="${qp.volume ?? 80}" class="qp-slider" data-param="volume" />
+          </div>
+
           <div class="slider-group mb-3">
             <div class="flex justify-between items-center mb-1">
               <label class="text-xs font-semibold text-muted">Display Brightness</label>
               <span class="text-2xs font-mono text-muted qp-brightness-val">${qp.brightness || 100}%</span>
             </div>
             <input type="range" min="15" max="100" value="${qp.brightness || 100}" class="qp-slider" data-param="brightness" />
+          </div>
+
+          <div class="slider-group">
+            <div class="flex justify-between items-center mb-1">
+              <label class="text-xs font-semibold text-muted">UI Density Scale</label>
+              <span class="text-2xs font-mono text-muted qp-density-val">${uiDensity}%</span>
+            </div>
+            <input type="range" min="85" max="135" step="5" value="${uiDensity}" class="qp-slider" data-param="uiDensity" />
           </div>
         </div>
       `;
@@ -2326,7 +3465,7 @@ window.OmniOS = window.OmniOS || {};
             const nextMode = !this.serverState.quickPanel.darkMode;
             this.applyDarkMode(nextMode);
             this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_dark_mode', darkMode: nextMode });
-          } else if (feat !== 'touch') {
+          } else if (feat) {
             this.send(OmniOSProtocol.OPCODES.APP_ACTION, { appId: 'system', action: 'toggle_quick_panel', feature: feat });
           }
         });
@@ -2338,6 +3477,21 @@ window.OmniOS = window.OmniOS || {};
         });
       });
 
+      const vSlider = this.dom.quickPanel.querySelector('[data-param="volume"]');
+      const vVal = this.dom.quickPanel.querySelector('.qp-volume-val');
+      if (vSlider) {
+        vSlider.addEventListener('input', (e) => {
+          const val = parseInt(e.target.value, 10);
+          if (vVal) vVal.textContent = `${val}%`;
+          if (OmniOS.AudioEngine?.audio) {
+            OmniOS.AudioEngine.audio.volume = Math.max(0, Math.min(1, val / 100));
+          }
+        });
+        vSlider.addEventListener('change', (e) => {
+          this.send(OmniOSProtocol.OPCODES.APP_ACTION, { appId: 'system', action: 'set_volume', volume: parseInt(e.target.value, 10) });
+        });
+      }
+
       const bSlider = this.dom.quickPanel.querySelector('[data-param="brightness"]');
       const bVal = this.dom.quickPanel.querySelector('.qp-brightness-val');
       if (bSlider) {
@@ -2348,6 +3502,19 @@ window.OmniOS = window.OmniOS || {};
         });
         bSlider.addEventListener('change', (e) => {
           this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_brightness', brightness: parseInt(e.target.value, 10) });
+        });
+      }
+
+      const dSlider = this.dom.quickPanel.querySelector('[data-param="uiDensity"]');
+      const dVal = this.dom.quickPanel.querySelector('.qp-density-val');
+      if (dSlider) {
+        dSlider.addEventListener('input', (e) => {
+          const val = parseInt(e.target.value, 10);
+          if (dVal) dVal.textContent = `${val}%`;
+          document.documentElement.style.setProperty('--omnios-ui-scale', String(val / 100));
+        });
+        dSlider.addEventListener('change', (e) => {
+          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_ui_density', uiDensityPercent: parseInt(e.target.value, 10) });
         });
       }
     }
@@ -2379,12 +3546,21 @@ window.OmniOS = window.OmniOS || {};
           <div class="notif-list flex flex-col gap-3">
             ${notifs.length === 0 ? '<div class="text-center text-xs text-muted py-6">No notifications</div>' : ''}
             ${notifs.map(n => `
-              <div class="notif-card glass-card p-3" data-id="${this.escapeAttr(n.id)}">
-                <div class="flex items-center justify-between mb-1">
+              <div class="notif-card glass-card p-3" data-id="${this.escapeAttr(n.id)}" style="position:relative;">
+                <div class="flex items-center justify-between mb-1 pr-5">
                   <span class="font-semibold text-xs">${this.escapeHtml(n.title)}</span>
                   <span class="text-2xs text-muted">${this.escapeHtml(n.time || 'now')}</span>
                 </div>
                 <div class="text-xs text-muted">${this.escapeHtml(n.body)}</div>
+                ${n.actionLabel ? `
+                  <div style="margin-top:8px;">
+                    <button class="os-btn small primary notif-action-btn"
+                            data-app="${this.escapeAttr(n.actionAppId || '')}"
+                            data-path="${this.escapeAttr(n.actionFilePath || '')}">
+                      ${this.escapeHtml(n.actionLabel)}
+                    </button>
+                  </div>
+                ` : ''}
                 <button class="notif-dismiss-btn" data-id="${this.escapeAttr(n.id)}">✕</button>
               </div>
             `).join('')}
@@ -2394,6 +3570,20 @@ window.OmniOS = window.OmniOS || {};
 
       this.dom.notificationCenter.querySelector('.clear-notifs-btn')?.addEventListener('click', () => {
         this.send(OmniOSProtocol.OPCODES.APP_ACTION, { appId: 'system', action: 'clear_notifications' });
+      });
+
+      this.dom.notificationCenter.querySelectorAll('.notif-action-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const appId = btn.getAttribute('data-app');
+          const filePath = btn.getAttribute('data-path');
+          if (filePath) {
+            this.sendWindowAction({ action: 'open_shared_file', path: filePath });
+          } else if (appId) {
+            this.openApp(appId);
+          }
+          this.closePopups();
+        });
       });
 
       this.dom.notificationCenter.querySelectorAll('.notif-dismiss-btn').forEach(btn => {
@@ -2417,6 +3607,9 @@ window.OmniOS = window.OmniOS || {};
     }
 
     showNotificationToast(notif) {
+      if (!notif || notif.suppressToast || this.serverState.adminConfig?.dndEnabled || this.serverState.adminConfig?.presentationModeEnabled) {
+        return;
+      }
       const toast = document.createElement('div');
       toast.className = 'notif-toast glass-card';
       toast.innerHTML = `<div class="font-bold text-xs">${this.escapeHtml(notif.title)}</div><div class="text-xs text-muted">${this.escapeHtml(notif.body)}</div>`;

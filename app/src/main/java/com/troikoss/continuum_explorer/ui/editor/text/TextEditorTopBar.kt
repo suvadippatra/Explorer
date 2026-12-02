@@ -41,6 +41,7 @@ fun TextEditorTopBar(
     isSearchActive: Boolean = false,
     onToggleFormatDock: (() -> Unit)? = null,
     isFormatDockVisible: Boolean = true,
+    onCastToOmniOS: (() -> Unit)? = null,
     onCloseEditor: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -121,6 +122,22 @@ fun TextEditorTopBar(
                     Icon(
                         imageVector = if (displayMode == TextDisplayMode.PREVIEW) Icons.Default.Edit else Icons.Default.Visibility,
                         contentDescription = if (displayMode == TextDisplayMode.PREVIEW) "Edit" else "Preview",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            if (onCastToOmniOS != null) {
+                IconButton(
+                    onClick = onCastToOmniOS,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("text_editor_cast_omnios_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Cast,
+                        contentDescription = "Cast to OmniOS",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(19.dp)
                     )

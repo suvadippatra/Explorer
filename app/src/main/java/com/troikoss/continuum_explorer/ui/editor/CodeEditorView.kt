@@ -12,9 +12,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +67,44 @@ fun CodeEditorView(
     val isModified = textValue != lastSavedText
     var showUnsavedDialog by remember { mutableStateOf(false) }
 
+    val undoStack = remember(file.absolutePath) { mutableStateListOf<String>() }
+    val redoStack = remember(file.absolutePath) { mutableStateListOf<String>() }
+    val scope = rememberCoroutineScope()
+
+    fun updateTextWithHistory(newText: String) {
+        if (newText == textValue) return
+        if (undoStack.isEmpty() || kotlin.math.abs(newText.length - (undoStack.lastOrNull()?.length ?: 0)) >= 4 || newText.endsWith("\n")) {
+            undoStack.add(textValue)
+            if (undoStack.size > 40) undoStack.removeAt(0)
+        }
+        redoStack.clear()
+        textValue = newText
+        onContentChange(newText)
+    }
+
+    fun performUndo() {
+        if (undoStack.isNotEmpty()) {
+            val prev = undoStack.removeAt(undoStack.lastIndex)
+            redoStack.add(textValue)
+            textValue = prev
+            onContentChange(prev)
+        }
+    }
+
+    fun performRedo() {
+        if (redoStack.isNotEmpty()) {
+            val next = redoStack.removeAt(redoStack.lastIndex)
+            undoStack.add(textValue)
+            textValue = next
+            onContentChange(next)
+        }
+    }
+
     var searchQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var showGoToLineDialog by remember { mutableStateOf(false) }
+    var goToLineInput by remember { mutableStateOf("1") }
     var fontSizeSp by remember { mutableIntStateOf(13) }
     var wordWrapEnabled by remember { mutableStateOf(true) }
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -93,8 +131,10 @@ fun CodeEditorView(
         else Regex(Regex.escape(searchQuery), RegexOption.IGNORE_CASE).findAll(textValue).count()
     }
 
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val isDarkSurface = (surfaceColor.red * 0.299f + surfaceColor.green * 0.587f + surfaceColor.blue * 0.114f) < 0.5f
     val formatType = remember(file.name) { FormatRegistry.detectFormat(file.name) }
-    val syntaxHighlighter = remember(formatType) { SyntaxHighlighter(formatType) }
+    val syntaxHighlighter = remember(formatType, isDarkSurface) { SyntaxHighlighter(formatType, isDarkSurface) }
 
     val verticalScrollState = rememberScrollState()
     val horizontalScrollState = rememberScrollState()
@@ -137,6 +177,41 @@ fun CodeEditorView(
                     ) { Text("Discard") }
                     TextButton(onClick = { showUnsavedDialog = false }) { Text("Cancel") }
                 }
+            }
+        )
+    }
+
+    if (showGoToLineDialog) {
+        AlertDialog(
+            onDismissRequest = { showGoToLineDialog = false },
+            title = { Text("Go to Line", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = goToLineInput,
+                    onValueChange = { goToLineInput = it.filter { ch -> ch.isDigit() } },
+                    singleLine = true,
+                    label = { Text("Line number (1..$lineCount)") }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetLine = (goToLineInput.toIntOrNull() ?: 1).coerceIn(1, lineCount) - 1
+                        showGoToLineDialog = false
+                        val startOffset = logicalLineStartOffsets.getOrNull(targetLine) ?: 0
+                        val layout = textLayoutResult
+                        if (layout != null) {
+                            val visualLine = runCatching { layout.getLineForOffset(startOffset.coerceIn(0, textValue.length)) }.getOrDefault(0)
+                            val topPx = runCatching { layout.getLineTop(visualLine).toInt() }.getOrDefault(0)
+                            scope.launch {
+                                verticalScrollState.animateScrollTo(topPx.coerceAtLeast(0))
+                            }
+                        }
+                    }
+                ) { Text("Go") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGoToLineDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -227,6 +302,30 @@ fun CodeEditorView(
                     }
 
                     IconButton(
+                        onClick = { performUndo() },
+                        enabled = undoStack.isNotEmpty(),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Undo",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { performRedo() },
+                        enabled = redoStack.isNotEmpty(),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Redo",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
                         onClick = { wordWrapEnabled = !wordWrapEnabled },
                         modifier = Modifier.size(34.dp)
                     ) {
@@ -300,6 +399,14 @@ fun CodeEditorView(
                             expanded = showMoreMenu,
                             onDismissRequest = { showMoreMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Go to Line...") },
+                                leadingIcon = { Icon(Icons.Default.FormatListNumbered, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showGoToLineDialog = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (isFullScreen) "Show Tab Bar" else "Full Screen") },
                                 leadingIcon = {
@@ -402,8 +509,7 @@ fun CodeEditorView(
                             BasicTextField(
                                 value = textValue,
                                 onValueChange = {
-                                    textValue = it
-                                    onContentChange(it)
+                                    updateTextWithHistory(it)
                                 },
                                 onTextLayout = { result -> textLayoutResult = result },
                                 visualTransformation = syntaxHighlighter,
@@ -474,15 +580,13 @@ fun CodeEditorView(
                         onFindNext = {
                             if (searchQuery.isNotEmpty() && matchCount > 0) {
                                 val updated = textValue.replaceFirst(searchQuery, replaceQuery, ignoreCase = true)
-                                textValue = updated
-                                onContentChange(updated)
+                                updateTextWithHistory(updated)
                             }
                         },
                         onReplaceAll = {
                             if (searchQuery.isNotEmpty() && matchCount > 0) {
                                 val updated = textValue.replace(searchQuery, replaceQuery, ignoreCase = true)
-                                textValue = updated
-                                onContentChange(updated)
+                                updateTextWithHistory(updated)
                             }
                         },
                         onClose = { showSearch = false },

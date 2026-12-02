@@ -4,10 +4,13 @@ import android.content.Context
 import android.graphics.*
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface
+import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.rendering.PDFRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,7 +59,8 @@ object AdvancedFileEditingFactory {
                 val latLongPair = if (hasGps) Pair(latLongArray[0].toDouble(), latLongArray[1].toDouble()) else null
                 ExifInfo(date, make, model, latLongPair)
             } ?: ExifInfo()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "readExif failed for $uri: ${e.message}")
             ExifInfo()
         }
     }
@@ -86,7 +90,8 @@ object AdvancedFileEditingFactory {
             }
             exif.saveAttributes()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "writeExif failed for ${file.name}: ${e.message}")
             false
         }
     }
@@ -256,7 +261,8 @@ object AdvancedFileEditingFactory {
             val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             val durationMs = durationStr?.toLongOrNull() ?: 0L
             AudioMetadata(title, artist, album, year, durationMs)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "readAudioMetadata failed: ${e.message}")
             AudioMetadata()
         } finally {
             try { retriever.release() } catch (_: Exception) {}
@@ -276,18 +282,20 @@ object AdvancedFileEditingFactory {
         y: Float
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val doc = PDDocument.load(pdfFile)
-            if (pageIndex < doc.numberOfPages) {
-                val page = doc.getPage(pageIndex)
-                val pdImage = JPEGFactory.createFromImage(doc, signatureBitmap)
-                val contentStream = PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true)
-                contentStream.drawImage(pdImage, x, y, pdImage.width.toFloat(), pdImage.height.toFloat())
-                contentStream.close()
-                doc.save(pdfFile)
+            PDDocument.load(pdfFile).use { doc ->
+                if (pageIndex in 0 until doc.numberOfPages) {
+                    val page = doc.getPage(pageIndex)
+                    // Use LosslessFactory so transparent PNG signatures preserve alpha channel
+                    val pdImage = LosslessFactory.createFromImage(doc, signatureBitmap)
+                    PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { contentStream ->
+                        contentStream.drawImage(pdImage, x, y, pdImage.width.toFloat(), pdImage.height.toFloat())
+                    }
+                    doc.save(pdfFile)
+                }
             }
-            doc.close()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "stampImageSignature failed: ${e.message}")
             false
         }
     }
@@ -300,28 +308,142 @@ object AdvancedFileEditingFactory {
         qualityPercent: Int = 60
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val inputDoc = PDDocument.load(inputFile)
-            val outputDoc = PDDocument()
-            val renderer = PDFRenderer(inputDoc)
-
-            for (i in 0 until inputDoc.numberOfPages) {
-                val pageBitmap = renderer.renderImageWithDPI(i, dpi.toFloat())
-                val pdImage = JPEGFactory.createFromImage(outputDoc, pageBitmap, (qualityPercent / 100f).coerceIn(0.1f, 1f))
-                val newPage = com.tom_roush.pdfbox.pdmodel.PDPage(
-                    com.tom_roush.pdfbox.pdmodel.common.PDRectangle(pdImage.width.toFloat(), pdImage.height.toFloat())
-                )
-                outputDoc.addPage(newPage)
-                val stream = PDPageContentStream(outputDoc, newPage)
-                stream.drawImage(pdImage, 0f, 0f)
-                stream.close()
+            PDDocument.load(inputFile).use { inputDoc ->
+                PDDocument().use { outputDoc ->
+                    val renderer = PDFRenderer(inputDoc)
+                    for (i in 0 until inputDoc.numberOfPages) {
+                        val pageBitmap = renderer.renderImageWithDPI(i, dpi.toFloat())
+                        try {
+                            val pdImage = JPEGFactory.createFromImage(
+                                outputDoc,
+                                pageBitmap,
+                                (qualityPercent / 100f).coerceIn(0.1f, 1f)
+                            )
+                            val newPage = com.tom_roush.pdfbox.pdmodel.PDPage(
+                                com.tom_roush.pdfbox.pdmodel.common.PDRectangle(
+                                    pdImage.width.toFloat(),
+                                    pdImage.height.toFloat()
+                                )
+                            )
+                            outputDoc.addPage(newPage)
+                            PDPageContentStream(outputDoc, newPage).use { stream ->
+                                stream.drawImage(pdImage, 0f, 0f)
+                            }
+                        } finally {
+                            pageBitmap.recycle()
+                        }
+                    }
+                    outputDoc.save(outputFile)
+                }
             }
-
-            outputDoc.save(outputFile)
-            inputDoc.close()
-            outputDoc.close()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "compressPdfRasterized failed: ${e.message}")
             false
         }
+    }
+
+    suspend fun mergePdfFiles(
+        inputFiles: List<File>,
+        outputFile: File
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (inputFiles.size < 2) return@withContext false
+        try {
+            val merger = PDFMergerUtility()
+            merger.destinationFileName = outputFile.absolutePath
+            inputFiles.forEach { file ->
+                if (file.exists() && file.canRead()) {
+                    merger.addSource(file)
+                }
+            }
+            merger.mergeDocuments(null)
+            true
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "mergePdfFiles failed: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun extractOrReorderPdfPages(
+        inputFile: File,
+        keepPageIndices: List<Int>,
+        outputFile: File
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (keepPageIndices.isEmpty()) return@withContext false
+        try {
+            PDDocument.load(inputFile).use { sourceDoc ->
+                PDDocument().use { outDoc ->
+                    for (idx in keepPageIndices) {
+                        if (idx in 0 until sourceDoc.numberOfPages) {
+                            outDoc.importPage(sourceDoc.getPage(idx))
+                        }
+                    }
+                    if (outDoc.numberOfPages == 0) return@withContext false
+                    outDoc.save(outputFile)
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "extractOrReorderPdfPages failed: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun rotatePdfPage(
+        pdfFile: File,
+        pageIndex: Int,
+        deltaDegrees: Int = 90
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val tmpOut = File(pdfFile.parentFile, "${pdfFile.name}.rot.tmp")
+            PDDocument.load(pdfFile).use { doc ->
+                if (pageIndex !in 0 until doc.numberOfPages) return@withContext false
+                val page = doc.getPage(pageIndex)
+                page.rotation = ((page.rotation + deltaDegrees) % 360 + 360) % 360
+                doc.save(tmpOut)
+            }
+            if (tmpOut.exists() && tmpOut.length() > 0) {
+                if (!tmpOut.renameTo(pdfFile)) {
+                    tmpOut.copyTo(pdfFile, overwrite = true)
+                    tmpOut.delete()
+                }
+                true
+            } else {
+                false
+            }
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "rotatePdfPage failed: ${e.message}")
+            false
+        }
+    }
+
+    suspend fun exportPdfPagesToImages(
+        pdfFile: File,
+        outputDir: File,
+        dpi: Int = 150
+    ): List<File> = withContext(Dispatchers.IO) {
+        val exported = mutableListOf<File>()
+        try {
+            if (!outputDir.exists()) outputDir.mkdirs()
+            val baseName = pdfFile.nameWithoutExtension
+            PDDocument.load(pdfFile).use { doc ->
+                val renderer = PDFRenderer(doc)
+                for (i in 0 until doc.numberOfPages) {
+                    val bmp = renderer.renderImageWithDPI(i, dpi.toFloat())
+                    try {
+                        val outFile = File(outputDir, "${baseName}_page_${i + 1}.png")
+                        FileOutputStream(outFile).use { fos ->
+                            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                        }
+                        exported.add(outFile)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("AdvancedFileEditing", "exportPdfPagesToImages failed: ${e.message}")
+        }
+        exported
     }
 }

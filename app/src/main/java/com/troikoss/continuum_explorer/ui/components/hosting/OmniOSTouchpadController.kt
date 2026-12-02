@@ -90,6 +90,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ViewCarousel
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.geometry.Size
 import com.troikoss.continuum_explorer.server.ServerManager
 import com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore
 import com.troikoss.continuum_explorer.server.omnios.OmniOSDocumentPreviewEngine
@@ -98,6 +112,10 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.delay
 
 private val OledPureBlack = Color(0xFF000000)
 private val OledSurfaceDark = Color(0xFF07090E)
@@ -110,7 +128,9 @@ private val OledAccentEmerald = Color(0xFF10B981)
 private enum class OledDeckMode {
     TOUCHPAD_ONLY,
     KEYBOARD_ONLY,
-    TABLET_COMBO
+    TABLET_COMBO,
+    MEDIA_REMOTE,
+    PRESENTER_REMOTE
 }
 
 private fun ensureRemoteBootAndSendInput(vararg pairs: Pair<String, Any>) {
@@ -186,15 +206,51 @@ fun OmniOSTouchpadFullScreenWindow(
     val clipboardManager = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     val adminSettings by OmniOSAdminConfigStore.settings.collectAsState()
+    val focusedAppId by OmniOSStateEngine.focusedAppIdFlow.collectAsState()
+    val activeWorkspace by OmniOSStateEngine.activeWorkspaceFlow.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val gboardFocusRequester = remember { FocusRequester() }
 
     var showDpadPanel by remember { mutableStateOf(false) }
     var showDisplayScalePanel by remember { mutableStateOf(false) }
     var showGboardPasteBar by remember { mutableStateOf(false) }
+    var isAirMouseLaserActive by remember { mutableStateOf(false) }
+    var contextBarOverride by remember { mutableStateOf<String?>(null) }
     var gboardTextBuffer by remember { mutableStateOf("") }
     var mobileMode by remember { mutableStateOf(OledDeckMode.TOUCHPAD_ONLY) }
     var tabletMode by remember { mutableStateOf(OledDeckMode.TABLET_COMBO) }
+
+    // Android 8 (API 26)+ compatible Gyroscope Air-Mouse & Presentation Red Laser Pointer
+    DisposableEffect(isAirMouseLaserActive) {
+        if (!isAirMouseLaserActive) {
+            OmniOSStateEngine.dispatchLaserPointer(0f, 0f, false)
+            onDispose { }
+        } else {
+            val sensorMgr = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val gyro = sensorMgr?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent?) {
+                    val vals = event?.values ?: return
+                    if (vals.size >= 3) {
+                        val dx = (-vals[2] * 26f).coerceIn(-45f, 45f)
+                        val dy = (-vals[0] * 26f).coerceIn(-45f, 45f)
+                        if (abs(dx) > 0.35f || abs(dy) > 0.35f) {
+                            OmniOSStateEngine.dispatchLaserPointer(dx, dy, true)
+                        }
+                    }
+                }
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+            if (gyro != null) {
+                sensorMgr.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+            }
+            OmniOSStateEngine.dispatchLaserPointer(0f, 0f, true)
+            onDispose {
+                sensorMgr?.unregisterListener(listener)
+                OmniOSStateEngine.dispatchLaserPointer(0f, 0f, false)
+            }
+        }
+    }
 
     BackHandler {
         onMinimizeToPip()
@@ -231,8 +287,11 @@ fun OmniOSTouchpadFullScreenWindow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Left: Status Dot + Mode Switcher Pills
+                    // Left: Status Dot + 4-Mode Remote Deck Switcher Pills (Touchpad, Deck, Media, Presenter)
                     Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -243,43 +302,61 @@ fun OmniOSTouchpadFullScreenWindow(
                                 .background(if (isBootActivated) OledAccentEmerald else OledAccentCyan)
                         )
 
+                        val setDeckMode: (OledDeckMode) -> Unit = { newMode ->
+                            if (isTabletOrFoldable) tabletMode = newMode else mobileMode = newMode
+                        }
+
+                        OledModePill(
+                            label = "Touchpad",
+                            selected = activeMode == OledDeckMode.TOUCHPAD_ONLY,
+                            onClick = { setDeckMode(OledDeckMode.TOUCHPAD_ONLY) }
+                        )
+                        OledModePill(
+                            label = "Deck",
+                            selected = activeMode == OledDeckMode.TABLET_COMBO || activeMode == OledDeckMode.KEYBOARD_ONLY,
+                            onClick = {
+                                setDeckMode(if (isTabletOrFoldable) OledDeckMode.TABLET_COMBO else OledDeckMode.KEYBOARD_ONLY)
+                            }
+                        )
                         if (isTabletOrFoldable) {
-                            // Tablet / Foldable supports Combined Keyboard + Touchpad Deck OR individual full modes
                             OledModePill(
-                                label = "Deck",
-                                selected = activeMode == OledDeckMode.TABLET_COMBO,
-                                onClick = { tabletMode = OledDeckMode.TABLET_COMBO }
-                            )
-                            OledModePill(
-                                label = "Touchpad",
-                                selected = activeMode == OledDeckMode.TOUCHPAD_ONLY,
-                                onClick = { tabletMode = OledDeckMode.TOUCHPAD_ONLY }
-                            )
-                            OledModePill(
-                                label = "Keyboard",
+                                label = "Keys",
                                 selected = activeMode == OledDeckMode.KEYBOARD_ONLY,
-                                onClick = { tabletMode = OledDeckMode.KEYBOARD_ONLY }
-                            )
-                        } else {
-                            // Mobile shows EITHER Full Touchpad OR Full Physical Keyboard at once
-                            OledModePill(
-                                label = "Touchpad",
-                                selected = activeMode == OledDeckMode.TOUCHPAD_ONLY,
-                                onClick = { mobileMode = OledDeckMode.TOUCHPAD_ONLY }
-                            )
-                            OledModePill(
-                                label = "Keyboard",
-                                selected = activeMode == OledDeckMode.KEYBOARD_ONLY,
-                                onClick = { mobileMode = OledDeckMode.KEYBOARD_ONLY }
+                                onClick = { setDeckMode(OledDeckMode.KEYBOARD_ONLY) }
                             )
                         }
+                        OledModePill(
+                            label = "Media",
+                            selected = activeMode == OledDeckMode.MEDIA_REMOTE,
+                            onClick = { setDeckMode(OledDeckMode.MEDIA_REMOTE) }
+                        )
+                        OledModePill(
+                            label = "Presenter",
+                            selected = activeMode == OledDeckMode.PRESENTER_REMOTE,
+                            onClick = { setDeckMode(OledDeckMode.PRESENTER_REMOTE) }
+                        )
                     }
 
-                    // Right: Quick Action Icons (Gboard Paste / URL, D-Pad, Display Scale, PiP, Close)
+                    // Right: Quick Action Icons (Air-Mouse Laser, Gboard, D-Pad, Scale, PiP, Close)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        IconButton(
+                            onClick = {
+                                isAirMouseLaserActive = !isAirMouseLaserActive
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = "Gyro Air-Mouse & Laser",
+                                tint = if (isAirMouseLaserActive) Color(0xFFFF3B30) else Color(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
                         IconButton(
                             onClick = { showGboardPasteBar = !showGboardPasteBar },
                             modifier = Modifier.size(36.dp)
@@ -342,8 +419,106 @@ fun OmniOSTouchpadFullScreenWindow(
                     }
                 }
 
-                // Gboard Paste / Text Stream / Custom Browser Search & URL Bar
-                AnimatedVisibility(visible = showGboardPasteBar || activeMode == OledDeckMode.KEYBOARD_ONLY || activeMode == OledDeckMode.TABLET_COMBO) {
+                // Dynamic Context Bar (Morphs automatically by focused OmniOS window: Web, Media, Slides + Dropzone Ring)
+                val effectiveContext = contextBarOverride ?: when (focusedAppId) {
+                    "video", "music", "syncplay" -> "media"
+                    "pdf", "office_viewer" -> "slides"
+                    else -> "web"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Glowing Dropzone Ring: Instant Android Clipboard Beam to OmniOS
+                    OledContextChip(
+                        label = "Beam Clip",
+                        accent = OledAccentEmerald,
+                        onClick = {
+                            val clip = clipboardManager.getText()?.text.orEmpty()
+                            if (clip.isNotBlank()) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                OmniOSStateEngine.dispatchClipboardBeam(clip)
+                            }
+                        }
+                    )
+                    OledContextChip(
+                        label = "Host Connect",
+                        accent = OledAccentCyan,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            OmniOSStateEngine.openAppWindow("host_connect")
+                        }
+                    )
+                    OledContextChip(
+                        label = "D$activeWorkspace",
+                        accent = Color(0xFFA855F7),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            OmniOSStateEngine.dispatchWorkspaceSwitch(delta = 1)
+                        }
+                    )
+                    OledContextChip(
+                        label = "Overview",
+                        accent = Color(0xFF94A3B8),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            OmniOSStateEngine.dispatchMissionControlToggle()
+                        }
+                    )
+
+                    when (effectiveContext) {
+                        "media" -> {
+                            OledContextChip("-10s", OledAccentCyan) { OmniOSStateEngine.dispatchMediaContextCommand("seek_back") }
+                            OledContextChip("Play/Pause", OledAccentEmerald) { OmniOSStateEngine.dispatchMediaContextCommand("play_pause") }
+                            OledContextChip("+10s", OledAccentCyan) { OmniOSStateEngine.dispatchMediaContextCommand("seek_fwd") }
+                            OledContextChip("Mute", Color(0xFFF59E0B)) { OmniOSStateEngine.dispatchMediaContextCommand("mute") }
+                        }
+                        "slides" -> {
+                            OledContextChip("Prev Slide", OledAccentCyan) { OmniOSStateEngine.dispatchMediaContextCommand("prev_slide") }
+                            OledContextChip("Next Slide", OledAccentCyan) { OmniOSStateEngine.dispatchMediaContextCommand("next_slide") }
+                            OledContextChip(
+                                label = if (isAirMouseLaserActive) "Laser ON" else "Laser",
+                                accent = if (isAirMouseLaserActive) Color(0xFFFF3B30) else Color(0xFFF43F5E)
+                            ) { isAirMouseLaserActive = !isAirMouseLaserActive }
+                        }
+                        else -> {
+                            OledContextChip("https://", Color(0xFF94A3B8)) { ensureRemoteBootAndSendInput("type" to "key", "text" to "https://", "key" to "") }
+                            OledContextChip(".com", Color(0xFF94A3B8)) { ensureRemoteBootAndSendInput("type" to "key", "text" to ".com", "key" to "") }
+                            OledContextChip("#search", OledAccentCyan) {
+                                showGboardPasteBar = true
+                                gboardTextBuffer = "#search "
+                            }
+                        }
+                    }
+
+                    // Manual context switcher pill
+                    OledContextChip(
+                        label = when (effectiveContext) {
+                            "media" -> "Mode: Media"
+                            "slides" -> "Mode: Slides"
+                            else -> "Mode: Web"
+                        },
+                        accent = Color(0xFF64748B),
+                        onClick = {
+                            contextBarOverride = when (effectiveContext) {
+                                "web" -> "media"
+                                "media" -> "slides"
+                                else -> "web"
+                            }
+                        }
+                    )
+                }
+
+                // Persistent Native Gboard Text Stream / Clipboard Paste / Custom Browser Search & URL Bar
+                AnimatedVisibility(
+                    visible = showGboardPasteBar ||
+                        activeMode == OledDeckMode.TOUCHPAD_ONLY ||
+                        activeMode == OledDeckMode.KEYBOARD_ONLY ||
+                        activeMode == OledDeckMode.TABLET_COMBO
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -538,13 +713,14 @@ fun OmniOSTouchpadFullScreenWindow(
                     }
                 }
 
-                // Main Content Body: Adaptive Tablet Combo vs Single Fullscreen Mode
+                // Main Content Body: 4-Mode Remote Deck (Touchpad, Deck, Media, Presenter)
                 when (activeMode) {
                     OledDeckMode.TOUCHPAD_ONLY -> {
                         OmniOSOledTrackpadDeck(
                             isBootActivated = isBootActivated,
                             cursorSpeedPercent = adminSettings.cursorSpeedPercent,
                             showDpadPanel = showDpadPanel,
+                            onUniversalEdgeCrossMinimize = onMinimizeToPip,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -571,6 +747,7 @@ fun OmniOSTouchpadFullScreenWindow(
                             isBootActivated = isBootActivated,
                             cursorSpeedPercent = adminSettings.cursorSpeedPercent,
                             showDpadPanel = showDpadPanel,
+                            onUniversalEdgeCrossMinimize = onMinimizeToPip,
                             modifier = Modifier
                                 .weight(0.48f)
                                 .fillMaxWidth()
@@ -587,9 +764,390 @@ fun OmniOSTouchpadFullScreenWindow(
                                 .fillMaxWidth()
                         )
                     }
+
+                    OledDeckMode.MEDIA_REMOTE -> {
+                        OmniOSMediaRemoteDeck(
+                            audioOutputTarget = adminSettings.audioRoute,
+                            onSelectAudioOutputTarget = { target ->
+                                OmniOSAdminConfigStore.setAudioRoute(target)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    OledDeckMode.PRESENTER_REMOTE -> {
+                        OmniOSPresenterRemoteDeck(
+                            isLaserActive = isAirMouseLaserActive,
+                            onToggleLaser = {
+                                isAirMouseLaserActive = !isAirMouseLaserActive
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            cinemaModeEnabled = adminSettings.presentationModeEnabled,
+                            onToggleCinemaMode = {
+                                OmniOSAdminConfigStore.setPresentationModeEnabled(!adminSettings.presentationModeEnabled)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OmniOSMediaRemoteDeck(
+    audioOutputTarget: String,
+    onSelectAudioOutputTarget: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    var masterVolumePercent by remember { mutableFloatStateOf(100f) }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(OledSurfaceDark)
+            .border(1.dp, OledKeycapBorder, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Media & SyncPlay Remote Deck",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OledContextChip("Video App", OledAccentCyan) {
+                    OmniOSStateEngine.openAppWindow("video")
+                }
+                OledContextChip("Music App", OledAccentEmerald) {
+                    OmniOSStateEngine.openAppWindow("music")
+                }
+            }
+        }
+
+        // Primary Tactile Transport Row (-10s, Play/Pause, +10s)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    OmniOSStateEngine.dispatchMediaContextCommand("seek_back")
+                },
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = OledKeycapSpecialBg,
+                    contentColor = OledAccentCyan
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Text("-10s", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Button(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    OmniOSStateEngine.dispatchMediaContextCommand("play_pause")
+                },
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OledAccentEmerald,
+                    contentColor = OledPureBlack
+                ),
+                modifier = Modifier
+                    .weight(1.4f)
+                    .fillMaxHeight()
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Play or Pause", modifier = Modifier.size(28.dp))
+                Text(" Play / Pause", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    OmniOSStateEngine.dispatchMediaContextCommand("seek_fwd")
+                },
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = OledKeycapSpecialBg,
+                    contentColor = OledAccentCyan
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Text("+10s", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Volume & Mute Controls
+        Card(
+            colors = CardDefaults.cardColors(containerColor = OledPureBlack),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, OledKeycapBorder, RoundedCornerShape(14.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "OmniOS Master Volume: ${masterVolumePercent.roundToInt()}%",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OledContextChip("Toggle Mute", Color(0xFFF59E0B)) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        OmniOSStateEngine.dispatchMediaContextCommand("mute")
+                    }
+                }
+                Slider(
+                    value = masterVolumePercent,
+                    onValueChange = {
+                        masterVolumePercent = it
+                    },
+                    valueRange = 0f..100f
+                )
+            }
+        }
+
+        // Audio Output Route Selector (Receiver Display / Host Phone / Simultaneous Dual)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Audio Route:",
+                color = Color(0xFF94A3B8),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            listOf(
+                "receiver" to "TV / Web",
+                "host" to "Host Phone",
+                "both" to "Both Sync"
+            ).forEach { (key, label) ->
+                OledModePill(
+                    label = label,
+                    selected = audioOutputTarget.equals(key, ignoreCase = true),
+                    onClick = { onSelectAudioOutputTarget(key) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OmniOSPresenterRemoteDeck(
+    isLaserActive: Boolean,
+    onToggleLaser: () -> Unit,
+    cinemaModeEnabled: Boolean,
+    onToggleCinemaMode: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    var timerRunning by remember { mutableStateOf(false) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(timerRunning) {
+        while (timerRunning) {
+            delay(1000L)
+            elapsedSeconds += 1
+        }
+    }
+
+    val mins = elapsedSeconds / 60
+    val secs = elapsedSeconds % 60
+    val formattedTimer = "%02d:%02d".format(mins, secs)
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(OledSurfaceDark)
+            .border(1.dp, OledKeycapBorder, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Top Presenter Timer & Document Launch Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = formattedTimer,
+                    color = OledAccentEmerald,
+                    fontSize = 22.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                OledContextChip(
+                    label = if (timerRunning) "Pause" else "Start Timer",
+                    accent = OledAccentEmerald
+                ) {
+                    timerRunning = !timerRunning
+                }
+                OledContextChip(
+                    label = "Reset",
+                    accent = Color(0xFF94A3B8)
+                ) {
+                    timerRunning = false
+                    elapsedSeconds = 0
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OledContextChip("PDF", OledAccentCyan) {
+                    OmniOSStateEngine.openAppWindow("pdf")
+                }
+                OledContextChip("Slides", Color(0xFFA855F7)) {
+                    OmniOSStateEngine.openAppWindow("office_viewer")
+                }
+            }
+        }
+
+        // Large Previous / Next Slide Cards
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    OmniOSStateEngine.dispatchMediaContextCommand("prev_slide")
+                },
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = OledKeycapSpecialBg,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Slide", modifier = Modifier.size(30.dp))
+                Text(" Prev Slide", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Button(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    OmniOSStateEngine.dispatchMediaContextCommand("next_slide")
+                },
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OledAccentCyan,
+                    contentColor = OledPureBlack
+                ),
+                modifier = Modifier
+                    .weight(1.25f)
+                    .fillMaxHeight()
+            ) {
+                Text("Next Slide ", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Slide", modifier = Modifier.size(30.dp))
+            }
+        }
+
+        // Gyro Red Laser Pointer & Cinema / Presentation Mode Toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onToggleLaser,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isLaserActive) Color(0xFFFF3B30) else Color(0xFF3F1D24),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Default.MyLocation, contentDescription = "Gyro Laser Pointer", modifier = Modifier.size(18.dp))
+                Text(
+                    text = if (isLaserActive) " Gyro Laser ACTIVE" else " Enable Gyro Laser",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onToggleCinemaMode,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (cinemaModeEnabled) OledAccentEmerald.copy(alpha = 0.24f) else OledKeycapSpecialBg,
+                    contentColor = if (cinemaModeEnabled) OledAccentEmerald else Color(0xFFE2E8F0)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+            ) {
+                Text(
+                    text = if (cinemaModeEnabled) "Cinema Mode: ON" else "Cinema Mode: OFF",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OledContextChip(
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(accent.copy(alpha = 0.14f))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = accent.copy(alpha = 0.95f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
@@ -626,9 +1184,12 @@ private fun OmniOSOledTrackpadDeck(
     isBootActivated: Boolean,
     cursorSpeedPercent: Int,
     showDpadPanel: Boolean,
+    onUniversalEdgeCrossMinimize: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     var lastTouchPoint by remember { mutableStateOf<Offset?>(null) }
+    var activeEdgeGlow by remember { mutableStateOf("") } // "left", "right", "top", "bottom"
     var isLeftDragLocked by remember { mutableStateOf(false) }
     val speedMult = (cursorSpeedPercent / 100f).coerceIn(0.5f, 2.5f)
 
@@ -642,7 +1203,7 @@ private fun OmniOSOledTrackpadDeck(
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Pure OLED Black Trackpad Surface
+            // Pure OLED Black Trackpad Surface with Micro-Dot Matrix & Edge Horizon Glow
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -659,8 +1220,12 @@ private fun OmniOSOledTrackpadDeck(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downTime = System.currentTimeMillis()
                             var prevPos = down.position
+                            var threeFingerAccumX = 0f
+                            var threeFingerAccumY = 0f
+                            var threeFingerTriggered = false
                             var totalDistance = 0f
                             var maxPointers = 1
+                            var lastEdge = ""
                             lastTouchPoint = down.position
 
                             if (!OmniOSStateEngine.isRemoteBootActivated.value) {
@@ -673,24 +1238,30 @@ private fun OmniOSOledTrackpadDeck(
                                 if (activeChanges.size > maxPointers) {
                                     maxPointers = activeChanges.size
                                 }
-                                if (activeChanges.size == 1) {
+                                if (activeChanges.size >= 3) {
+                                    // 3-Finger Multi-Touch Gestures (Mission Control & Virtual Desktops)
                                     val change = activeChanges.first()
                                     val delta = change.position - prevPos
                                     prevPos = change.position
-                                    lastTouchPoint = change.position
-                                    val dist = hypot(delta.x, delta.y)
-                                    totalDistance += dist
-
-                                    if (dist > 0.15f) {
-                                        val accel = (1.2f + (dist * 0.05f)).coerceAtMost(3.4f) * speedMult
-                                        ensureRemoteBootAndSendInput(
-                                            "type" to "move",
-                                            "dx" to (delta.x * accel).toDouble(),
-                                            "dy" to (delta.y * accel).toDouble()
-                                        )
+                                    threeFingerAccumX += delta.x
+                                    threeFingerAccumY += delta.y
+                                    totalDistance += hypot(delta.x, delta.y)
+                                    if (!threeFingerTriggered) {
+                                        if (threeFingerAccumY < -85f) {
+                                            threeFingerTriggered = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            OmniOSStateEngine.dispatchMissionControlToggle()
+                                        } else if (abs(threeFingerAccumX) > 95f) {
+                                            threeFingerTriggered = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            OmniOSStateEngine.dispatchWorkspaceSwitch(
+                                                delta = if (threeFingerAccumX > 0f) -1 else 1
+                                            )
+                                        }
                                     }
-                                    change.consume()
-                                } else if (activeChanges.size >= 2) {
+                                    activeChanges.forEach { it.consume() }
+                                } else if (activeChanges.size == 2) {
+                                    // 2-Finger Smooth Scroll
                                     val change = activeChanges.first()
                                     val delta = change.position - prevPos
                                     prevPos = change.position
@@ -704,12 +1275,58 @@ private fun OmniOSOledTrackpadDeck(
                                         )
                                     }
                                     activeChanges.forEach { it.consume() }
+                                } else if (activeChanges.size == 1) {
+                                    val change = activeChanges.first()
+                                    val delta = change.position - prevPos
+                                    prevPos = change.position
+                                    lastTouchPoint = change.position
+                                    val dist = hypot(delta.x, delta.y)
+                                    totalDistance += dist
+
+                                    // Edge Horizon Glow detection + Haptic Snap Tick
+                                    val padW = size.width.toFloat().coerceAtLeast(1f)
+                                    val padH = size.height.toFloat().coerceAtLeast(1f)
+                                    val edgeMargin = 26f
+                                    val newEdge = when {
+                                        change.position.x <= edgeMargin -> "left"
+                                        change.position.x >= padW - edgeMargin -> "right"
+                                        change.position.y <= edgeMargin -> "top"
+                                        change.position.y >= padH - 16f && delta.y > 4f -> "bottom"
+                                        else -> ""
+                                    }
+                                    if (newEdge != lastEdge) {
+                                        activeEdgeGlow = newEdge
+                                        lastEdge = newEdge
+                                        if (newEdge.isNotEmpty()) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+
+                                    // Universal Edge-Cross: sliding firmly past bottom edge minimizes deck to floating bar
+                                    if (newEdge == "bottom" && totalDistance > 120f && delta.y > 14f) {
+                                        activeEdgeGlow = ""
+                                        lastTouchPoint = null
+                                        change.consume()
+                                        onUniversalEdgeCrossMinimize()
+                                        return@awaitEachGesture
+                                    }
+
+                                    if (dist > 0.15f) {
+                                        val accel = (1.2f + (dist * 0.05f)).coerceAtMost(3.4f) * speedMult
+                                        ensureRemoteBootAndSendInput(
+                                            "type" to "move",
+                                            "dx" to (delta.x * accel).toDouble(),
+                                            "dy" to (delta.y * accel).toDouble()
+                                        )
+                                    }
+                                    change.consume()
                                 }
                             } while (event.changes.any { it.pressed })
 
                             lastTouchPoint = null
+                            activeEdgeGlow = ""
                             val elapsed = System.currentTimeMillis() - downTime
-                            if (totalDistance < 16f && elapsed < 260L) {
+                            if (totalDistance < 16f && elapsed < 260L && !threeFingerTriggered) {
                                 if (maxPointers >= 2) {
                                     ensureRemoteBootAndSendInput("type" to "right_click")
                                 } else {
@@ -719,38 +1336,96 @@ private fun OmniOSOledTrackpadDeck(
                         }
                     }
             ) {
-                // Ultra-subtle OLED laser grid & active touch ring
+                // Pure OLED Micro-Dot Matrix (4% opacity) + Radial Touch Ripple + Cyan Edge Horizon Glow
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val step = 52.dp.toPx()
-                    var x = step
+                    val dotSpacing = 24.dp.toPx()
+                    val touchPt = lastTouchPoint
+                    val rippleRadius = 110.dp.toPx()
+
+                    var x = dotSpacing * 0.6f
                     while (x < size.width) {
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.022f),
-                            start = Offset(x, 0f),
-                            end = Offset(x, size.height),
-                            strokeWidth = 1f
-                        )
-                        x += step
+                        var y = dotSpacing * 0.6f
+                        while (y < size.height) {
+                            val pt = Offset(x, y)
+                            if (touchPt != null) {
+                                val d = hypot(pt.x - touchPt.x, pt.y - touchPt.y)
+                                if (d < rippleRadius) {
+                                    val factor = (1f - d / rippleRadius).coerceIn(0f, 1f)
+                                    drawCircle(
+                                        color = OledAccentCyan.copy(alpha = 0.06f + factor * 0.34f),
+                                        radius = (1.3f + factor * 1.4f).dp.toPx(),
+                                        center = pt
+                                    )
+                                } else {
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = 0.04f),
+                                        radius = 1.1.dp.toPx(),
+                                        center = pt
+                                    )
+                                }
+                            } else {
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.04f),
+                                    radius = 1.1.dp.toPx(),
+                                    center = pt
+                                )
+                            }
+                            y += dotSpacing
+                        }
+                        x += dotSpacing
                     }
-                    var y = step
-                    while (y < size.height) {
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.022f),
-                            start = Offset(0f, y),
-                            end = Offset(size.width, y),
-                            strokeWidth = 1f
+
+                    // Edge Horizon Cyan Glow when approaching Left / Right / Top Snap Edges
+                    when (activeEdgeGlow) {
+                        "left" -> drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(OledAccentCyan.copy(alpha = 0.55f), Color.Transparent),
+                                startX = 0f,
+                                endX = 36.dp.toPx()
+                            ),
+                            size = Size(36.dp.toPx(), size.height)
                         )
-                        y += step
+                        "right" -> drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, OledAccentCyan.copy(alpha = 0.55f)),
+                                startX = size.width - 36.dp.toPx(),
+                                endX = size.width
+                            ),
+                            topLeft = Offset(size.width - 36.dp.toPx(), 0f),
+                            size = Size(36.dp.toPx(), size.height)
+                        )
+                        "top" -> drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(OledAccentCyan.copy(alpha = 0.55f), Color.Transparent),
+                                startY = 0f,
+                                endY = 32.dp.toPx()
+                            ),
+                            size = Size(size.width, 32.dp.toPx())
+                        )
+                        "bottom" -> drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, OledAccentEmerald.copy(alpha = 0.55f)),
+                                startY = size.height - 32.dp.toPx(),
+                                endY = size.height
+                            ),
+                            topLeft = Offset(0f, size.height - 32.dp.toPx()),
+                            size = Size(size.width, 32.dp.toPx())
+                        )
                     }
-                    lastTouchPoint?.let { pt ->
+
+                    touchPt?.let { pt ->
                         drawCircle(
-                            color = OledAccentCyan.copy(alpha = 0.18f),
-                            radius = 36.dp.toPx(),
+                            brush = Brush.radialGradient(
+                                colors = listOf(OledAccentCyan.copy(alpha = 0.28f), Color.Transparent),
+                                center = pt,
+                                radius = 44.dp.toPx()
+                            ),
+                            radius = 44.dp.toPx(),
                             center = pt
                         )
                         drawCircle(
-                            color = OledAccentCyan.copy(alpha = 0.85f),
-                            radius = 7.dp.toPx(),
+                            color = OledAccentCyan.copy(alpha = 0.9f),
+                            radius = 6.dp.toPx(),
                             center = pt
                         )
                     }

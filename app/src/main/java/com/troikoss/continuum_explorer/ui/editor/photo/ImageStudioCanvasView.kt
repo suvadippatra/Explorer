@@ -10,12 +10,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -26,22 +27,27 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.troikoss.continuum_explorer.managers.SettingsManager
+import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
 import com.troikoss.continuum_explorer.ui.components.suite.SingleRowCommandBar
 import com.troikoss.continuum_explorer.ui.components.suite.SlimStatusStrip
 import com.troikoss.continuum_explorer.ui.components.suite.TonalVerticalPaneDivider
@@ -50,7 +56,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Vector geometric shapes supported by DrawingView and Photo Studio.
@@ -137,6 +148,15 @@ fun rememberPhotoEditorStateController(): PhotoEditorStateController {
     return remember { PhotoEditorStateController() }
 }
 
+private data class PhotoHistorySnapshot(
+    val bitmap: Bitmap,
+    val preset: FilterPreset,
+    val adjustments: ColorAdjustments,
+    val drawingPaths: List<DrawingPath>,
+    val graphics: List<Graphic>,
+    val watermark: String
+)
+
 /**
  * Single-Line 48.dp Top Bar for Image Viewer default mode (zero stacked subtitle rows).
  */
@@ -154,6 +174,7 @@ fun PhotoEditorViewTopBar(
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onOpenExternal: () -> Unit,
+    onCastToOmniOS: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -181,11 +202,24 @@ fun PhotoEditorViewTopBar(
             )
         },
         actionsContent = {
+            if (onCastToOmniOS != null) {
+                IconButton(onClick = onCastToOmniOS, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Default.Cast,
+                        contentDescription = "Cast to OmniOS",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
             FilledTonalButton(
                 onClick = onEnterEditMode,
                 shape = RoundedCornerShape(50),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier.height(32.dp)
+                modifier = Modifier
+                    .height(32.dp)
+                    .testTag("photo_viewer_edit_button")
             ) {
                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
@@ -251,42 +285,13 @@ fun PhotoEditorViewTopBar(
     )
 }
 
-
-@Composable
-private fun TonalPhotoPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.height(32.dp)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 10.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1
-            )
-        }
-    }
-}
-
 /**
- * Desktop-First Ultra-Clean Tonal Flat Photo Studio.
- * - Strict Single 48.dp Command Bar (Undo/Redo, Compare Original, Reset, Save).
- * - Desktop (>= 760.dp): Left 68.dp Vertical M3 Tool Rail + Center Full-Bleed Canvas + Right 276.dp Tonal Inspector.
- * - Mobile (< 760.dp): Clean compact bottom tool bar.
- * - Quiet 26.dp bottom status strip with live canvas dimensions & active filter.
+ * Full-Featured Tonal Flat Material 3 Photo Studio.
+ * - Multi-step Undo/Redo history stack across ALL edit operations (crop, rotate, flip, resize, filter, adjust, draw, layers).
+ * - Desktop (>= 760.dp): Left 72.dp Vertical M3 Tool Rail + Center Interactive Canvas + Right 288.dp Properties Inspector.
+ * - Mobile (< 760.dp): Interactive Canvas + Complete Inspector Tray + Scrollable Icon+Label M3 Tool Bar with Edge-to-Edge insets.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhotoEditorView(
     baseBitmap: Bitmap,
@@ -307,27 +312,115 @@ fun PhotoEditorView(
     var selectedPreset by remember { mutableStateOf(FilterPreset.ORIGINAL) }
     var colorAdjustments by remember { mutableStateOf(ColorAdjustments()) }
     var canvasBgColor by remember { mutableStateOf(Color.White) }
+    var watermarkText by remember { mutableStateOf("") }
     var showImportImagePicker by remember { mutableStateOf(false) }
     var compareOriginal by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+
+    // Canvas Viewport Tracking & Zoom/Pan
+    var stageSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var canvasZoom by remember { mutableFloatStateOf(1f) }
+    var canvasPan by remember { mutableStateOf(Offset.Zero) }
 
     val drawingState = rememberDrawingState()
     val cropState = rememberCropTransformState()
     val graphicManager = remember { GraphicManager() }
 
+    // Unified Multi-Step Undo / Redo Stack
+    val undoStack = remember(baseBitmap) { mutableStateListOf<PhotoHistorySnapshot>() }
+    val redoStack = remember(baseBitmap) { mutableStateListOf<PhotoHistorySnapshot>() }
+
+    fun captureCurrentSnapshot(): PhotoHistorySnapshot = PhotoHistorySnapshot(
+        bitmap = workingBitmap,
+        preset = selectedPreset,
+        adjustments = colorAdjustments,
+        drawingPaths = drawingState.createSnapshot(),
+        graphics = graphicManager.createSnapshot(),
+        watermark = watermarkText
+    )
+
+    fun pushUndoSnapshot() {
+        undoStack.add(captureCurrentSnapshot())
+        if (undoStack.size > 20) undoStack.removeAt(0)
+        redoStack.clear()
+    }
+
+    fun restoreSnapshot(snap: PhotoHistorySnapshot) {
+        workingBitmap = snap.bitmap
+        selectedPreset = snap.preset
+        colorAdjustments = snap.adjustments
+        drawingState.restoreSnapshot(snap.drawingPaths)
+        graphicManager.restoreSnapshot(snap.graphics)
+        watermarkText = snap.watermark
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        redoStack.add(captureCurrentSnapshot())
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        restoreSnapshot(prev)
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        undoStack.add(captureCurrentSnapshot())
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        restoreSnapshot(next)
+    }
+
+    // Dialog States
     var showSaveDialog by remember { mutableStateOf(false) }
     var showAddTextDialog by remember { mutableStateOf(false) }
     var textDialogInput by remember { mutableStateOf("") }
+    var textDialogColor by remember { mutableStateOf(Color.White) }
+    var textDialogSize by remember { mutableFloatStateOf(28f) }
+    var textDialogHasPill by remember { mutableStateOf(true) }
+
+    var showWatermarkDialog by remember { mutableStateOf(false) }
+    var watermarkInput by remember { mutableStateOf("") }
 
     fun resetAllEdits() {
+        pushUndoSnapshot()
         workingBitmap = baseBitmap
         selectedPreset = FilterPreset.ORIGINAL
         colorAdjustments = ColorAdjustments()
         cropState.resetAll()
-        Toast.makeText(context, "Edits reset", Toast.LENGTH_SHORT).show()
+        drawingState.clear()
+        graphicManager.clearAll()
+        watermarkText = ""
+        canvasZoom = 1f
+        canvasPan = Offset.Zero
+        Toast.makeText(context, "All edits reset", Toast.LENGTH_SHORT).show()
+    }
+
+    fun applyAutoEnhance() {
+        pushUndoSnapshot()
+        colorAdjustments = colorAdjustments.copy(
+            brightness = 8f,
+            contrast = 1.14f,
+            saturation = 1.18f,
+            warmth = 6f
+        )
+        Toast.makeText(context, "Auto Enhanced", Toast.LENGTH_SHORT).show()
+    }
+
+    fun applyQuickRotate90() {
+        pushUndoSnapshot()
+        val m = android.graphics.Matrix().apply { postRotate(90f) }
+        workingBitmap = Bitmap.createBitmap(workingBitmap, 0, 0, workingBitmap.width, workingBitmap.height, m, true)
+    }
+
+    fun applyCustomResize(targetW: Int, targetH: Int) {
+        val safeW = targetW.coerceIn(32, 4096)
+        val safeH = targetH.coerceIn(32, 4096)
+        if (safeW == workingBitmap.width && safeH == workingBitmap.height) return
+        pushUndoSnapshot()
+        workingBitmap = Bitmap.createScaledBitmap(workingBitmap, safeW, safeH, true)
+        Toast.makeText(context, "Resized to ${safeW}×${safeH} px", Toast.LENGTH_SHORT).show()
     }
 
     fun applyCanvasFrame(aspectW: Int, aspectH: Int, padRatio: Float, bgColor: Color) {
+        pushUndoSnapshot()
         val src = workingBitmap
         val baseW = (src.width * (1f + padRatio)).toInt().coerceAtLeast(320)
         val baseH = (src.height * (1f + padRatio)).toInt().coerceAtLeast(320)
@@ -350,8 +443,8 @@ fun PhotoEditorView(
         val out = Bitmap.createBitmap(targetW.coerceAtMost(3840), targetH.coerceAtMost(3840), Bitmap.Config.ARGB_8888)
         val c = AndroidCanvas(out)
         c.drawColor(bgColor.toArgb())
-        val left = ((out.width - src.width) / 2f)
-        val top = ((out.height - src.height) / 2f)
+        val left = (out.width - src.width) / 2f
+        val top = (out.height - src.height) / 2f
         c.drawBitmap(src, left, top, AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG))
         workingBitmap = out
     }
@@ -366,7 +459,8 @@ fun PhotoEditorView(
                 showImportImagePicker = false
                 scope.launch(Dispatchers.IO) {
                     runCatching {
-                        val overlayBmp = android.graphics.BitmapFactory.decodeFile(pickedFile.absolutePath)
+                        val overlayBmp = OcrTextExtractor.decodeBitmapWithExifFix(pickedFile)
+                            ?: android.graphics.BitmapFactory.decodeFile(pickedFile.absolutePath)
                         if (overlayBmp != null) {
                             val baseCopy = workingBitmap.copy(Bitmap.Config.ARGB_8888, true)
                             val c = AndroidCanvas(baseCopy)
@@ -378,7 +472,10 @@ fun PhotoEditorView(
                             val left = (baseCopy.width - scaledW) / 2f
                             val top = (baseCopy.height - scaledH) / 2f
                             c.drawBitmap(scaledOverlay, left, top, AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG))
+                            if (!scaledOverlay.isRecycled && scaledOverlay !== overlayBmp) scaledOverlay.recycle()
+                            if (!overlayBmp.isRecycled) overlayBmp.recycle()
                             withContext(Dispatchers.Main) {
+                                pushUndoSnapshot()
                                 workingBitmap = baseCopy
                                 Toast.makeText(context, "Added ${pickedFile.name}", Toast.LENGTH_SHORT).show()
                             }
@@ -396,53 +493,138 @@ fun PhotoEditorView(
     }
 
     fun renderAndSave(saveAsNew: Boolean, customFileName: String, qualityPercent: Float) {
+        val currentStageW = stageSize.width.coerceAtLeast(1).toFloat()
+        val currentStageH = stageSize.height.coerceAtLeast(1).toFloat()
+        val strokesSnapshot = drawingState.createSnapshot()
+        val graphicsSnapshot = graphicManager.createSnapshot()
+        val wmSnapshot = watermarkText
+
         scope.launch(Dispatchers.IO) {
             try {
                 val baseFiltered = filteredPreviewBitmap.copy(Bitmap.Config.ARGB_8888, true)
+                val bmpW = baseFiltered.width.toFloat()
+                val bmpH = baseFiltered.height.toFloat()
+
+                // Compute exact ContentScale.Fit rectangle inside CanvasStage so viewport strokes/text map accurately to native pixels
+                val fitScale = min(currentStageW / bmpW, currentStageH / bmpH).coerceAtLeast(0.001f)
+                val renderedW = bmpW * fitScale
+                val renderedH = bmpH * fitScale
+                val offsetX = (currentStageW - renderedW) / 2f
+                val offsetY = (currentStageH - renderedH) / 2f
+                val invScale = 1f / fitScale
+
+                fun toBmpX(vx: Float): Float = (vx - offsetX) * invScale
+                fun toBmpY(vy: Float): Float = (vy - offsetY) * invScale
+
                 val canvas = AndroidCanvas(baseFiltered)
 
-                drawingState.drawingPaths.forEach { dPath ->
+                strokesSnapshot.forEach { dPath ->
+                    if (dPath.brushType == BrushType.ERASER) return@forEach
                     val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                         color = dPath.color.toArgb()
-                        strokeWidth = dPath.strokeWidth
+                        strokeWidth = dPath.strokeWidth * invScale
                         style = AndroidPaint.Style.STROKE
-                        strokeCap = AndroidPaint.Cap.ROUND
+                        strokeCap = if (dPath.brushType == BrushType.HIGHLIGHTER) AndroidPaint.Cap.SQUARE else AndroidPaint.Cap.ROUND
                         strokeJoin = AndroidPaint.Join.ROUND
                         alpha = (dPath.alpha * 255).toInt().coerceIn(0, 255)
                     }
                     when (dPath.shapeType) {
-                        ShapeType.FREEHAND -> canvas.drawPath(dPath.path.asAndroidPath(), paint)
-                        ShapeType.LINE, ShapeType.ARROW -> canvas.drawLine(
-                            dPath.startPoint.x, dPath.startPoint.y, dPath.endPoint.x, dPath.endPoint.y, paint
+                        ShapeType.FREEHAND -> {
+                            val transformed = android.graphics.Path(dPath.path.asAndroidPath())
+                            val matrix = android.graphics.Matrix().apply {
+                                postTranslate(-offsetX, -offsetY)
+                                postScale(invScale, invScale)
+                            }
+                            transformed.transform(matrix)
+                            canvas.drawPath(transformed, paint)
+                        }
+                        ShapeType.LINE -> canvas.drawLine(
+                            toBmpX(dPath.startPoint.x), toBmpY(dPath.startPoint.y),
+                            toBmpX(dPath.endPoint.x), toBmpY(dPath.endPoint.y), paint
                         )
+                        ShapeType.ARROW -> {
+                            val sx = toBmpX(dPath.startPoint.x)
+                            val sy = toBmpY(dPath.startPoint.y)
+                            val ex = toBmpX(dPath.endPoint.x)
+                            val ey = toBmpY(dPath.endPoint.y)
+                            canvas.drawLine(sx, sy, ex, ey, paint)
+                            val angle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
+                            val arrowLen = (paint.strokeWidth * 3.5f).coerceIn(28f, 90f)
+                            val arrowAngle = PI / 6.0
+                            canvas.drawLine(ex, ey, ex - (arrowLen * cos(angle - arrowAngle)).toFloat(), ey - (arrowLen * sin(angle - arrowAngle)).toFloat(), paint)
+                            canvas.drawLine(ex, ey, ex - (arrowLen * cos(angle + arrowAngle)).toFloat(), ey - (arrowLen * sin(angle + arrowAngle)).toFloat(), paint)
+                        }
                         ShapeType.RECTANGLE -> canvas.drawRect(
-                            dPath.startPoint.x, dPath.startPoint.y, dPath.endPoint.x, dPath.endPoint.y, paint
+                            min(toBmpX(dPath.startPoint.x), toBmpX(dPath.endPoint.x)),
+                            min(toBmpY(dPath.startPoint.y), toBmpY(dPath.endPoint.y)),
+                            kotlin.math.max(toBmpX(dPath.startPoint.x), toBmpX(dPath.endPoint.x)),
+                            kotlin.math.max(toBmpY(dPath.startPoint.y), toBmpY(dPath.endPoint.y)),
+                            paint
                         )
                         ShapeType.CIRCLE -> canvas.drawOval(
-                            android.graphics.RectF(dPath.startPoint.x, dPath.startPoint.y, dPath.endPoint.x, dPath.endPoint.y),
+                            android.graphics.RectF(
+                                min(toBmpX(dPath.startPoint.x), toBmpX(dPath.endPoint.x)),
+                                min(toBmpY(dPath.startPoint.y), toBmpY(dPath.endPoint.y)),
+                                kotlin.math.max(toBmpX(dPath.startPoint.x), toBmpX(dPath.endPoint.x)),
+                                kotlin.math.max(toBmpY(dPath.startPoint.y), toBmpY(dPath.endPoint.y))
+                            ),
                             paint
                         )
                     }
                 }
 
-                graphicManager.graphics.forEach { g ->
+                graphicsSnapshot.forEach { g ->
+                    val gx = toBmpX(g.position.x)
+                    val gy = toBmpY(g.position.y)
+                    canvas.save()
+                    canvas.rotate(g.rotation, gx, gy)
                     when (g) {
                         is TextGraphic -> {
+                            val textPx = g.fontSize * g.scale * invScale * 2.1f
                             val tp = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                                 color = g.textColor.toArgb()
-                                textSize = g.fontSize * g.scale * 1.4f
+                                textSize = textPx
                                 isFakeBoldText = true
                             }
-                            canvas.drawText(g.text, g.position.x, g.position.y, tp)
+                            if (g.backgroundColor != Color.Transparent) {
+                                val textW = tp.measureText(g.text)
+                                val pad = textPx * 0.35f
+                                val bgPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                    color = g.backgroundColor.toArgb()
+                                }
+                                canvas.drawRoundRect(
+                                    android.graphics.RectF(gx - pad, gy - textPx, gx + textW + pad, gy + pad * 0.8f),
+                                    pad,
+                                    pad,
+                                    bgPaint
+                                )
+                            }
+                            canvas.drawText(g.text, gx, gy, tp)
                         }
                         is EmojiGraphic -> {
                             val ep = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                                textSize = g.fontSize * g.scale
+                                textSize = g.fontSize * g.scale * invScale * 1.8f
                             }
-                            canvas.drawText(g.emoji, g.position.x, g.position.y, ep)
+                            canvas.drawText(g.emoji, gx, gy, ep)
                         }
                         else -> {}
                     }
+                    canvas.restore()
+                }
+
+                // Bake Watermark if present
+                if (wmSnapshot.isNotBlank()) {
+                    val wmSize = (min(bmpW, bmpH) * 0.042f).coerceIn(22f, 96f)
+                    val wmPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        alpha = 180
+                        textSize = wmSize
+                        isFakeBoldText = true
+                        setShadowLayer(6f, 2f, 2f, android.graphics.Color.BLACK)
+                    }
+                    val wmWidth = wmPaint.measureText(wmSnapshot)
+                    val pad = wmSize * 0.8f
+                    canvas.drawText(wmSnapshot, (bmpW - wmWidth - pad).coerceAtLeast(pad), bmpH - pad, wmPaint)
                 }
 
                 val parentDir = targetSaveFile?.parentFile
@@ -459,8 +641,14 @@ fun PhotoEditorView(
                     else -> fileName
                 }
                 val outFile = File(parentDir, outName)
+                val outExt = outFile.extension.lowercase()
+                val compressFormat = when (outExt) {
+                    "png" -> Bitmap.CompressFormat.PNG
+                    "webp" -> Bitmap.CompressFormat.WEBP
+                    else -> Bitmap.CompressFormat.JPEG
+                }
                 FileOutputStream(outFile).use { fos ->
-                    baseFiltered.compress(Bitmap.CompressFormat.JPEG, qualityPercent.toInt().coerceIn(20, 100), fos)
+                    baseFiltered.compress(compressFormat, qualityPercent.toInt().coerceIn(20, 100), fos)
                 }
 
                 withContext(Dispatchers.Main) {
@@ -476,24 +664,77 @@ fun PhotoEditorView(
         }
     }
 
+    // Rich Add Text Dialog (Text + Color Swatches + Font Size Slider + Background Pill Toggle)
     if (showAddTextDialog) {
+        val textPalette = listOf(Color.White, Color.Black, Color(0xFFFDD835), Color(0xFFE53935), Color(0xFF38BDF8), Color(0xFF4ADE80), Color(0xFFEC407A))
         AlertDialog(
             onDismissRequest = { showAddTextDialog = false },
-            title = { Text("Add Text", fontWeight = FontWeight.Bold) },
+            title = { Text("Add Text Layer", fontWeight = FontWeight.Bold) },
             text = {
-                OutlinedTextField(
-                    value = textDialogInput,
-                    onValueChange = { textDialogInput = it },
-                    label = { Text("Text") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = textDialogInput,
+                        onValueChange = { textDialogInput = it },
+                        label = { Text("Text") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        textPalette.forEach { col ->
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(col)
+                                    .border(
+                                        width = if (textDialogColor == col) 2.5.dp else 1.dp,
+                                        color = if (textDialogColor == col) MaterialTheme.colorScheme.primary else Color.Gray,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { textDialogColor = col }
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Size ${textDialogSize.roundToInt()}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(56.dp))
+                        Slider(
+                            value = textDialogSize,
+                            onValueChange = { textDialogSize = it },
+                            valueRange = 16f..64f,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Background Badge", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = textDialogHasPill, onCheckedChange = { textDialogHasPill = it })
+                    }
+                }
             },
             confirmButton = {
                 Button(onClick = {
                     if (textDialogInput.isNotBlank()) {
-                        graphicManager.addGraphic(TextGraphic(text = textDialogInput.trim()))
+                        pushUndoSnapshot()
+                        val spawnX = (stageSize.width * 0.25f).coerceAtLeast(80f)
+                        val spawnY = (stageSize.height * 0.4f).coerceAtLeast(120f)
+                        graphicManager.addGraphic(
+                            TextGraphic(
+                                text = textDialogInput.trim(),
+                                textColor = textDialogColor,
+                                backgroundColor = if (textDialogHasPill) Color.Black.copy(alpha = 0.55f) else Color.Transparent,
+                                fontSize = textDialogSize,
+                                position = Offset(spawnX, spawnY)
+                            )
+                        )
                         textDialogInput = ""
                     }
                     showAddTextDialog = false
@@ -501,6 +742,87 @@ fun PhotoEditorView(
             },
             dismissButton = {
                 TextButton(onClick = { showAddTextDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showWatermarkDialog) {
+        AlertDialog(
+            onDismissRequest = { showWatermarkDialog = false },
+            title = { Text("Watermark", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = watermarkInput,
+                    onValueChange = { watermarkInput = it },
+                    label = { Text("Watermark text (leave empty to remove)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pushUndoSnapshot()
+                    watermarkText = watermarkInput.trim()
+                    showWatermarkDialog = false
+                }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWatermarkDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    var showOcrDialog by remember { mutableStateOf(false) }
+    var ocrExtractedText by remember { mutableStateOf("") }
+    var isRunningOcr by remember { mutableStateOf(false) }
+
+    fun triggerOcrExtraction() {
+        if (isRunningOcr) return
+        isRunningOcr = true
+        Toast.makeText(context, "Scanning image for text (OCR)...", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val res = OcrTextExtractor.extractTextFromBitmap(filteredPreviewBitmap)
+            isRunningOcr = false
+            res.onSuccess { text ->
+                if (text.isBlank()) {
+                    Toast.makeText(context, "No text detected in image", Toast.LENGTH_SHORT).show()
+                } else {
+                    ocrExtractedText = text
+                    showOcrDialog = true
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, "OCR error: ${err.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    if (showOcrDialog) {
+        AlertDialog(
+            onDismissRequest = { showOcrDialog = false },
+            title = { Text("Extracted Text (OCR)", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = ocrExtractedText,
+                    onValueChange = { ocrExtractedText = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 300.dp),
+                    label = { Text("Recognized Text") }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OCR Text", ocrExtractedText))
+                        Toast.makeText(context, "Copied OCR text to clipboard", Toast.LENGTH_SHORT).show()
+                        showOcrDialog = false
+                    }
+                ) { Text("Copy Text") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOcrDialog = false }) { Text("Close") }
             }
         )
     }
@@ -516,411 +838,186 @@ fun PhotoEditorView(
     }
 
     @Composable
-    fun ToolPropertiesContent(isDesktopInspector: Boolean) {
-        when (activeTab) {
-            PhotoToolTab.FILTER -> {
-                if (isDesktopInspector) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterPreset.entries.forEach { preset ->
-                            TonalPhotoPill(
-                                label = "${preset.icon} ${preset.displayName}",
-                                selected = selectedPreset == preset,
-                                onClick = { selectedPreset = preset }
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterPreset.entries.forEach { preset ->
-                            TonalPhotoPill(
-                                label = "${preset.icon} ${preset.displayName}",
-                                selected = selectedPreset == preset,
-                                onClick = { selectedPreset = preset }
-                            )
-                        }
-                    }
-                }
-            }
-
-            PhotoToolTab.ADJUST -> {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Brightness", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(68.dp))
-                        Slider(
-                            value = colorAdjustments.brightness,
-                            onValueChange = { colorAdjustments = colorAdjustments.copy(brightness = it) },
-                            valueRange = -80f..80f,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Contrast", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(68.dp))
-                        Slider(
-                            value = colorAdjustments.contrast,
-                            onValueChange = { colorAdjustments = colorAdjustments.copy(contrast = it) },
-                            valueRange = 0.5f..1.8f,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Saturation", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(68.dp))
-                        Slider(
-                            value = colorAdjustments.saturation,
-                            onValueChange = { colorAdjustments = colorAdjustments.copy(saturation = it) },
-                            valueRange = 0f..2.0f,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    if (isDesktopInspector) {
-                        TextButton(
-                            onClick = { colorAdjustments = ColorAdjustments() },
-                            modifier = Modifier.align(Alignment.End)
-                        ) { Text("Reset Sliders") }
-                    }
-                }
-            }
-
-            PhotoToolTab.CROP -> {
-                if (isDesktopInspector) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CropAspectRatio.entries.forEach { ratio ->
-                                TonalPhotoPill(
-                                    label = ratio.label,
-                                    selected = cropState.selectedAspectRatio == ratio,
-                                    onClick = { cropState.applyAspectRatio(ratio) }
-                                )
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = { cropState.rotate90Clockwise() },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Rotate 90°")
-                        }
-                        Button(
-                            onClick = {
-                                workingBitmap = CropTransformer.applyCropAndTransform(workingBitmap, cropState)
-                                cropState.resetAll()
-                                activeTab = PhotoToolTab.FILTER
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Apply Crop")
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CropAspectRatio.entries.forEach { ratio ->
-                            TonalPhotoPill(
-                                label = ratio.label,
-                                selected = cropState.selectedAspectRatio == ratio,
-                                onClick = { cropState.applyAspectRatio(ratio) }
-                            )
-                        }
-                        TonalPhotoPill("Rotate 90°", false) { cropState.rotate90Clockwise() }
-                        Button(
-                            onClick = {
-                                workingBitmap = CropTransformer.applyCropAndTransform(workingBitmap, cropState)
-                                cropState.resetAll()
-                                activeTab = PhotoToolTab.FILTER
-                            },
-                            modifier = Modifier.height(32.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                        ) { Text("Apply", style = MaterialTheme.typography.labelSmall) }
-                    }
-                }
-            }
-
-            PhotoToolTab.CANVAS -> {
-                val bgChoices = listOf(
-                    Color.White to "White",
-                    Color(0xFF181A20) to "Dark",
-                    Color.Black to "Black",
-                    Color(0xFFF5F0E6) to "Cream"
-                )
-                if (isDesktopInspector) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Backdrop", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            bgChoices.forEach { (bgCol, label) ->
-                                TonalPhotoPill(
-                                    label = label,
-                                    selected = canvasBgColor == bgCol,
-                                    onClick = { canvasBgColor = bgCol }
-                                )
-                            }
-                        }
-                        Text("Frame", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            TonalPhotoPill("+ Matte", false) { applyCanvasFrame(0, 0, 0.14f, canvasBgColor) }
-                            TonalPhotoPill("1:1 Square", false) { applyCanvasFrame(1, 1, 0.08f, canvasBgColor) }
-                            TonalPhotoPill("16:9 Wide", false) { applyCanvasFrame(16, 9, 0.08f, canvasBgColor) }
-                        }
-                        FilledTonalButton(
-                            onClick = { showImportImagePicker = true },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add Image Layer")
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        bgChoices.forEach { (bgCol, label) ->
-                            TonalPhotoPill(label, canvasBgColor == bgCol) { canvasBgColor = bgCol }
-                        }
-                        TonalPhotoPill("+ Matte", false) { applyCanvasFrame(0, 0, 0.14f, canvasBgColor) }
-                        TonalPhotoPill("1:1", false) { applyCanvasFrame(1, 1, 0.08f, canvasBgColor) }
-                        TonalPhotoPill("16:9", false) { applyCanvasFrame(16, 9, 0.08f, canvasBgColor) }
-                        FilledTonalButton(
-                            onClick = { showImportImagePicker = true },
-                            modifier = Modifier.height(32.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                        ) {
-                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Layer", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-            }
-
-            PhotoToolTab.DRAW -> {
-                val swatches = listOf(
-                    Color(0xFFE53935),
-                    Color(0xFF1E88E5),
-                    Color(0xFF43A047),
-                    Color(0xFFFDD835),
-                    Color.White,
-                    Color.Black
-                )
-                if (isDesktopInspector) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ShapeType.entries.forEach { shape ->
-                                TonalPhotoPill(
-                                    label = shape.label,
-                                    selected = drawingState.shapeType == shape,
-                                    onClick = { drawingState.shapeType = shape }
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            swatches.forEach { col ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(col)
-                                        .border(
-                                            width = if (drawingState.strokeColor == col) 2.dp else 1.dp,
-                                            color = if (drawingState.strokeColor == col) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = CircleShape
-                                        )
-                                        .clickable { drawingState.strokeColor = col }
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ShapeType.entries.forEach { shape ->
-                            TonalPhotoPill(shape.label, drawingState.shapeType == shape) { drawingState.shapeType = shape }
-                        }
-                        swatches.forEach { col ->
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(col)
-                                    .border(
-                                        width = if (drawingState.strokeColor == col) 2.dp else 1.dp,
-                                        color = if (drawingState.strokeColor == col) MaterialTheme.colorScheme.primary else Color.Gray,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { drawingState.strokeColor = col }
-                            )
-                        }
-                    }
-                }
-            }
-
-            PhotoToolTab.TEXT -> {
-                val emojis = listOf("⭐", "🔥", "✅", "❤️", "📌", "🎯", "✨")
-                if (isDesktopInspector) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { showAddTextDialog = true },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add Text Layer")
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            emojis.forEach { emoji ->
-                                TonalPhotoPill(emoji, false) { graphicManager.addGraphic(EmojiGraphic(emoji = emoji)) }
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = { showAddTextDialog = true },
-                            modifier = Modifier.height(32.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                        ) {
-                            Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add Text", style = MaterialTheme.typography.labelSmall)
-                        }
-                        emojis.forEach { emoji ->
-                            TonalPhotoPill(emoji, false) { graphicManager.addGraphic(EmojiGraphic(emoji = emoji)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @Composable
     fun CanvasStage(modifier: Modifier = Modifier) {
+        val allowZoomGestures = activeTab != PhotoToolTab.DRAW && activeTab != PhotoToolTab.CROP
         Box(
-            modifier = modifier.background(Color(0xFF101216)),
+            modifier = modifier
+                .background(Color(0xFF101216))
+                .clipToBounds()
+                .onSizeChanged { stageSize = it }
+                .pointerInput(allowZoomGestures) {
+                    if (!allowZoomGestures) return@pointerInput
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val nextScale = (canvasZoom * zoom).coerceIn(1f, 4.5f)
+                        canvasZoom = nextScale
+                        if (nextScale > 1.02f) {
+                            val maxX = (size.width * (nextScale - 1f)) / 2f
+                            val maxY = (size.height * (nextScale - 1f)) / 2f
+                            canvasPan = Offset(
+                                x = (canvasPan.x + pan.x).coerceIn(-maxX, maxX),
+                                y = (canvasPan.y + pan.y).coerceIn(-maxY, maxY)
+                            )
+                        } else {
+                            canvasPan = Offset.Zero
+                        }
+                    }
+                }
+                .pointerInput(allowZoomGestures) {
+                    if (!allowZoomGestures) return@pointerInput
+                    detectTapGestures(
+                        onTap = { graphicManager.clearSelection() },
+                        onDoubleTap = {
+                            if (canvasZoom > 1.15f) {
+                                canvasZoom = 1f
+                                canvasPan = Offset.Zero
+                            } else {
+                                canvasZoom = 2.25f
+                            }
+                        }
+                    )
+                },
             contentAlignment = Alignment.Center
         ) {
-            Image(
-                bitmap = (if (compareOriginal) baseBitmap else filteredPreviewBitmap).asImageBitmap(),
-                contentDescription = fileName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = canvasZoom,
+                        scaleY = canvasZoom,
+                        translationX = canvasPan.x,
+                        translationY = canvasPan.y
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                // Live rotation/flip preview while in Crop tab
+                val previewRot = if (activeTab == PhotoToolTab.CROP && !compareOriginal) cropState.totalRotation else 0f
+                val previewFlipX = if (activeTab == PhotoToolTab.CROP && !compareOriginal && cropState.isFlipHorizontal) -1f else 1f
+                val previewFlipY = if (activeTab == PhotoToolTab.CROP && !compareOriginal && cropState.isFlipVertical) -1f else 1f
 
-            if (!compareOriginal) {
-                DrawingView(
-                    state = drawingState,
-                    enabled = activeTab == PhotoToolTab.DRAW,
-                    modifier = Modifier.fillMaxSize()
+                Image(
+                    bitmap = (if (compareOriginal) baseBitmap else filteredPreviewBitmap).asImageBitmap(),
+                    contentDescription = fileName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            rotationZ = previewRot,
+                            scaleX = previewFlipX,
+                            scaleY = previewFlipY
+                        )
                 )
 
-                if (activeTab == PhotoToolTab.CROP) {
-                    CropOverlay(
-                        cropState = cropState,
-                        enabled = true,
+                if (!compareOriginal) {
+                    DrawingView(
+                        state = drawingState,
+                        enabled = activeTab == PhotoToolTab.DRAW,
+                        onStrokeCompleted = {
+                            // Snapshot already captures post-stroke state cleanly; push pre-stroke on next edit or keep drawing history synced
+                            undoStack.add(
+                                captureCurrentSnapshot().copy(
+                                    drawingPaths = drawingState.drawingPaths.dropLast(1)
+                                )
+                            )
+                            if (undoStack.size > 20) undoStack.removeAt(0)
+                            redoStack.clear()
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
-                }
 
-                graphicManager.graphics.forEach { graphic ->
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(graphic.position.x.roundToInt(), graphic.position.y.roundToInt()) }
-                            .pointerInput(graphic.id) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    graphicManager.updateGraphicTranslation(
-                                        graphic = graphic,
-                                        dragDelta = dragAmount,
-                                        canvasWidth = size.width.toFloat().coerceAtLeast(600f),
-                                        canvasHeight = size.height.toFloat().coerceAtLeast(600f)
+                    if (activeTab == PhotoToolTab.CROP) {
+                        CropOverlay(
+                            cropState = cropState,
+                            enabled = true,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    graphicManager.graphics.forEach { graphic ->
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset { IntOffset(graphic.position.x.roundToInt(), graphic.position.y.roundToInt()) }
+                                .graphicsLayer(rotationZ = graphic.rotation)
+                                .pointerInput(graphic.id) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        graphicManager.updateGraphicTranslation(
+                                            graphic = graphic,
+                                            dragDelta = dragAmount,
+                                            canvasWidth = stageSize.width.toFloat().coerceAtLeast(400f),
+                                            canvasHeight = stageSize.height.toFloat().coerceAtLeast(400f)
+                                        )
+                                    }
+                                }
+                                .clickable { graphicManager.selectGraphic(graphic.id) }
+                        ) {
+                            when (graphic) {
+                                is TextGraphic -> {
+                                    Surface(
+                                        color = graphic.backgroundColor,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = graphic.text,
+                                            color = graphic.textColor,
+                                            fontSize = (graphic.fontSize * graphic.scale).sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                                is EmojiGraphic -> {
+                                    Text(
+                                        text = graphic.emoji,
+                                        fontSize = (graphic.fontSize * graphic.scale).sp,
+                                        modifier = Modifier.padding(6.dp)
                                     )
                                 }
+                                else -> {}
                             }
-                            .clickable { graphicManager.selectGraphic(graphic.id) }
-                    ) {
-                        when (graphic) {
-                            is TextGraphic -> {
-                                Text(
-                                    text = graphic.text,
-                                    color = graphic.textColor,
-                                    fontSize = (graphic.fontSize * graphic.scale).sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(8.dp)
+                            if (graphic.isSelected) {
+                                BoxHelperOverlay(
+                                    graphic = graphic,
+                                    onDelete = {
+                                        pushUndoSnapshot()
+                                        graphicManager.removeGraphic(graphic)
+                                    },
+                                    onRotateScale = { scaleDelta, rotDelta ->
+                                        graphicManager.updateGraphicTransform(graphic, scaleDelta, rotDelta)
+                                    },
+                                    modifier = Modifier.matchParentSize()
                                 )
                             }
-                            is EmojiGraphic -> {
-                                Text(
-                                    text = graphic.emoji,
-                                    fontSize = (graphic.fontSize * graphic.scale).sp,
-                                    modifier = Modifier.padding(8.dp)
-                                )
-                            }
-                            else -> {}
                         }
-                        if (graphic.isSelected) {
-                            BoxHelperOverlay(
-                                graphic = graphic,
-                                onDelete = { graphicManager.removeGraphic(graphic) },
-                                onRotateScale = { scaleDelta, rotDelta ->
-                                    graphicManager.updateGraphicTransform(graphic, scaleDelta, rotDelta)
-                                },
-                                modifier = Modifier.matchParentSize()
+                    }
+
+                    SnappingGuidesOverlay(
+                        isSnappingH = graphicManager.isSnappingCenterH,
+                        isSnappingV = graphicManager.isSnappingCenterV,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (watermarkText.isNotBlank()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(14.dp)
+                        ) {
+                            Text(
+                                text = watermarkText,
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
+            }
 
-                SnappingGuidesOverlay(
-                    isSnappingH = graphicManager.isSnappingCenterH,
-                    isSnappingV = graphicManager.isSnappingCenterV,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
+            if (compareOriginal) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f),
@@ -936,6 +1033,23 @@ fun PhotoEditorView(
                     )
                 }
             }
+
+            if (canvasZoom > 1.05f) {
+                FilledTonalButton(
+                    onClick = {
+                        canvasZoom = 1f
+                        canvasPan = Offset.Zero
+                    },
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .height(30.dp)
+                ) {
+                    Text("${(canvasZoom * 100).roundToInt()}% • Reset", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 
@@ -945,7 +1059,7 @@ fun PhotoEditorView(
             .background(MaterialTheme.colorScheme.surface)
     ) {
         val isDesktopLayout = maxWidth >= 760.dp
-        val isFullScreen by com.troikoss.continuum_explorer.managers.SettingsManager.isFullScreenTabBarHidden
+        val isFullScreen by SettingsManager.isFullScreenTabBarHidden
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Strict Single 48.dp Command Bar
@@ -976,20 +1090,55 @@ fun PhotoEditorView(
                     )
                 },
                 actionsContent = {
-                    IconButton(onClick = { drawingState.undo() }, modifier = Modifier.size(34.dp)) {
+                    IconButton(
+                        onClick = { performUndo() },
+                        enabled = undoStack.isNotEmpty(),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("photo_editor_undo_button")
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { drawingState.redo() }, modifier = Modifier.size(34.dp)) {
+                    IconButton(
+                        onClick = { performRedo() },
+                        enabled = redoStack.isNotEmpty(),
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("photo_editor_redo_button")
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
                     }
                     IconButton(
+                        onClick = { applyQuickRotate90() },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("photo_editor_quick_rotate_button")
+                    ) {
+                        Icon(Icons.Default.RotateRight, contentDescription = "Rotate 90°", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
                         onClick = { compareOriginal = !compareOriginal },
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("photo_editor_compare_button")
                     ) {
                         Icon(
                             Icons.Default.Compare,
                             contentDescription = "Compare Original",
                             tint = if (compareOriginal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                     IconButton(
+                        onClick = { triggerOcrExtraction() },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("photo_editor_ocr_button")
+                    ) {
+                        Icon(
+                            Icons.Default.DocumentScanner,
+                            contentDescription = "Extract Text (OCR)",
+                            tint = if (isRunningOcr) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1026,7 +1175,28 @@ fun PhotoEditorView(
                         }
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("Reset All") },
+                                text = { Text("Extract Text (OCR)") },
+                                leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                onClick = { showMoreMenu = false; triggerOcrExtraction() }
+                            )
+                            targetSaveFile?.takeIf { it.exists() }?.let { localRef ->
+                                DropdownMenuItem(
+                                    text = { Text("Cast to OmniOS") },
+                                    leadingIcon = { Icon(Icons.Default.Cast, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        OmniOSStateEngine.castFileFromHostExplorer(localRef)
+                                        Toast.makeText(context, "Cast to OmniOS: ${localRef.name}", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Auto Enhance") },
+                                leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                onClick = { showMoreMenu = false; applyAutoEnhance() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reset All Edits") },
                                 leadingIcon = { Icon(Icons.Default.RestartAlt, contentDescription = null) },
                                 onClick = { showMoreMenu = false; resetAllEdits() }
                             )
@@ -1040,7 +1210,7 @@ fun PhotoEditorView(
                                 },
                                 onClick = {
                                     showMoreMenu = false
-                                    com.troikoss.continuum_explorer.managers.SettingsManager.toggleFullScreenTabBar()
+                                    SettingsManager.toggleFullScreenTabBar()
                                 }
                             )
                             DropdownMenuItem(
@@ -1062,55 +1232,13 @@ fun PhotoEditorView(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    // Left 68.dp Vertical M3 Tool Rail
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier
-                            .width(68.dp)
-                            .fillMaxHeight()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PhotoToolTab.entries.forEach { tab ->
-                                val selected = activeTab == tab
-                                Surface(
-                                    onClick = { activeTab = tab },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                                    contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp)
-                                        .testTag("photo_rail_${tab.name.lowercase()}")
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Icon(tab.icon, contentDescription = tab.label, modifier = Modifier.size(19.dp))
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = tab.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    PhotoStudioToolRail(
+                        activeTab = activeTab,
+                        onSelectTab = { activeTab = it }
+                    )
 
                     TonalVerticalPaneDivider()
 
-                    // Center Full-Bleed Canvas
                     CanvasStage(
                         modifier = Modifier
                             .weight(1f)
@@ -1119,30 +1247,60 @@ fun PhotoEditorView(
 
                     TonalVerticalPaneDivider()
 
-                    // Right 276.dp Tonal Properties Inspector
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 0.dp,
-                        modifier = Modifier
-                            .width(276.dp)
-                            .fillMaxHeight()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = activeTab.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            ToolPropertiesContent(isDesktopInspector = true)
-                        }
-                    }
+                    PhotoStudioInspectorContent(
+                        activeTab = activeTab,
+                        isDesktopRail = true,
+                        imageWidth = workingBitmap.width,
+                        imageHeight = workingBitmap.height,
+                        selectedPreset = selectedPreset,
+                        onSelectPreset = { preset ->
+                            pushUndoSnapshot()
+                            selectedPreset = preset
+                        },
+                        colorAdjustments = colorAdjustments,
+                        onAdjustmentsChange = { colorAdjustments = it },
+                        onAutoEnhance = { applyAutoEnhance() },
+                        cropState = cropState,
+                        onApplyCrop = {
+                            pushUndoSnapshot()
+                            workingBitmap = CropTransformer.applyCropAndTransform(workingBitmap, cropState)
+                            cropState.resetAll()
+                            activeTab = PhotoToolTab.FILTER
+                        },
+                        onCancelCrop = {
+                            cropState.resetAll()
+                            activeTab = PhotoToolTab.FILTER
+                        },
+                        canvasBgColor = canvasBgColor,
+                        onSelectCanvasBg = { canvasBgColor = it },
+                        onApplyCanvasFrame = { aw, ah, pad, col -> applyCanvasFrame(aw, ah, pad, col) },
+                        onResizeImage = { w, h -> applyCustomResize(w, h) },
+                        onImportImageLayer = { showImportImagePicker = true },
+                        onResetCanvas = { resetAllEdits() },
+                        drawingState = drawingState,
+                        onClearStrokes = {
+                            pushUndoSnapshot()
+                            drawingState.clear()
+                        },
+                        graphicManager = graphicManager,
+                        watermarkText = watermarkText,
+                        onOpenWatermarkDialog = {
+                            watermarkInput = watermarkText
+                            showWatermarkDialog = true
+                        },
+                        onAddTextClick = { showAddTextDialog = true },
+                        onAddEmoji = { emoji ->
+                            pushUndoSnapshot()
+                            val spawnX = (stageSize.width * 0.35f).coerceAtLeast(90f)
+                            val spawnY = (stageSize.height * 0.35f).coerceAtLeast(110f)
+                            graphicManager.addGraphic(EmojiGraphic(emoji = emoji, position = Offset(spawnX, spawnY)))
+                        },
+                        onClearGraphics = {
+                            pushUndoSnapshot()
+                            graphicManager.clearAll()
+                        },
+                        onCommitHistorySnapshot = { pushUndoSnapshot() }
+                    )
                 }
             } else {
                 CanvasStage(
@@ -1157,35 +1315,84 @@ fun PhotoEditorView(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     tonalElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        ToolPropertiesContent(isDesktopInspector = false)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            PhotoToolTab.entries.forEachIndexed { idx, tab ->
-                                SegmentedButton(
-                                    selected = activeTab == tab,
-                                    onClick = { activeTab = tab },
-                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = PhotoToolTab.entries.size),
-                                    icon = {}
-                                ) {
-                                    Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
-                            }
-                        }
+                        PhotoStudioInspectorContent(
+                            activeTab = activeTab,
+                            isDesktopRail = false,
+                            imageWidth = workingBitmap.width,
+                            imageHeight = workingBitmap.height,
+                            selectedPreset = selectedPreset,
+                            onSelectPreset = { preset ->
+                                pushUndoSnapshot()
+                                selectedPreset = preset
+                            },
+                            colorAdjustments = colorAdjustments,
+                            onAdjustmentsChange = { colorAdjustments = it },
+                            onAutoEnhance = { applyAutoEnhance() },
+                            cropState = cropState,
+                            onApplyCrop = {
+                                pushUndoSnapshot()
+                                workingBitmap = CropTransformer.applyCropAndTransform(workingBitmap, cropState)
+                                cropState.resetAll()
+                                activeTab = PhotoToolTab.FILTER
+                            },
+                            onCancelCrop = {
+                                cropState.resetAll()
+                                activeTab = PhotoToolTab.FILTER
+                            },
+                            canvasBgColor = canvasBgColor,
+                            onSelectCanvasBg = { canvasBgColor = it },
+                            onApplyCanvasFrame = { aw, ah, pad, col -> applyCanvasFrame(aw, ah, pad, col) },
+                            onResizeImage = { w, h -> applyCustomResize(w, h) },
+                            onImportImageLayer = { showImportImagePicker = true },
+                            onResetCanvas = { resetAllEdits() },
+                            drawingState = drawingState,
+                            onClearStrokes = {
+                                pushUndoSnapshot()
+                                drawingState.clear()
+                            },
+                            graphicManager = graphicManager,
+                            watermarkText = watermarkText,
+                            onOpenWatermarkDialog = {
+                                watermarkInput = watermarkText
+                                showWatermarkDialog = true
+                            },
+                            onAddTextClick = { showAddTextDialog = true },
+                            onAddEmoji = { emoji ->
+                                pushUndoSnapshot()
+                                val spawnX = (stageSize.width * 0.35f).coerceAtLeast(90f)
+                                val spawnY = (stageSize.height * 0.35f).coerceAtLeast(110f)
+                                graphicManager.addGraphic(EmojiGraphic(emoji = emoji, position = Offset(spawnX, spawnY)))
+                            },
+                            onClearGraphics = {
+                                pushUndoSnapshot()
+                                graphicManager.clearAll()
+                            },
+                            onCommitHistorySnapshot = { pushUndoSnapshot() }
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)
+                        )
+                        PhotoStudioMobileToolBar(
+                            activeTab = activeTab,
+                            onSelectTab = { activeTab = it }
+                        )
                     }
                 }
             }
 
-            // Quiet 26.dp Desktop Status Strip
+            // Quiet 26.dp Status Strip
             SlimStatusStrip(
                 leftText = "${workingBitmap.width}×${workingBitmap.height} px • ${activeTab.label}",
-                rightText = selectedPreset.displayName
+                rightText = "${selectedPreset.displayName} • ${undoStack.size} undo"
             )
         }
     }

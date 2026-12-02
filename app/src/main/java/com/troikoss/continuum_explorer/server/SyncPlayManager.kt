@@ -66,6 +66,15 @@ data class SyncPlayRoomState(
     val requiresPasscode: Boolean
         get() = requirePasscode && passcode.isNotBlank()
 
+    val connectedClients: Int
+        get() = connectedPeers.size
+
+    val fileName: String
+        get() = mediaFileName
+
+    val mediaType: String
+        get() = if (isVideo) "Video" else "Audio"
+
     /**
      * Computes the live interpolated playback position at [nowEpochMs] taking into account
      * any scheduled future execution timestamp and playback speed.

@@ -8,7 +8,7 @@
 window.OmniOS = window.OmniOS || {};
 
 // ============================================================================
-// 1. THREE-STAGE BOOT CONTROLLER
+// 1. TWO-STAGE BOOT CONTROLLER (3-Dot Assistant Bounce -> Samsung DeX Sweep)
 // ============================================================================
 OmniOS.BootController = {
     isBuiltInPreview: false,
@@ -23,21 +23,20 @@ OmniOS.BootController = {
 
         if (this.isBuiltInPreview) {
             this.bootCompleted = true;
+            stage.classList.add('hidden');
             stage.style.display = 'none';
             return;
         }
 
-        // Remote, wireless, or wired display starts on the 3-dot waiting stage
+        // Remove .hidden so CSS !important rules no longer block visibility
+        stage.classList.remove('hidden', 'dissolving');
         stage.style.display = 'flex';
-        stage.classList.remove('dissolving');
-        const p3 = document.getElementById('boot-phase-3dots');
-        const p4 = document.getElementById('boot-phase-4dots');
-        const pDex = document.getElementById('boot-phase-dex');
-        if (p3) p3.style.display = 'flex';
-        if (p4) p4.style.display = 'none';
-        if (pDex) pDex.style.display = 'none';
 
-        // Also allow direct click/tap on the remote screen itself to trigger boot
+        const p3 = document.getElementById('boot-phase-3dots');
+        const pDex = document.getElementById('boot-phase-dex');
+        if (p3) { p3.classList.remove('hidden'); p3.style.display = 'flex'; }
+        if (pDex) { pDex.classList.add('hidden'); pDex.style.display = 'none'; }
+
         stage.addEventListener('pointerdown', () => {
             if (!this.bootCompleted && !this.bootAnimating) {
                 this.triggerBootActivation();
@@ -55,41 +54,35 @@ OmniOS.BootController = {
     triggerBootActivation() {
         if (this.bootCompleted || this.bootAnimating) return;
         const stage = document.getElementById('omnios-boot-stage');
-        if (!stage || stage.style.display === 'none') {
+        if (!stage || stage.classList.contains('hidden')) {
             this.bootCompleted = true;
             return;
         }
 
         this.bootAnimating = true;
         const p3 = document.getElementById('boot-phase-3dots');
-        const p4 = document.getElementById('boot-phase-4dots');
         const pDex = document.getElementById('boot-phase-dex');
         const dexStage = pDex ? pDex.querySelector('.dex-logo-stage') : null;
 
-        // Stage 2: 4-Dot Google Assistant dancing animation
-        if (p3) p3.style.display = 'none';
-        if (p4) p4.style.display = 'flex';
-        if (pDex) pDex.style.display = 'none';
+        // Directly transition from Stage 1 (3-dot Assistant bounce) -> Stage 2 (DeX light sweep)
+        if (p3) { p3.classList.add('hidden'); p3.style.display = 'none'; }
+        if (pDex) { pDex.classList.remove('hidden'); pDex.style.display = 'flex'; }
+
+        if (dexStage) {
+            dexStage.classList.remove('animate');
+            void dexStage.offsetWidth; // Force reflow for crisp animation replay
+            dexStage.classList.add('animate');
+        }
 
         setTimeout(() => {
-            // Stage 3: Samsung DeX Horizontal Light-Sweep Typography Animation
-            if (p4) p4.style.display = 'none';
-            if (pDex) pDex.style.display = 'flex';
-            if (dexStage) {
-                dexStage.classList.remove('animate');
-                void dexStage.offsetWidth; // Force reflow
-                dexStage.classList.add('animate');
-            }
-
+            stage.classList.add('dissolving');
             setTimeout(() => {
-                stage.classList.add('dissolving');
-                setTimeout(() => {
-                    stage.style.display = 'none';
-                    this.bootCompleted = true;
-                    this.bootAnimating = false;
-                }, 620);
-            }, 1780);
-        }, 1150);
+                stage.classList.add('hidden');
+                stage.style.display = 'none';
+                this.bootCompleted = true;
+                this.bootAnimating = false;
+            }, 620);
+        }, 1780);
     }
 };
 
@@ -364,11 +357,90 @@ OmniOS.RemoteInputSynthesizer = {
             this.performDpadAction(activeClient, input.key || '');
         } else if (type === 'key') {
             this.performKeyInput(activeClient, input.text || '', input.key || '', Boolean(input.ctrl));
+        } else if (type === 'workspace_switch') {
+            if (OmniOS.Workspaces) {
+                OmniOS.Workspaces.switchTo(Number(input.workspace || 1));
+            }
+        } else if (type === 'mission_control') {
+            if (OmniOS.Workspaces) {
+                OmniOS.Workspaces.toggleMissionControl();
+            }
+        } else if (type === 'laser_move') {
+            this.updateLaserPointer(Number(input.dx || 0), Number(input.dy || 0), true);
+        } else if (type === 'laser_off') {
+            this.updateLaserPointer(0, 0, false);
+        } else if (type === 'clipboard_beam') {
+            const clipText = String(input.text || '');
+            if (clipText) {
+                window.__omniHostClipboard = clipText;
+                if (OmniOS.ContinuumIsland) {
+                    OmniOS.ContinuumIsland.showActivity('Clipboard Beamed from Host', false, 3500);
+                }
+                const target = this.activeFocusedInput || document.activeElement;
+                if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+                    this.performKeyInput(activeClient, clipText, '', false);
+                }
+                const hcBox = document.getElementById('hc-clipboard-input');
+                if (hcBox) hcBox.value = clipText;
+            }
+        } else if (type === 'media_control') {
+            this.performMediaControl(String(input.command || ''));
         }
     },
 
+    updateLaserPointer(dx, dy, active) {
+        const laserEl = document.getElementById('omnios-global-laser');
+        if (!laserEl) return;
+        if (!active) {
+            laserEl.classList.add('hidden');
+            return;
+        }
+        this.cursorX = Math.max(8, Math.min(window.innerWidth - 16, this.cursorX + dx));
+        this.cursorY = Math.max(8, Math.min(window.innerHeight - 16, this.cursorY + dy));
+        laserEl.classList.remove('hidden');
+        laserEl.style.transform = `translate3d(${Math.round(this.cursorX - 9)}px, ${Math.round(this.cursorY - 9)}px, 0)`;
+    },
+
+    performMediaControl(command) {
+        const media = document.querySelector('video, audio');
+        if (media) {
+            if (command === 'play_pause') {
+                if (media.paused) media.play().catch(() => {}); else media.pause();
+            } else if (command === 'seek_back') {
+                media.currentTime = Math.max(0, (media.currentTime || 0) - 10);
+            } else if (command === 'seek_fwd') {
+                media.currentTime = Math.min(media.duration || 99999, (media.currentTime || 0) + 10);
+            } else if (command === 'mute') {
+                media.muted = !media.muted;
+            } else if (command === 'vol_up') {
+                media.volume = Math.min(1, (media.volume || 0.8) + 0.1);
+            } else if (command === 'vol_down') {
+                media.volume = Math.max(0, (media.volume || 0.8) - 0.1);
+            }
+            if (OmniOS.ContinuumIsland) {
+                OmniOS.ContinuumIsland.setPlaying(!media.paused, media.paused ? 'Paused' : 'Playing Media');
+            }
+        }
+        const activeWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
+        if (activeWin) {
+            if (command === 'prev_slide') activeWin.querySelector('[data-curl-action="prev"]')?.click();
+            if (command === 'next_slide') activeWin.querySelector('[data-curl-action="next"]')?.click();
+        }
+    },
+
+    getRawTopTargetAtCursor() {
+        const stack = document.elementsFromPoint ? document.elementsFromPoint(this.cursorX, this.cursorY) : [document.elementFromPoint(this.cursorX, this.cursorY)];
+        return stack.find(node =>
+            node &&
+            node.id !== 'omnios-touch-plane' &&
+            node.id !== 'omnios-virtual-cursor' &&
+            node.id !== 'omnios-global-laser' &&
+            !(node.closest && node.closest('#omnios-virtual-cursor'))
+        ) || document.body;
+    },
+
     getTargetAtCursor() {
-        let el = document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
+        let el = this.getRawTopTargetAtCursor();
         if (el && el.tagName === 'IFRAME') {
             try {
                 const rect = el.getBoundingClientRect();
@@ -393,7 +465,7 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     dispatchSyntheticPointerDown(client) {
-        const rawTarget = document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
+        const rawTarget = this.getRawTopTargetAtCursor();
         const target = this.getTargetAtCursor();
         if (!target) return;
 
@@ -405,16 +477,32 @@ OmniOS.RemoteInputSynthesizer = {
             const winId = this.resolveWinId(winEl);
             if (winId) {
                 client.focusWindow(winId);
-                if (resizeHandle && !rawTarget.closest('.win-controls')) {
-                    const dir = resizeHandle.getAttribute('data-dir') || 'se';
+                let detectedDir = resizeHandle ? (resizeHandle.getAttribute('data-dir') || 'se') : '';
+                if (!detectedDir && !winEl.classList.contains('maximized') && !rawTarget.closest('.win-controls')) {
+                    const wr = winEl.getBoundingClientRect();
+                    const edge = 12;
+                    const nearN = Math.abs(this.cursorY - wr.top) <= edge;
+                    const nearS = Math.abs(wr.bottom - this.cursorY) <= edge;
+                    const nearW = Math.abs(this.cursorX - wr.left) <= edge;
+                    const nearE = Math.abs(wr.right - this.cursorX) <= edge;
+                    if (nearN && nearW) detectedDir = 'nw';
+                    else if (nearN && nearE) detectedDir = 'ne';
+                    else if (nearS && nearW) detectedDir = 'sw';
+                    else if (nearS && nearE) detectedDir = 'se';
+                    else if (nearS) detectedDir = 's';
+                    else if (nearE) detectedDir = 'e';
+                    else if (nearW) detectedDir = 'w';
+                    else if (nearN && this.cursorY <= wr.top + 6) detectedDir = 'n';
+                }
+                if (detectedDir && !rawTarget.closest('.win-controls')) {
                     client.startWindowDrag({
                         clientX: this.cursorX,
                         clientY: this.cursorY,
                         button: 0,
-                        target: resizeHandle,
+                        target: resizeHandle || winEl,
                         preventDefault() {},
                         stopPropagation() {}
-                    }, winId, 'resize', dir);
+                    }, winId, 'resize', detectedDir);
                     return;
                 }
                 if (winHeader && !rawTarget.closest('.win-controls')) {
@@ -431,7 +519,11 @@ OmniOS.RemoteInputSynthesizer = {
             }
         }
 
-        target.dispatchEvent(new PointerEvent('pointerdown', {
+        const clickable = target.closest
+            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .win-btn, .qp-tile, .tb-tray-btn, .top-btn') || target)
+            : target;
+
+        clickable.dispatchEvent(new PointerEvent('pointerdown', {
             bubbles: true,
             cancelable: true,
             clientX: this.cursorX,
@@ -478,12 +570,12 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     performSyntheticClick(client, isRightClick) {
-        const rawTarget = document.elementFromPoint(this.cursorX, this.cursorY) || document.body;
+        const rawTarget = this.getRawTopTargetAtCursor();
         const target = this.getTargetAtCursor();
         if (!target) return;
 
         // Close desktop context menu if left clicking outside it
-        if (!isRightClick && OmniOS.DesktopExtras && !rawTarget.closest('#omnios-context-menu')) {
+        if (!isRightClick && OmniOS.DesktopExtras && !(rawTarget.closest && rawTarget.closest('#omnios-context-menu'))) {
             OmniOS.DesktopExtras.hideContextMenu();
         }
 
@@ -510,43 +602,50 @@ OmniOS.RemoteInputSynthesizer = {
             return;
         }
 
-        const focusable = target.closest ? target.closest('input, textarea, select, [contenteditable="true"], button, a') : null;
-        if (focusable) {
+        const clickable = target.closest
+            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .win-btn, .qp-tile, .tb-tray-btn, .top-btn') || target)
+            : target;
+
+        const focusable = clickable.closest ? clickable.closest('input, textarea, select, [contenteditable="true"], button, a') : null;
+        if (focusable && typeof focusable.focus === 'function') {
             focusable.focus();
             if (focusable.matches && focusable.matches('input, textarea, [contenteditable="true"]')) {
                 this.activeFocusedInput = focusable;
             }
-        } else if (target.matches && target.matches('input, textarea, [contenteditable="true"]')) {
-            target.focus();
-            this.activeFocusedInput = target;
+        } else if (clickable.matches && clickable.matches('input, textarea, [contenteditable="true"]') && typeof clickable.focus === 'function') {
+            clickable.focus();
+            this.activeFocusedInput = clickable;
         }
 
-        target.dispatchEvent(new PointerEvent('pointerdown', {
+        const evOpts = {
             bubbles: true,
             cancelable: true,
+            view: clickable.ownerDocument?.defaultView || window,
             clientX: this.cursorX,
-            clientY: this.cursorY
-        }));
-        target.dispatchEvent(new MouseEvent('mousedown', {
-            bubbles: true,
-            cancelable: true,
-            clientX: this.cursorX,
-            clientY: this.cursorY
-        }));
-        target.dispatchEvent(new PointerEvent('pointerup', {
-            bubbles: true,
-            cancelable: true,
-            clientX: this.cursorX,
-            clientY: this.cursorY
-        }));
-        target.dispatchEvent(new MouseEvent('mouseup', {
-            bubbles: true,
-            cancelable: true,
-            clientX: this.cursorX,
-            clientY: this.cursorY
-        }));
-        if (typeof target.click === 'function') {
-            target.click();
+            clientY: this.cursorY,
+            button: 0
+        };
+        clickable.dispatchEvent(new PointerEvent('pointerdown', evOpts));
+        clickable.dispatchEvent(new MouseEvent('mousedown', evOpts));
+        clickable.dispatchEvent(new PointerEvent('pointerup', evOpts));
+        clickable.dispatchEvent(new MouseEvent('mouseup', evOpts));
+
+        if (typeof clickable.click === 'function') {
+            clickable.click();
+        } else {
+            clickable.dispatchEvent(new MouseEvent('click', evOpts));
+        }
+
+        // Synthesize dblclick if two taps happen within 320ms and 14px
+        const now = performance.now();
+        if (this._lastClickTime && (now - this._lastClickTime) < 320 &&
+            Math.hypot(this.cursorX - (this._lastClickX || 0), this.cursorY - (this._lastClickY || 0)) < 14) {
+            clickable.dispatchEvent(new MouseEvent('dblclick', { ...evOpts, detail: 2 }));
+            this._lastClickTime = 0;
+        } else {
+            this._lastClickTime = now;
+            this._lastClickX = this.cursorX;
+            this._lastClickY = this.cursorY;
         }
     },
 
@@ -780,22 +879,26 @@ OmniOS.AppRenderers = {
 
         container.innerHTML = `
             <div class="pdf-curl-viewer" data-curl-navigable="true">
-                <div class="pdf-curl-toolbar">
+                <div class="pdf-curl-toolbar" style="flex-wrap:wrap;gap:6px;">
+                    <button class="btn-secondary" id="pdf-open-other-${winId}" style="padding:5px 10px; font-size:12px;" title="Open another PDF">📂</button>
                     <button class="btn-secondary" id="pdf-thumb-toggle-${winId}" style="padding:5px 10px; font-size:12px;">Pages</button>
-                    <strong style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px;">${client.escapeHtml(fileName)}</strong>
+                    <strong style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:200px;">${client.escapeHtml(fileName)}</strong>
                     <div style="flex:1;"></div>
-                    <button class="btn-secondary" id="pdf-prev-${winId}" data-curl-action="prev" style="padding:5px 12px; font-size:12px;">◀ Prev</button>
-                    <span id="pdf-page-indicator-${winId}" style="font-size:12px; min-width:85px; text-align:center; font-variant-numeric:tabular-nums;">Page 1 / 1</span>
-                    <button class="btn-secondary" id="pdf-next-${winId}" data-curl-action="next" style="padding:5px 12px; font-size:12px;">Next ▶</button>
-                    <div style="width:1px; height:20px; background:rgba(255,255,255,0.12); margin:0 4px;"></div>
+                    <button class="btn-secondary" id="pdf-prev-${winId}" data-curl-action="prev" style="padding:5px 10px; font-size:12px;">◀</button>
+                    <input id="pdf-page-jump-${winId}" type="number" min="1" value="1" style="width:46px;padding:3px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(0,0,0,0.35);color:#fff;font-size:12px;text-align:center;" title="Jump to page" />
+                    <span id="pdf-page-indicator-${winId}" style="font-size:12px; min-width:34px; font-variant-numeric:tabular-nums; opacity:0.8;">/ 1</span>
+                    <button class="btn-secondary" id="pdf-next-${winId}" data-curl-action="next" style="padding:5px 10px; font-size:12px;">▶</button>
+                    <div style="width:1px; height:20px; background:rgba(255,255,255,0.12); margin:0 2px;"></div>
                     <button class="btn-secondary" id="pdf-zoom-out-${winId}" style="padding:5px 9px; font-size:12px;">−</button>
-                    <span id="pdf-zoom-label-${winId}" style="font-size:11px; min-width:42px; text-align:center;">100%</span>
+                    <button class="btn-secondary" id="pdf-zoom-label-${winId}" style="padding:5px 8px; font-size:11px; min-width:46px;" title="Reset Zoom">100%</button>
                     <button class="btn-secondary" id="pdf-zoom-in-${winId}" style="padding:5px 9px; font-size:12px;">+</button>
-                    <button class="btn-secondary" id="pdf-laser-${winId}" style="padding:5px 10px; font-size:12px;" title="Toggle Laser Pointer">🔴 Laser</button>
+                    <button class="btn-secondary" id="pdf-rotate-${winId}" style="padding:5px 9px; font-size:12px;" title="Rotate 90°">⟳</button>
+                    <button class="btn-secondary" id="pdf-theme-${winId}" style="padding:5px 9px; font-size:12px;" title="Reading Theme">☀ Day</button>
+                    <button class="btn-secondary" id="pdf-laser-${winId}" style="padding:5px 10px; font-size:12px;" title="Toggle Laser Pointer">🔴</button>
                 </div>
                 <div class="pdf-curl-workspace">
                     <div class="pdf-curl-thumbs" id="pdf-thumbs-${winId}"></div>
-                    <div class="pdf-curl-stage" id="pdf-stage-${winId}">
+                    <div class="pdf-curl-stage" id="pdf-stage-${winId}" tabindex="0">
                         <div class="pdf-book-frame" id="pdf-book-frame-${winId}">
                             <div class="pdf-page-sheet" id="pdf-sheet-current-${winId}">
                                 <img id="pdf-img-current-${winId}" alt="PDF Page" />
@@ -813,6 +916,13 @@ OmniOS.AppRenderers = {
         let pageCount = 1;
         let currentPage = 0;
         let zoomPercent = 100;
+        let rotationDeg = 0;
+        let themeIdx = 0;
+        const pdfThemes = [
+            { cls: '', label: '☀ Day' },
+            { cls: 'pdf-theme-night', label: '🌙 Night' },
+            { cls: 'pdf-theme-sepia', label: '📖 Sepia' }
+        ];
         let isCurling = false;
         let laserActive = false;
 
@@ -829,35 +939,44 @@ OmniOS.AppRenderers = {
         const imgCurrent = container.querySelector(`#pdf-img-current-${winId}`);
         const sheetCurrent = container.querySelector(`#pdf-sheet-current-${winId}`);
         const bookFrame = container.querySelector(`#pdf-book-frame-${winId}`);
+        const stageEl = container.querySelector(`#pdf-stage-${winId}`);
         const indicator = container.querySelector(`#pdf-page-indicator-${winId}`);
+        const pageJumpInput = container.querySelector(`#pdf-page-jump-${winId}`);
         const prevBtn = container.querySelector(`#pdf-prev-${winId}`);
         const nextBtn = container.querySelector(`#pdf-next-${winId}`);
         const thumbsContainer = container.querySelector(`#pdf-thumbs-${winId}`);
         const zoomLabel = container.querySelector(`#pdf-zoom-label-${winId}`);
+        const themeBtn = container.querySelector(`#pdf-theme-${winId}`);
         const laserBtn = container.querySelector(`#pdf-laser-${winId}`);
         const laserDot = container.querySelector(`#pdf-laser-dot-${winId}`);
 
-        const getPageUrl = (pageIdx, scale = 1.6) =>
+        const getPageUrl = (pageIdx, scale = 1.8) =>
             client.withAuth(`/api/files/pdf/page?path=${encodeURIComponent(filePath)}&page=${pageIdx}&scale=${scale}`);
 
         const updateControls = () => {
-            if (indicator) indicator.textContent = `Page ${currentPage + 1} / ${pageCount}`;
+            if (indicator) indicator.textContent = `/ ${pageCount}`;
+            if (pageJumpInput) {
+                pageJumpInput.max = String(pageCount);
+                pageJumpInput.value = String(currentPage + 1);
+            }
             if (prevBtn) prevBtn.disabled = currentPage <= 0;
             if (nextBtn) nextBtn.disabled = currentPage >= pageCount - 1;
             if (zoomLabel) zoomLabel.textContent = `${zoomPercent}%`;
             if (bookFrame) {
-                bookFrame.style.transform = `scale(${zoomPercent / 100})`;
+                bookFrame.style.transform = `scale(${zoomPercent / 100}) rotate(${rotationDeg}deg)`;
                 bookFrame.style.transformOrigin = 'center center';
             }
             thumbsContainer?.querySelectorAll('.pdf-thumb-item').forEach((el, idx) => {
-                el.classList.toggle('active', idx === currentPage);
+                const isAct = idx === currentPage;
+                el.classList.toggle('active', isAct);
+                if (isAct) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
             });
         };
 
         const buildThumbnails = () => {
             if (!thumbsContainer) return;
             thumbsContainer.innerHTML = '';
-            const maxThumbs = Math.min(pageCount, 40);
+            const maxThumbs = Math.min(pageCount, 60);
             for (let i = 0; i < maxThumbs; i++) {
                 const item = document.createElement('div');
                 item.className = `pdf-thumb-item ${i === 0 ? 'active' : ''}`;
@@ -883,9 +1002,8 @@ OmniOS.AppRenderers = {
             void sheetCurrent.offsetWidth;
             sheetCurrent.classList.add(animClass);
 
-            // Preload target image and swap halfway through the 3D curl fold
             const preload = new Image();
-            preload.src = getPageUrl(targetPage, 1.6);
+            preload.src = getPageUrl(targetPage, zoomPercent > 130 ? 2.2 : 1.8);
 
             setTimeout(() => {
                 currentPage = targetPage;
@@ -899,13 +1017,26 @@ OmniOS.AppRenderers = {
             }, 690);
         };
 
-        // Load initial page
-        imgCurrent.src = getPageUrl(0, 1.6);
+        imgCurrent.src = getPageUrl(0, 1.8);
         buildThumbnails();
         updateControls();
 
+        container.querySelector(`#pdf-open-other-${winId}`)?.addEventListener('click', () => {
+            this.renderSharedFileSelector(client, winId, container, {
+                title: 'PDF Reader (3D Page-Curl)',
+                subtitle: 'Select a shared PDF document to present with 3D Page-Curl transitions',
+                extensions: ['pdf'],
+                appId: 'pdf'
+            });
+        });
         prevBtn?.addEventListener('click', () => turnToPage(currentPage - 1, 'prev'));
         nextBtn?.addEventListener('click', () => turnToPage(currentPage + 1, 'next'));
+        pageJumpInput?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                const target = Math.max(1, Math.min(pageCount, parseInt(pageJumpInput.value, 10) || 1)) - 1;
+                turnToPage(target, target >= currentPage ? 'next' : 'prev');
+            }
+        });
         container.querySelector(`#pdf-peel-${winId}`)?.addEventListener('click', () => {
             if (currentPage < pageCount - 1) turnToPage(currentPage + 1, 'next');
         });
@@ -915,12 +1046,42 @@ OmniOS.AppRenderers = {
             }
         });
         container.querySelector(`#pdf-zoom-in-${winId}`)?.addEventListener('click', () => {
-            zoomPercent = Math.min(200, zoomPercent + 15);
+            zoomPercent = Math.min(250, zoomPercent + 20);
             updateControls();
         });
         container.querySelector(`#pdf-zoom-out-${winId}`)?.addEventListener('click', () => {
-            zoomPercent = Math.max(70, zoomPercent - 15);
+            zoomPercent = Math.max(60, zoomPercent - 20);
             updateControls();
+        });
+        zoomLabel?.addEventListener('click', () => {
+            zoomPercent = 100;
+            updateControls();
+        });
+        container.querySelector(`#pdf-rotate-${winId}`)?.addEventListener('click', () => {
+            rotationDeg = (rotationDeg + 90) % 360;
+            updateControls();
+        });
+        themeBtn?.addEventListener('click', () => {
+            sheetCurrent.classList.remove('pdf-theme-night', 'pdf-theme-sepia');
+            themeIdx = (themeIdx + 1) % pdfThemes.length;
+            if (pdfThemes[themeIdx].cls) sheetCurrent.classList.add(pdfThemes[themeIdx].cls);
+            themeBtn.textContent = pdfThemes[themeIdx].label;
+        });
+        stageEl?.addEventListener('wheel', (e) => {
+            if (e.ctrlKey) {
+                e.preventDefault();
+                zoomPercent = Math.max(60, Math.min(250, zoomPercent + (e.deltaY < 0 ? 15 : -15)));
+                updateControls();
+            }
+        }, { passive: false });
+        stageEl?.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+                e.preventDefault();
+                turnToPage(currentPage + 1, 'next');
+            } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+                e.preventDefault();
+                turnToPage(currentPage - 1, 'prev');
+            }
         });
         laserBtn?.addEventListener('click', () => {
             laserActive = !laserActive;
@@ -1562,10 +1723,11 @@ OmniOS.DesktopExtras = {
 
         menu.innerHTML = `
             <div class="ctx-item" data-act="launcher">🚀 Open App Launcher</div>
-            <div class="ctx-item" data-act="upload">⬆️ Upload File to Host Device...</div>
+            <div class="ctx-item" data-act="host-connect">📡 Host Connect (Upload &amp; Clipboard)</div>
             <div class="ctx-item" data-act="files">📁 Open Host File Manager</div>
             <div class="ctx-item" data-act="browser">🌐 Open Cast Web Browser</div>
             <div class="ctx-divider"></div>
+            <div class="ctx-item" data-act="mission">🗂️ Mission Control &amp; Workspaces</div>
             <div class="ctx-item" data-act="tile">🪟 Tile Windows Side-by-Side (DeX Split)</div>
             <div class="ctx-item" data-act="toggle-icons">${showIcons ? '🙈 Hide Homepage Icons' : '🖥️ Show Homepage Icons'}</div>
             <div class="ctx-item" data-act="toggle-night">${nightLight ? '☀️ Disable Eye Comfort Shield' : '🌙 Enable Eye Comfort Shield'}</div>
@@ -1578,8 +1740,8 @@ OmniOS.DesktopExtras = {
         `;
 
         menu.classList.remove('hidden');
-        const menuW = 248;
-        const menuH = 380;
+        const menuW = 256;
+        const menuH = 410;
         const left = Math.min(x, window.innerWidth - menuW - 12);
         const top = Math.min(y, window.innerHeight - menuH - 12);
         menu.style.left = `${Math.max(8, left)}px`;
@@ -1590,13 +1752,15 @@ OmniOS.DesktopExtras = {
                 const act = item.getAttribute('data-act');
                 this.hideContextMenu();
                 if (act === 'launcher') {
-                    document.getElementById('os-start-menu')?.classList.toggle('hidden');
-                } else if (act === 'upload') {
-                    this.triggerFileUploadDialog('');
+                    document.getElementById('launcher-overlay')?.classList.toggle('hidden');
+                } else if (act === 'host-connect') {
+                    client.openApp('host_connect');
                 } else if (act === 'files') {
                     client.openApp('files');
                 } else if (act === 'browser') {
                     client.openApp('browser');
+                } else if (act === 'mission') {
+                    OmniOS.Workspaces?.toggleMissionControl();
                 } else if (act === 'tile') {
                     this.tileOpenWindowsSideBySide();
                 } else if (act === 'toggle-icons') {
@@ -1635,7 +1799,269 @@ OmniOS.DesktopExtras = {
     }
 };
 
+/* ==========================================================================
+   Continuum Dynamic Island (Top-Center Live Activity & Workspace Capsule)
+   ========================================================================== */
+OmniOS.ContinuumIsland = {
+    resetTimer: null,
+    isExpanded: false,
+
+    init() {
+        const island = document.getElementById('omnios-dynamic-island');
+        if (!island) return;
+
+        const compactRow = document.getElementById('di-compact-row');
+        const expandedPanel = document.getElementById('di-expanded-panel');
+        const hostConnectBtn = document.getElementById('di-host-connect-btn');
+        const missionBtn = document.getElementById('di-mission-btn');
+
+        hostConnectBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            window.omniClient?.openApp('host_connect');
+        });
+
+        compactRow?.addEventListener('click', () => {
+            this.isExpanded = !this.isExpanded;
+            island.classList.toggle('expanded', this.isExpanded);
+            expandedPanel?.classList.toggle('hidden', !this.isExpanded);
+        });
+
+        island.querySelectorAll('.di-ws-btn[data-ws]').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const ws = Number(btn.getAttribute('data-ws') || 1);
+                OmniOS.Workspaces?.switchTo(ws);
+            });
+        });
+
+        missionBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.collapse();
+            OmniOS.Workspaces?.toggleMissionControl();
+        });
+
+        document.addEventListener('click', (e) => {
+            if (this.isExpanded && !island.contains(e.target)) {
+                this.collapse();
+            }
+        });
+    },
+
+    collapse() {
+        const island = document.getElementById('omnios-dynamic-island');
+        const expandedPanel = document.getElementById('di-expanded-panel');
+        this.isExpanded = false;
+        island?.classList.remove('expanded');
+        expandedPanel?.classList.add('hidden');
+    },
+
+    showActivity(text, isBusy = false, autoResetMs = 4000) {
+        const label = document.getElementById('di-activity-text');
+        const dot = document.getElementById('di-status-dot');
+        if (label) label.textContent = text;
+        if (dot) dot.classList.toggle('busy', Boolean(isBusy));
+        clearTimeout(this.resetTimer);
+        if (autoResetMs > 0) {
+            this.resetTimer = setTimeout(() => {
+                if (label) label.textContent = 'Continuum Ready';
+                if (dot) dot.classList.remove('busy');
+            }, autoResetMs);
+        }
+    },
+
+    setPlaying(playing, labelText = 'Playing Media') {
+        const wave = document.getElementById('di-waveform');
+        if (wave) wave.classList.toggle('hidden', !playing);
+        this.showActivity(playing ? labelText : 'Continuum Ready', playing, playing ? 0 : 2000);
+    },
+
+    showProgress(title, pct) {
+        const island = document.getElementById('omnios-dynamic-island');
+        const expandedPanel = document.getElementById('di-expanded-panel');
+        const row = document.getElementById('di-progress-row');
+        const titleEl = document.getElementById('di-progress-title');
+        const pctEl = document.getElementById('di-progress-pct');
+        const fillEl = document.getElementById('di-progress-fill');
+
+        if (!island || !row) return;
+        const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+        island.classList.add('expanded');
+        expandedPanel?.classList.remove('hidden');
+        row.classList.remove('hidden');
+        this.isExpanded = true;
+        if (titleEl) titleEl.textContent = title;
+        if (pctEl) pctEl.textContent = `${clamped}%`;
+        if (fillEl) fillEl.style.width = `${clamped}%`;
+        this.showActivity(`${title} (${clamped}%)`, clamped < 100, clamped >= 100 ? 2500 : 0);
+
+        if (clamped >= 100) {
+            setTimeout(() => {
+                row.classList.add('hidden');
+                this.collapse();
+            }, 1800);
+        }
+    }
+};
+
+/* ==========================================================================
+   Multi-Workspace Virtual Desktops & Mission Control Grid
+   ========================================================================== */
+OmniOS.Workspaces = {
+    activeWorkspace: 1,
+    windowWorkspaceMap: new Map(),
+
+    init() {
+        const mcOverlay = document.getElementById('omnios-mission-control');
+        const closeBtn = document.getElementById('mc-close-btn');
+        const recentsBtn = document.getElementById('dex-nav-recents');
+
+        closeBtn?.addEventListener('click', () => this.closeMissionControl());
+        mcOverlay?.querySelectorAll('.mc-ws-tab').forEach(btn => {
+            btn.addEventListener('click', () => {
+                this.switchTo(Number(btn.getAttribute('data-ws') || 1));
+                this.renderMissionControlGrid();
+            });
+        });
+
+        recentsBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.toggleMissionControl();
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && mcOverlay && !mcOverlay.classList.contains('hidden')) {
+                this.closeMissionControl();
+            }
+        });
+    },
+
+    getWorkspaceForWindow(winId, appId) {
+        if (this.windowWorkspaceMap.has(winId)) return this.windowWorkspaceMap.get(winId);
+        let defaultWs = this.activeWorkspace;
+        if (appId === 'browser') defaultWs = this.activeWorkspace === 1 ? 1 : 2;
+        if (appId === 'syncplay' || appId === 'video' || appId === 'music') defaultWs = this.activeWorkspace;
+        this.windowWorkspaceMap.set(winId, defaultWs);
+        return defaultWs;
+    },
+
+    switchTo(wsIndex) {
+        const target = Math.max(1, Math.min(3, Number(wsIndex) || 1));
+        this.activeWorkspace = target;
+        const names = { 1: 'Desktop 1', 2: 'Desktop 2', 3: 'Desktop 3' };
+
+        const label = document.getElementById('di-workspace-label');
+        if (label) label.textContent = names[target];
+
+        document.querySelectorAll('.di-ws-btn[data-ws]').forEach(btn => {
+            btn.classList.toggle('active', Number(btn.getAttribute('data-ws')) === target);
+        });
+        document.querySelectorAll('.mc-ws-tab[data-ws]').forEach(btn => {
+            btn.classList.toggle('active', Number(btn.getAttribute('data-ws')) === target);
+        });
+
+        this.applyWorkspaceVisibility();
+        OmniOS.ContinuumIsland?.showActivity(`Switched to ${names[target]}`, false, 2000);
+    },
+
+    applyWorkspaceVisibility() {
+        const client = window.omniClient;
+        if (!client || !client.serverState) return;
+        const wins = client.serverState.windows || {};
+        Object.values(wins).forEach(w => {
+            const ws = this.getWorkspaceForWindow(w.id, w.appId);
+            const el = document.getElementById(`win-${w.id}`);
+            if (el) {
+                el.classList.toggle('workspace-hidden', ws !== this.activeWorkspace);
+            }
+        });
+    },
+
+    toggleMissionControl() {
+        const overlay = document.getElementById('omnios-mission-control');
+        if (!overlay) return;
+        const willOpen = overlay.classList.contains('hidden');
+        if (willOpen) {
+            overlay.classList.remove('hidden');
+            this.renderMissionControlGrid();
+        } else {
+            this.closeMissionControl();
+        }
+    },
+
+    closeMissionControl() {
+        document.getElementById('omnios-mission-control')?.classList.add('hidden');
+    },
+
+    renderMissionControlGrid() {
+        const grid = document.getElementById('mc-windows-grid');
+        const client = window.omniClient;
+        if (!grid || !client) return;
+
+        const allWins = Object.values(client.serverState.windows || {});
+        if (allWins.length === 0) {
+            grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:48px;color:#94A3B8;font-size:0.95rem;">No open windows yet. Launch an app from the dock or Host Connect.</div>`;
+            return;
+        }
+
+        grid.innerHTML = allWins.map(w => {
+            const ws = this.getWorkspaceForWindow(w.id, w.appId);
+            const iconSvg = client.getAppIconSvg(w.appId, 28);
+            return `
+                <div class="mc-win-card" data-win-id="${client.escapeAttr(w.id)}" data-ws="${ws}">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                            ${iconSvg}
+                            <div style="font-weight:700;font-size:0.86rem;color:#F8FAFC;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${client.escapeHtml(w.title || w.appId)}</div>
+                        </div>
+                        <span style="font-size:0.7rem;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,0.2);color:#38BDF8;font-weight:700;">Desktop ${ws}</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+                        <button class="os-btn small mc-move-ws" data-win="${client.escapeAttr(w.id)}" data-target="1">D1</button>
+                        <button class="os-btn small mc-move-ws" data-win="${client.escapeAttr(w.id)}" data-target="2">D2</button>
+                        <button class="os-btn small mc-move-ws" data-win="${client.escapeAttr(w.id)}" data-target="3">D3</button>
+                        <span style="flex:1;"></span>
+                        ${w.closable !== false ? `<button class="os-btn small danger mc-close-win" data-win="${client.escapeAttr(w.id)}">Close</button>` : ''}
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        grid.querySelectorAll('.mc-win-card').forEach(card => {
+            card.addEventListener('click', (e) => {
+                if (e.target.closest('button')) return;
+                const wid = card.getAttribute('data-win-id');
+                const ws = Number(card.getAttribute('data-ws') || 1);
+                this.switchTo(ws);
+                client.focusWindow(wid);
+                this.closeMissionControl();
+            });
+        });
+
+        grid.querySelectorAll('.mc-move-ws').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const wid = btn.getAttribute('data-win');
+                const targetWs = Number(btn.getAttribute('data-target') || 1);
+                this.windowWorkspaceMap.set(wid, targetWs);
+                this.applyWorkspaceVisibility();
+                this.renderMissionControlGrid();
+            });
+        });
+
+        grid.querySelectorAll('.mc-close-win').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const wid = btn.getAttribute('data-win');
+                client.closeWindow(wid);
+                setTimeout(() => this.renderMissionControlGrid(), 120);
+            });
+        });
+    }
+};
+
 document.addEventListener('DOMContentLoaded', () => {
     OmniOS.BootController.init();
     OmniOS.DesktopExtras.init();
+    OmniOS.ContinuumIsland.init();
+    OmniOS.Workspaces.init();
 });

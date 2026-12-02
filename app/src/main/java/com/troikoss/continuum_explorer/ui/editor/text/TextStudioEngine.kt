@@ -138,8 +138,10 @@ fun MarkorTextEngine(
         }
     }
 
-    val syntaxHighlighter = remember(stateController.formatType) {
-        SyntaxHighlighter(stateController.formatType)
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val isDarkSurface = (surfaceColor.red * 0.299f + surfaceColor.green * 0.587f + surfaceColor.blue * 0.114f) < 0.5f
+    val syntaxHighlighter = remember(stateController.formatType, isDarkSurface) {
+        SyntaxHighlighter(stateController.formatType, isDarkSurface)
     }
 
     var showPathInfoDialog by remember { mutableStateOf(false) }
@@ -316,6 +318,12 @@ fun MarkorTextEngine(
                 isSearchActive = stateController.isSearchActive,
                 onToggleFormatDock = { isFormatDockVisible = !isFormatDockVisible },
                 isFormatDockVisible = isFormatDockVisible,
+                onCastToOmniOS = file.fileRef?.let { target ->
+                    {
+                        com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.castFileFromHostExplorer(target)
+                        Toast.makeText(context, "Cast ${target.name} to OmniOS", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onCloseEditor = onExitEditor
             )
 

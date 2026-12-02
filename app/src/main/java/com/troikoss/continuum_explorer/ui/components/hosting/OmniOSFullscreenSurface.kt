@@ -94,7 +94,7 @@ fun OmniOSFullscreenSurface(
     var isLoading by remember(url) { mutableStateOf(true) }
     var loadError by remember(url) { mutableStateOf<String?>(null) }
     var startupRetryCount by remember(url) { mutableStateOf(0) }
-    var controlsExpanded by remember { mutableStateOf(true) }
+    var controlsExpanded by remember { mutableStateOf(false) }
     val isLocalLoopback = remember(url) { url.contains("127.0.0.1") || url.contains("localhost") }
 
     BackHandler(enabled = true) {
@@ -107,7 +107,10 @@ fun OmniOSFullscreenSurface(
     }
 
     DisposableEffect(Unit) {
+        val wasTabHidden = SettingsManager.isFullScreenTabBarHidden.value
+        SettingsManager.setFullScreenTabBarHidden(true)
         onDispose {
+            SettingsManager.setFullScreenTabBarHidden(wasTabHidden)
             try {
                 webViewRef?.stopLoading()
                 webViewRef?.destroy()
@@ -138,7 +141,8 @@ fun OmniOSFullscreenSurface(
                         domStorageEnabled = true
                         mediaPlaybackRequiresUserGesture = false
                         useWideViewPort = true
-                        loadWithOverviewMode = true
+                        loadWithOverviewMode = false
+                        textZoom = 100
                         builtInZoomControls = false
                         displayZoomControls = false
                         setSupportZoom(false)

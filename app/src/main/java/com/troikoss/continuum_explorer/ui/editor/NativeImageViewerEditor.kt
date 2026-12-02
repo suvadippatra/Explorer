@@ -111,16 +111,39 @@ fun NativeImageViewerEditor(
     var exifInfo by remember(file) { mutableStateOf<ExifInfo?>(null) }
     var isLoadingImage by remember(file) { mutableStateOf(true) }
 
-    // Load Base Image & EXIF
+    // Load Base Image & EXIF with safe downsampling (prevents OOM & canvas brush lag on 50MP camera images)
     LaunchedEffect(file) {
         isLoadingImage = true
         withContext(Dispatchers.IO) {
             try {
+                val maxDimension = 2560
                 if (fileRef != null && fileRef.exists()) {
-                    baseBitmap = BitmapFactory.decodeFile(fileRef.absolutePath)
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(fileRef.absolutePath, boundsOpts)
+                    var sampleSize = 1
+                    while (boundsOpts.outWidth / sampleSize > maxDimension || boundsOpts.outHeight / sampleSize > maxDimension) {
+                        sampleSize *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    baseBitmap = BitmapFactory.decodeFile(fileRef.absolutePath, decodeOpts)
                 } else if (uri != null) {
+                    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     context.contentResolver.openInputStream(uri)?.use { stream ->
-                        baseBitmap = BitmapFactory.decodeStream(stream)
+                        BitmapFactory.decodeStream(stream, null, boundsOpts)
+                    }
+                    var sampleSize = 1
+                    while (boundsOpts.outWidth / sampleSize > maxDimension || boundsOpts.outHeight / sampleSize > maxDimension) {
+                        sampleSize *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        baseBitmap = BitmapFactory.decodeStream(stream, null, decodeOpts)
                     }
                 }
                 if (uri != null) {
@@ -138,14 +161,6 @@ fun NativeImageViewerEditor(
     val fileSizeFormatted = remember(file, baseBitmap) {
         val len = fileRef?.length() ?: 0L
         if (len > 0) Formatter.formatFileSize(context, len) else "Unknown Size"
-    }
-
-    // Initialize dimensions in state controller when bitmap loads
-    LaunchedEffect(baseBitmap) {
-        baseBitmap?.let { bmp ->
-            photoState.targetWidthInput = bmp.width.toString()
-            photoState.targetHeightInput = bmp.height.toString()
-        }
     }
 
     // View Mode Actions
@@ -179,136 +194,6 @@ fun NativeImageViewerEditor(
         }
     }
 
-    // Execute Image Save
-    fun executeSaveImage(saveAsNew: Boolean, customFileName: String, qualityPercent: Float) {
-        coroutineScope.launch(Dispatchers.IO) {
-            try {
-                val original = baseBitmap ?: return@launch
-
-                // 1. Rotation & Flip
-                val matrix = Matrix()
-                if (photoState.rotationAngle != 0) matrix.postRotate(photoState.rotationAngle.toFloat())
-                if (photoState.isFlipHorizontal || photoState.isFlipVertical) {
-                    matrix.postScale(if (photoState.isFlipHorizontal) -1f else 1f, if (photoState.isFlipVertical) -1f else 1f)
-                }
-                var processedBmp = Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-
-                // 2. Filter
-                processedBmp = PhotoFilterHelper.applyFilter(processedBmp, photoState.activeFilter)
-
-                // 3. Render Canvas Strokes, Text, Stickers
-                val finalCanvas = AndroidCanvas(processedBmp)
-
-                photoState.strokes.forEach { stroke ->
-                    val p = AndroidPaint().apply {
-                        color = stroke.color.toArgb()
-                        strokeWidth = stroke.strokeWidth
-                        style = AndroidPaint.Style.STROKE
-                        strokeCap = AndroidPaint.Cap.ROUND
-                        strokeJoin = AndroidPaint.Join.ROUND
-                        isAntiAlias = true
-                        if (stroke.isEraser) {
-                            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
-                        }
-                    }
-
-                    when (stroke.shapeType) {
-                        ShapeType.FREEHAND -> finalCanvas.drawPath(stroke.path.asAndroidPath(), p)
-                        ShapeType.LINE -> finalCanvas.drawLine(stroke.startPoint.x, stroke.startPoint.y, stroke.endPoint.x, stroke.endPoint.y, p)
-                        ShapeType.RECTANGLE -> finalCanvas.drawRect(stroke.startPoint.x, stroke.startPoint.y, stroke.endPoint.x, stroke.endPoint.y, p)
-                        ShapeType.CIRCLE -> {
-                            val rx = Math.abs(stroke.endPoint.x - stroke.startPoint.x) / 2f
-                            val ry = Math.abs(stroke.endPoint.y - stroke.startPoint.y) / 2f
-                            val cx = (stroke.startPoint.x + stroke.endPoint.x) / 2f
-                            val cy = (stroke.startPoint.y + stroke.endPoint.y) / 2f
-                            finalCanvas.drawOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), p)
-                        }
-                        ShapeType.ARROW -> finalCanvas.drawLine(stroke.startPoint.x, stroke.startPoint.y, stroke.endPoint.x, stroke.endPoint.y, p)
-                    }
-                }
-
-                // Draw Text Overlays
-                photoState.textOverlays.forEach { txt ->
-                    val textPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                        color = txt.color.toArgb()
-                        textSize = txt.fontSize * 1.5f
-                        isFakeBoldText = true
-                    }
-                    if (txt.backgroundColor != Color.Transparent) {
-                        val bgPaint = AndroidPaint().apply { color = txt.backgroundColor.toArgb() }
-                        val bounds = android.graphics.Rect()
-                        textPaint.getTextBounds(txt.text, 0, txt.text.length, bounds)
-                        finalCanvas.drawRect(
-                            txt.position.x - 8f,
-                            txt.position.y - bounds.height() - 8f,
-                            txt.position.x + bounds.width() + 8f,
-                            txt.position.y + 8f,
-                            bgPaint
-                        )
-                    }
-                    finalCanvas.drawText(txt.text, txt.position.x, txt.position.y, textPaint)
-                }
-
-                // Draw Stickers
-                photoState.stickerOverlays.forEach { stk ->
-                    val stkPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                        textSize = 48f * stk.scale
-                    }
-                    finalCanvas.drawText(stk.emojiOrSticker, stk.position.x, stk.position.y, stkPaint)
-                }
-
-                // 4. Watermark
-                if (photoState.watermarkText.isNotBlank()) {
-                    processedBmp = AdvancedFileEditingFactory.applyWatermarkOverlay(
-                        source = processedBmp,
-                        watermarkText = photoState.watermarkText,
-                        watermarkImage = null,
-                        opacityPercent = photoState.watermarkOpacity.toInt(),
-                        position = photoState.watermarkPosition
-                    )
-                }
-
-                // 5. Resize & Compress
-                val targetW = photoState.targetWidthInput.toIntOrNull() ?: processedBmp.width
-                val targetH = photoState.targetHeightInput.toIntOrNull() ?: processedBmp.height
-
-                val compressedBytes = AdvancedFileEditingFactory.compressAndResizeImage(
-                    source = processedBmp,
-                    targetWidth = targetW,
-                    targetHeight = targetH,
-                    qualityPercent = qualityPercent.toInt()
-                )
-
-                // Save to file destination
-                val parentDir = file.fileRef?.parentFile ?: Environment.getExternalStorageDirectory()
-                val targetFileName = if (customFileName.isNotBlank()) {
-                    customFileName
-                } else if (saveAsNew) {
-                    val nameNoExt = file.name.substringBeforeLast('.')
-                    val ext = file.name.substringAfterLast('.', "jpg")
-                    "${nameNoExt}_edited.$ext"
-                } else {
-                    file.name
-                }
-
-                val finalFile = File(parentDir, targetFileName)
-                FileOutputStream(finalFile).use { out -> out.write(compressedBytes) }
-
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Saved image: ${finalFile.name}", Toast.LENGTH_SHORT).show()
-                    showSaveDialog = false
-                    isEditMode = false
-                    appState.viewingFile = finalFile.toUniversal()
-                    appState.refresh()
-                    GlobalEvents.triggerRefresh()
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Save failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
 
     Box(
         modifier = modifier
@@ -390,6 +275,12 @@ fun NativeImageViewerEditor(
                     onMove = { showMovePicker = true },
                     onCopy = { showCopyPicker = true },
                     onOpenExternal = { openExternal() },
+                    onCastToOmniOS = fileRef?.let { target ->
+                        {
+                            com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.castFileFromHostExplorer(target)
+                            Toast.makeText(context, "Cast ${target.name} to OmniOS", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -450,64 +341,6 @@ fun NativeImageViewerEditor(
                 TextButton(onClick = { showExifDialog = false }) { Text("Close") }
             },
             shape = RoundedCornerShape(16.dp)
-        )
-    }
-
-    // Add Text Overlay Dialog
-    if (showAddTextDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddTextDialog = false },
-            title = { Text("Add Text Overlay", fontWeight = FontWeight.Bold) },
-            text = {
-                TextField(
-                    value = newOverlayText,
-                    onValueChange = { newOverlayText = it },
-                    label = { Text("Overlay Text") },
-                    placeholder = { Text("Type caption or watermark...") },
-                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                    trailingIcon = {
-                        if (newOverlayText.isNotEmpty()) {
-                            IconButton(onClick = { newOverlayText = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (newOverlayText.isNotBlank()) {
-                            photoState.textOverlays.add(TextOverlayItem(text = newOverlayText))
-                            newOverlayText = ""
-                        }
-                        showAddTextDialog = false
-                    }
-                ) { Text("Add") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddTextDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    // Save Image Dialog
-    if (showSaveDialog) {
-        PhotoSaveDialog(
-            originalFileName = file.name,
-            onDismiss = { showSaveDialog = false },
-            onConfirmSave = { saveAsNew, customName, quality ->
-                executeSaveImage(saveAsNew, customName, quality)
-            }
         )
     }
 

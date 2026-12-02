@@ -311,6 +311,63 @@ fun PropertiesContent(onClose: () -> Unit) {
                 if (extraRes != null) PropertyRow(stringResource(R.string.prop_resolution), extraRes!!)
                 if (extraDur != null) PropertyRow(stringResource(R.string.prop_duration), extraDur!!)
             }
+
+            if (!file.isDirectory && file.fileRef != null) {
+                val localFile = file.fileRef!!
+                var isComputingHashes by remember { mutableStateOf(false) }
+                var md5Hash by remember { mutableStateOf<String?>(null) }
+                var sha256Hash by remember { mutableStateOf<String?>(null) }
+                val hashScope = rememberCoroutineScope()
+
+                Spacer(modifier = Modifier.height(10.dp))
+                if (md5Hash == null && sha256Hash == null) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = {
+                            if (!isComputingHashes) {
+                                isComputingHashes = true
+                                hashScope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        val md5 = java.security.MessageDigest.getInstance("MD5")
+                                        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+                                        localFile.inputStream().buffered().use { input ->
+                                            val buffer = ByteArray(16384)
+                                            var read: Int
+                                            while (input.read(buffer).also { read = it } != -1) {
+                                                md5.update(buffer, 0, read)
+                                                sha256.update(buffer, 0, read)
+                                            }
+                                        }
+                                        val md5Hex = md5.digest().joinToString("") { "%02x".format(it) }
+                                        val shaHex = sha256.digest().joinToString("") { "%02x".format(it) }
+                                        withContext(Dispatchers.Main) {
+                                            md5Hash = md5Hex
+                                            sha256Hash = shaHex
+                                            isComputingHashes = false
+                                        }
+                                    }.onFailure {
+                                        withContext(Dispatchers.Main) {
+                                            md5Hash = "Unable to compute"
+                                            isComputingHashes = false
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !isComputingHashes
+                    ) {
+                        if (isComputingHashes) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Computing MD5 & SHA-256...")
+                        } else {
+                            Text("Compute MD5 & SHA-256 Checksum")
+                        }
+                    }
+                } else {
+                    if (md5Hash != null) PropertyRow("MD5", md5Hash!!)
+                    if (sha256Hash != null) PropertyRow("SHA-256", sha256Hash!!)
+                }
+            }
         } else {
             // Multiple files
             var totalSize by remember { mutableStateOf<Long?>(null) }

@@ -231,7 +231,7 @@ fun HtmlFullPagePreview(
     @Composable
     fun RenderSourceCodePane(modifier: Modifier = Modifier) {
         val highlighted = remember(rawHtml, fileName) {
-            SyntaxHighlighter.highlightText(rawHtml, FormatRegistry.detectFormat(fileName))
+            SyntaxHighlighter.highlightText(rawHtml, FormatRegistry.detectFormat(fileName), isDarkTheme = true)
         }
         SelectionContainer {
             Column(
@@ -464,8 +464,10 @@ fun TextFullPageView(
                 )
             }
             else -> {
-                val highlighted = remember(textContent, formatType) {
-                    SyntaxHighlighter.highlightText(textContent ?: "", formatType)
+                val surfaceColor = MaterialTheme.colorScheme.surface
+                val isDarkSurface = (surfaceColor.red * 0.299f + surfaceColor.green * 0.587f + surfaceColor.blue * 0.114f) < 0.5f
+                val highlighted = remember(textContent, formatType, isDarkSurface) {
+                    SyntaxHighlighter.highlightText(textContent ?: "", formatType, isDarkSurface)
                 }
                 SelectionContainer {
                     Column(

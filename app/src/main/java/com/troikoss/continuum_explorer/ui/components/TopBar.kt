@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -198,12 +199,16 @@ fun TopBar(
     ) {
         Row (modifier = Modifier.padding(horizontal = 8.dp), verticalAlignment = CenterVertically) {
             val isWideCollapsed by SettingsManager.isWideSidebarCollapsed
-            val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
-            if ((appState.getScreenSize() == ScreenSize.SMALL || isWideCollapsed) && isFullScreenTabHidden) {
-                IconButton(onClick = onMenuClick, modifier = Modifier.size(34.dp.scaled(uiScale))) {
+            val isMobile = appState.getScreenSize() == ScreenSize.SMALL
+            val isSidebarOpen = !isMobile && !isWideCollapsed
+            IconButton(onClick = onMenuClick, modifier = Modifier.size(34.dp.scaled(uiScale))) {
+                androidx.compose.animation.Crossfade(
+                    targetState = isSidebarOpen,
+                    label = "UnifiedSidebarToggleIcon"
+                ) { open ->
                     Icon(
-                        imageVector = Icons.Default.Menu,
-                        contentDescription = if (isWideCollapsed) "Expand Navigation Sidebar" else stringResource(R.string.menu),
+                        imageVector = if (open) androidx.compose.material.icons.Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
+                        contentDescription = if (open) "Collapse Navigation Sidebar" else "Expand Navigation Sidebar",
                         modifier = Modifier.size(19.dp.scaled(uiScale))
                     )
                 }

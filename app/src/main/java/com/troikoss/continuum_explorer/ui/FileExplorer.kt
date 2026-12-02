@@ -666,11 +666,11 @@ private fun ExplorerShell(
         !isWideSidebarCollapsed &&
         !appState.isVideoFullScreen
 
+    val maxExpandedSidebarWidth = if (screenSize == ScreenSize.MEDIUM) 248.dp else 310.dp
     val targetSidebarWidth = if (isSidebarCompressedToRail) {
         56.dp.scaled(uiScale)
     } else {
-        val maxExpandedWidth = if (screenSize == ScreenSize.MEDIUM) 216.dp else 310.dp
-        navPaneWidth.coerceIn(188.dp, maxExpandedWidth).scaled(uiScale)
+        navPaneWidth.coerceIn(188.dp, maxExpandedSidebarWidth).scaled(uiScale)
     }
     val animatedSidebarWidth by animateDpAsState(
         targetValue = targetSidebarWidth,
@@ -728,9 +728,8 @@ private fun ExplorerShell(
                     VerticalResizeHandle(
                         showDivider = false,
                         onResize = { delta ->
-                            val maxAllowed = if (screenSize == ScreenSize.MEDIUM) 240.dp else 310.dp
                             appState.appConfigs.navPaneWidth =
-                                (appState.appConfigs.navPaneWidth + delta).coerceIn(188.dp, maxAllowed)
+                                (appState.appConfigs.navPaneWidth + delta).coerceIn(188.dp, maxExpandedSidebarWidth)
                             appState.appConfigs.savePaneWidths()
                         }
                     )
@@ -752,7 +751,7 @@ private fun ExplorerShell(
                     onAddTab = onAddTab,
                     onCloseTab = onCloseTab,
                     onMenuClick = onMenuClick,
-                    showSidebarExpandButton = isMobileScreen || !showPermanentSidebar,
+                    showSidebarExpandButton = isSpecialPageOrEditor && (isMobileScreen || !showPermanentSidebar),
                     appState = appState
                 )
             }

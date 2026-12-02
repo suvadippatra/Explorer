@@ -1,5 +1,7 @@
 package com.troikoss.continuum_explorer.ui.editor.pdf
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -13,6 +15,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.util.LruCache
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +31,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
@@ -50,15 +56,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.troikoss.continuum_explorer.model.UniversalFile
+import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
 import com.troikoss.continuum_explorer.ui.components.suite.SingleRowCommandBar
 import com.troikoss.continuum_explorer.ui.components.suite.TonalSearchPill
 import com.troikoss.continuum_explorer.utils.FileExplorerState
@@ -122,9 +129,17 @@ fun PdfViewerEngine(
     var layoutMode by remember { mutableStateOf(PdfLayoutMode.VERTICAL_CONTINUOUS) }
     var readingTheme by remember { mutableStateOf(PdfReadingTheme.NORMAL) }
     var showThumbnailBar by remember { mutableStateOf(true) }
+    var showScrubberBar by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var showJumpPageDialog by remember { mutableStateOf(false) }
     var jumpPageInput by remember { mutableStateOf("1") }
+    var showBookmarksMenu by remember { mutableStateOf(false) }
+    val bookmarkedPages = remember(file) { mutableStateListOf<Int>() }
+
+    // Page text extraction modal state
+    var showTextExtractDialog by remember { mutableStateOf(false) }
+    var extractedPageText by remember { mutableStateOf("") }
+    var isExtractingText by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -138,7 +153,7 @@ fun PdfViewerEngine(
     val renderMutex = remember { Mutex() }
 
     val pageBitmapCache = remember {
-        object : LruCache<String, Bitmap>(20 * 1024) {
+        object : LruCache<String, Bitmap>(28 * 1024) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
         }
     }
@@ -213,9 +228,11 @@ fun PdfViewerEngine(
     }
 
     val verticalListState = rememberLazyListState()
+    val thumbListState = rememberLazyListState()
     val horizontalPagerState = rememberPagerState(pageCount = { pageCount.coerceAtLeast(1) })
     val spreadCount = remember(pageCount) { ((pageCount + 1) / 2).coerceAtLeast(1) }
     val spreadPagerState = rememberPagerState(pageCount = { spreadCount })
+    var lastTrackedPage by remember { mutableIntStateOf(0) }
 
     val currentPageIndex by remember {
         derivedStateOf {
@@ -227,14 +244,62 @@ fun PdfViewerEngine(
         }
     }
 
+    LaunchedEffect(currentPageIndex) {
+        if (pageCount > 0) {
+            lastTrackedPage = currentPageIndex
+        }
+    }
+
+    LaunchedEffect(layoutMode, pageCount) {
+        if (pageCount > 0) {
+            val clamped = lastTrackedPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            when (layoutMode) {
+                PdfLayoutMode.VERTICAL_CONTINUOUS -> verticalListState.scrollToItem(clamped)
+                PdfLayoutMode.HORIZONTAL_PAGED -> horizontalPagerState.scrollToPage(clamped)
+                PdfLayoutMode.TWO_PAGE_SPREAD -> spreadPagerState.scrollToPage(clamped / 2)
+            }
+        }
+    }
+
+    LaunchedEffect(currentPageIndex, showThumbnailBar) {
+        if (showThumbnailBar && pageCount > 1 && currentPageIndex in 0 until pageCount) {
+            runCatching { thumbListState.animateScrollToItem(currentPageIndex) }
+        }
+    }
+
     fun jumpToPage(targetIndex: Int) {
         val clamped = targetIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        lastTrackedPage = clamped
         scope.launch {
             when (layoutMode) {
                 PdfLayoutMode.VERTICAL_CONTINUOUS -> verticalListState.scrollToItem(clamped)
                 PdfLayoutMode.HORIZONTAL_PAGED -> horizontalPagerState.scrollToPage(clamped)
                 PdfLayoutMode.TWO_PAGE_SPREAD -> spreadPagerState.scrollToPage(clamped / 2)
             }
+        }
+    }
+
+    fun extractCurrentPageText() {
+        val activePdfFile = file.fileRef ?: tempCopiedFile ?: return
+        val targetPageOneBased = (currentPageIndex + 1).coerceIn(1, pageCount.coerceAtLeast(1))
+        showTextExtractDialog = true
+        isExtractingText = true
+        extractedPageText = ""
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    PDDocument.load(activePdfFile).use { doc ->
+                        val stripper = PDFTextStripper()
+                        stripper.startPage = targetPageOneBased
+                        stripper.endPage = targetPageOneBased
+                        stripper.getText(doc).trim()
+                    }
+                } catch (e: Exception) {
+                    "Unable to extract text: ${e.localizedMessage ?: "Encrypted or scanned image page"}"
+                }
+            }
+            extractedPageText = if (text.isBlank()) "No selectable text found on page $targetPageOneBased." else text
+            isExtractingText = false
         }
     }
 
@@ -368,6 +433,65 @@ fun PdfViewerEngine(
         )
     }
 
+    if (showTextExtractDialog) {
+        AlertDialog(
+            onDismissRequest = { showTextExtractDialog = false },
+            title = {
+                Text(
+                    "Page ${currentPageIndex + 1} Text",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 380.dp)
+                ) {
+                    if (isExtractingText) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.align(Alignment.Center),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        SelectionContainer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = extractedPageText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.SansSerif
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isExtractingText && extractedPageText.isNotBlank(),
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("PDF Page ${currentPageIndex + 1}", extractedPageText))
+                        Toast.makeText(context, "Page text copied", Toast.LENGTH_SHORT).show()
+                        showTextExtractDialog = false
+                    }
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTextExtractDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -495,7 +619,9 @@ fun PdfViewerEngine(
                                             bitmapCache = pageBitmapCache,
                                             rotationDegrees = pageRotationDegrees,
                                             colorFilter = ReadingColorFilter,
-                                            isSearchHighlight = searchMatchingPages.contains(pageIdx)
+                                            isSearchHighlight = searchMatchingPages.contains(pageIdx),
+                                            isBookmarked = bookmarkedPages.contains(pageIdx),
+                                            highDpi = zoomScale >= 1.75f
                                         )
                                     }
                                 }
@@ -519,7 +645,9 @@ fun PdfViewerEngine(
                                             bitmapCache = pageBitmapCache,
                                             rotationDegrees = pageRotationDegrees,
                                             colorFilter = ReadingColorFilter,
-                                            isSearchHighlight = searchMatchingPages.contains(pageIdx)
+                                            isSearchHighlight = searchMatchingPages.contains(pageIdx),
+                                            isBookmarked = bookmarkedPages.contains(pageIdx),
+                                            highDpi = zoomScale >= 1.75f
                                         )
                                     }
                                 }
@@ -547,7 +675,9 @@ fun PdfViewerEngine(
                                                 bitmapCache = pageBitmapCache,
                                                 rotationDegrees = pageRotationDegrees,
                                                 colorFilter = ReadingColorFilter,
-                                                isSearchHighlight = searchMatchingPages.contains(leftPage)
+                                                isSearchHighlight = searchMatchingPages.contains(leftPage),
+                                                isBookmarked = bookmarkedPages.contains(leftPage),
+                                                highDpi = zoomScale >= 1.75f
                                             )
                                         }
                                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -560,7 +690,9 @@ fun PdfViewerEngine(
                                                     bitmapCache = pageBitmapCache,
                                                     rotationDegrees = pageRotationDegrees,
                                                     colorFilter = ReadingColorFilter,
-                                                    isSearchHighlight = searchMatchingPages.contains(rightPage)
+                                                    isSearchHighlight = searchMatchingPages.contains(rightPage),
+                                                    isBookmarked = bookmarkedPages.contains(rightPage),
+                                                    highDpi = zoomScale >= 1.75f
                                                 )
                                             }
                                         }
@@ -649,251 +781,441 @@ fun PdfViewerEngine(
             }
         }
 
-        // Borderless Tonal Bottom PDF Control Dock (Zero second top row)
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
-        )
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(42.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Collapsible Quick Page Scrubber Bar
+        AnimatedVisibility(visible = showScrubberBar && pageCount > 1) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                IconButton(
-                    onClick = { jumpToPage(currentPageIndex - 1) },
-                    enabled = currentPageIndex > 0,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = "Previous Page", modifier = Modifier.size(18.dp))
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable(enabled = pageCount > 0) {
-                            jumpPageInput = "${currentPageIndex + 1}"
-                            showJumpPageDialog = true
-                        }
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = if (pageCount > 0) "${currentPageIndex + 1} / $pageCount" else "0 / 0",
+                        text = "${currentPageIndex + 1}",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        color = MaterialTheme.colorScheme.primary
                     )
-                }
-
-                IconButton(
-                    onClick = { jumpToPage(currentPageIndex + 1) },
-                    enabled = currentPageIndex < pageCount - 1,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = "Next Page", modifier = Modifier.size(18.dp))
-                }
-
-                VerticalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.height(18.dp)
-                )
-
-                IconButton(
-                    onClick = {
-                        zoomScale = (zoomScale - 0.25f).coerceIn(0.5f, 4.0f)
-                        if (zoomScale <= 1.02f) panOffset = Offset.Zero
-                    },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.ZoomOut, contentDescription = "Zoom Out", modifier = Modifier.size(17.dp))
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
-                        }
-                ) {
+                    Slider(
+                        value = currentPageIndex.toFloat(),
+                        onValueChange = { jumpToPage(it.roundToInt()) },
+                        valueRange = 0f..(pageCount - 1).coerceAtLeast(1).toFloat(),
+                        modifier = Modifier.weight(1f)
+                    )
                     Text(
-                        text = "${(zoomScale * 100).roundToInt()}%",
+                        text = "$pageCount",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-
-                IconButton(
-                    onClick = { zoomScale = (zoomScale + 0.25f).coerceIn(0.5f, 4.0f) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.ZoomIn, contentDescription = "Zoom In", modifier = Modifier.size(17.dp))
-                }
-
-                VerticalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.height(18.dp)
-                )
-
-                PdfLayoutMode.entries.forEach { mode ->
-                    val selected = layoutMode == mode
-                    Surface(
-                        onClick = { layoutMode = mode },
-                        shape = RoundedCornerShape(50),
-                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                            Text(mode.label, style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
-                        }
-                    }
-                }
-
-                VerticalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.height(18.dp)
-                )
-
-                IconButton(
-                    onClick = { pageRotationDegrees = (pageRotationDegrees + 90f) % 360f },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.RotateRight, contentDescription = "Rotate 90°", modifier = Modifier.size(17.dp))
-                }
-
-                Surface(
-                    onClick = {
-                        readingTheme = when (readingTheme) {
-                            PdfReadingTheme.NORMAL -> PdfReadingTheme.NIGHT_INVERTED
-                            PdfReadingTheme.NIGHT_INVERTED -> PdfReadingTheme.SEPIA
-                            PdfReadingTheme.SEPIA -> PdfReadingTheme.NORMAL
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(28.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            when (readingTheme) {
-                                PdfReadingTheme.NORMAL -> Icons.Default.LightMode
-                                PdfReadingTheme.NIGHT_INVERTED -> Icons.Default.DarkMode
-                                PdfReadingTheme.SEPIA -> Icons.Default.AutoStories
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(readingTheme.label, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-
-                IconButton(
-                    onClick = { showThumbnailBar = !showThumbnailBar },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ViewCarousel,
-                        contentDescription = "Thumbnails",
-                        tint = if (showThumbnailBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        showSearchBar = !showSearchBar
-                        if (!showSearchBar) {
-                            searchQuery = ""
-                            searchMatchingPages = emptyList()
-                        }
-                    },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = "Find in PDF",
-                        tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { printCurrentPdf() },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.Print, contentDescription = "Print", modifier = Modifier.size(17.dp))
-                }
-
-                val localRef = file.fileRef ?: tempCopiedFile
-                if (appState != null && localRef != null) {
-                    Surface(
-                        onClick = { appState.openInFileConverter(listOf(localRef)) },
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.height(28.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(13.dp))
-                            Text("Convert", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
                 }
             }
         }
 
-        // Bottom Thumbnail Strip
-        if (showThumbnailBar && pageCount > 1 && pdfRenderer != null) {
+        // Borderless Tonal Bottom PDF Control Dock + Thumbnail Strip with Edge-to-Edge Insets
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .navigationBarsPadding()
+        ) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            )
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(80.dp)
+                    .height(48.dp)
             ) {
-                val thumbIndices = remember(pageCount) { (0 until pageCount).toList() }
-                LazyRow(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(thumbIndices, key = { it }) { idx ->
-                        val isSelected = idx == currentPageIndex
-                        PdfThumbnailItem(
-                            pageIndex = idx,
-                            isSelected = isSelected,
-                            renderer = pdfRenderer!!,
-                            renderMutex = renderMutex,
-                            bitmapCache = pageBitmapCache,
-                            onClick = { jumpToPage(idx) }
+                    IconButton(
+                        onClick = { jumpToPage(currentPageIndex - 1) },
+                        enabled = currentPageIndex > 0,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_prev_page_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = "Previous Page", modifier = Modifier.size(20.dp))
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(50))
+                            .testTag("pdf_page_jump_pill")
+                            .clickable(enabled = pageCount > 0) {
+                                jumpPageInput = "${currentPageIndex + 1}"
+                                showJumpPageDialog = true
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                            Text(
+                                text = if (pageCount > 0) "${currentPageIndex + 1} / $pageCount" else "0 / 0",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { jumpToPage(currentPageIndex + 1) },
+                        enabled = currentPageIndex < pageCount - 1,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_next_page_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = "Next Page", modifier = Modifier.size(20.dp))
+                    }
+
+                    if (pageCount > 1) {
+                        IconButton(
+                            onClick = { showScrubberBar = !showScrubberBar },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("pdf_scrubber_toggle")
+                        ) {
+                            Icon(
+                                Icons.Default.LinearScale,
+                                contentDescription = "Page Scrubber",
+                                tint = if (showScrubberBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    VerticalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.height(20.dp)
+                    )
+
+                    IconButton(
+                        onClick = {
+                            zoomScale = (zoomScale - 0.25f).coerceIn(0.5f, 4.0f)
+                            if (zoomScale <= 1.02f) panOffset = Offset.Zero
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_zoom_out_button")
+                    ) {
+                        Icon(Icons.Default.ZoomOut, contentDescription = "Zoom Out", modifier = Modifier.size(18.dp))
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(50))
+                            .testTag("pdf_zoom_reset_pill")
+                            .clickable {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                            Text(
+                                text = "${(zoomScale * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { zoomScale = (zoomScale + 0.25f).coerceIn(0.5f, 4.0f) },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_zoom_in_button")
+                    ) {
+                        Icon(Icons.Default.ZoomIn, contentDescription = "Zoom In", modifier = Modifier.size(18.dp))
+                    }
+
+                    VerticalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.height(20.dp)
+                    )
+
+                    PdfLayoutMode.entries.forEach { mode ->
+                        val selected = layoutMode == mode
+                        Surface(
+                            onClick = { layoutMode = mode },
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                                Text(mode.label, style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                            }
+                        }
+                    }
+
+                    VerticalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.height(20.dp)
+                    )
+
+                    IconButton(
+                        onClick = { pageRotationDegrees = (pageRotationDegrees + 270f) % 360f },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_rotate_left_button")
+                    ) {
+                        Icon(Icons.Default.RotateLeft, contentDescription = "Rotate Left 90°", modifier = Modifier.size(18.dp))
+                    }
+
+                    IconButton(
+                        onClick = { pageRotationDegrees = (pageRotationDegrees + 90f) % 360f },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_rotate_right_button")
+                    ) {
+                        Icon(Icons.Default.RotateRight, contentDescription = "Rotate Right 90°", modifier = Modifier.size(18.dp))
+                    }
+
+                    Surface(
+                        onClick = {
+                            readingTheme = when (readingTheme) {
+                                PdfReadingTheme.NORMAL -> PdfReadingTheme.NIGHT_INVERTED
+                                PdfReadingTheme.NIGHT_INVERTED -> PdfReadingTheme.SEPIA
+                                PdfReadingTheme.SEPIA -> PdfReadingTheme.NORMAL
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .height(32.dp)
+                            .testTag("pdf_theme_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                when (readingTheme) {
+                                    PdfReadingTheme.NORMAL -> Icons.Default.LightMode
+                                    PdfReadingTheme.NIGHT_INVERTED -> Icons.Default.DarkMode
+                                    PdfReadingTheme.SEPIA -> Icons.Default.AutoStories
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(readingTheme.label, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    val isCurrentBookmarked = bookmarkedPages.contains(currentPageIndex)
+                    IconButton(
+                        onClick = {
+                            if (isCurrentBookmarked) {
+                                bookmarkedPages.remove(currentPageIndex)
+                                Toast.makeText(context, "Removed bookmark on page ${currentPageIndex + 1}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                bookmarkedPages.add(currentPageIndex)
+                                bookmarkedPages.sort()
+                                Toast.makeText(context, "Bookmarked page ${currentPageIndex + 1}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_bookmark_toggle")
+                    ) {
+                        Icon(
+                            if (isCurrentBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = "Bookmark Page",
+                            tint = if (isCurrentBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
+                    }
+
+                    if (bookmarkedPages.isNotEmpty()) {
+                        Box {
+                            Surface(
+                                onClick = { showBookmarksMenu = true },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("pdf_bookmarks_list_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.Bookmarks, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.size(14.dp))
+                                    Text("${bookmarkedPages.size}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showBookmarksMenu,
+                                onDismissRequest = { showBookmarksMenu = false }
+                            ) {
+                                bookmarkedPages.forEach { pg ->
+                                    DropdownMenuItem(
+                                        text = { Text("Page ${pg + 1}") },
+                                        leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            showBookmarksMenu = false
+                                            jumpToPage(pg)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { extractCurrentPageText() },
+                        enabled = pageCount > 0,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_extract_text_button")
+                    ) {
+                        Icon(Icons.Default.TextSnippet, contentDescription = "Extract Page Text", modifier = Modifier.size(18.dp))
+                    }
+
+                    IconButton(
+                        onClick = { showThumbnailBar = !showThumbnailBar },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_thumbnails_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.ViewCarousel,
+                            contentDescription = "Thumbnails",
+                            tint = if (showThumbnailBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) {
+                                searchQuery = ""
+                                searchMatchingPages = emptyList()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_search_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "Find in PDF",
+                            tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { printCurrentPdf() },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("pdf_print_button")
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = "Print", modifier = Modifier.size(18.dp))
+                    }
+
+                    val localRef = file.fileRef ?: tempCopiedFile
+                    if (localRef != null && localRef.exists()) {
+                        Surface(
+                            onClick = {
+                                OmniOSStateEngine.castFileFromHostExplorer(localRef)
+                                Toast.makeText(context, "Cast to OmniOS: ${file.name}", Toast.LENGTH_SHORT).show()
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("pdf_cast_omnios_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Cast, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("Cast", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    if (appState != null && localRef != null) {
+                        Surface(
+                            onClick = { appState.openInFileConverter(listOf(localRef)) },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("pdf_convert_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text("Convert", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Thumbnail Strip
+            if (showThumbnailBar && pageCount > 1 && pdfRenderer != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(82.dp)
+                ) {
+                    val thumbIndices = remember(pageCount) { (0 until pageCount).toList() }
+                    LazyRow(
+                        state = thumbListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(thumbIndices, key = { it }) { idx ->
+                            val isSelected = idx == currentPageIndex
+                            PdfThumbnailItem(
+                                pageIndex = idx,
+                                isSelected = isSelected,
+                                isBookmarked = bookmarkedPages.contains(idx),
+                                renderer = pdfRenderer!!,
+                                renderMutex = renderMutex,
+                                bitmapCache = pageBitmapCache,
+                                onClick = { jumpToPage(idx) }
+                            )
+                        }
                     }
                 }
             }
@@ -910,42 +1232,51 @@ private fun PdfPageCard(
     bitmapCache: LruCache<String, Bitmap>,
     rotationDegrees: Float,
     colorFilter: ColorFilter?,
-    isSearchHighlight: Boolean
+    isSearchHighlight: Boolean,
+    isBookmarked: Boolean,
+    highDpi: Boolean
 ) {
-    val cacheKey = "page_$pageIndex"
-    var pageBitmap by remember(pageIndex) { mutableStateOf(bitmapCache.get(cacheKey)) }
+    val cacheKey = if (highDpi) "page_hd_$pageIndex" else "page_$pageIndex"
+    val fallbackKey = "page_$pageIndex"
+    var pageBitmap by remember(pageIndex, cacheKey) {
+        mutableStateOf(bitmapCache.get(cacheKey) ?: bitmapCache.get(fallbackKey))
+    }
     var aspectRatio by remember(pageIndex) { mutableFloatStateOf(0.707f) }
 
-    LaunchedEffect(pageIndex, renderer) {
-        if (pageBitmap == null) {
-            withContext(Dispatchers.IO) {
-                renderMutex.withLock {
-                    try {
-                        val cached = bitmapCache.get(cacheKey)
-                        if (cached != null && !cached.isRecycled) {
-                            pageBitmap = cached
-                        } else {
-                            renderer.openPage(pageIndex).use { page ->
-                                val w = page.width.coerceAtLeast(1)
-                                val h = page.height.coerceAtLeast(1)
-                                aspectRatio = w.toFloat() / h.toFloat()
+    LaunchedEffect(pageIndex, renderer, cacheKey) {
+        val existingExact = bitmapCache.get(cacheKey)
+        if (existingExact != null && !existingExact.isRecycled) {
+            pageBitmap = existingExact
+            aspectRatio = existingExact.width.toFloat() / existingExact.height.toFloat().coerceAtLeast(1f)
+            return@LaunchedEffect
+        }
+        withContext(Dispatchers.IO) {
+            renderMutex.withLock {
+                try {
+                    val cached = bitmapCache.get(cacheKey)
+                    if (cached != null && !cached.isRecycled) {
+                        pageBitmap = cached
+                    } else {
+                        renderer.openPage(pageIndex).use { page ->
+                            val w = page.width.coerceAtLeast(1)
+                            val h = page.height.coerceAtLeast(1)
+                            aspectRatio = w.toFloat() / h.toFloat()
 
-                                val renderWidth = (w * 2).coerceIn(800, 2100)
-                                val renderHeight = (renderWidth / aspectRatio).toInt().coerceAtLeast(1)
+                            val targetMin = if (highDpi) 1600 else 900
+                            val targetMax = if (highDpi) 2400 else 1850
+                            val scaleMult = if (highDpi) 3 else 2
+                            val renderWidth = (w * scaleMult).coerceIn(targetMin, targetMax)
+                            val renderHeight = (renderWidth / aspectRatio).toInt().coerceAtLeast(1)
 
-                                val bmp = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bitmapCache.put(cacheKey, bmp)
-                                pageBitmap = bmp
-                            }
+                            val bmp = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bitmapCache.put(cacheKey, bmp)
+                            pageBitmap = bmp
                         }
-                    } catch (_: Exception) {}
-                }
+                    }
+                } catch (_: Exception) {}
             }
-        } else {
-            val bmp = pageBitmap!!
-            aspectRatio = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
         }
     }
 
@@ -979,6 +1310,23 @@ private fun PdfPageCard(
             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
         }
 
+        if (isBookmarked) {
+            Surface(
+                color = MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(bottomStart = 8.dp),
+                modifier = Modifier.align(Alignment.TopEnd)
+            ) {
+                Icon(
+                    Icons.Default.Bookmark,
+                    contentDescription = "Bookmarked",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .size(16.dp)
+                )
+            }
+        }
+
         Surface(
             color = Color.Black.copy(alpha = 0.58f),
             shape = RoundedCornerShape(topStart = 8.dp),
@@ -998,6 +1346,7 @@ private fun PdfPageCard(
 private fun PdfThumbnailItem(
     pageIndex: Int,
     isSelected: Boolean,
+    isBookmarked: Boolean,
     renderer: PdfRenderer,
     renderMutex: Mutex,
     bitmapCache: LruCache<String, Bitmap>,
@@ -1058,6 +1407,16 @@ private fun PdfThumbnailItem(
                     contentDescription = "Page ${pageIndex + 1}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (isBookmarked) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
                 )
             }
         }

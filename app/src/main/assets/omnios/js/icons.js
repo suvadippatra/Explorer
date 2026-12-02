@@ -478,6 +478,20 @@ window.OmniOS = window.OmniOS || {};
       <rect x="18" y="24" width="12" height="2.6" rx="1.3" fill="#DC2626"/>
       <rect x="18" y="29" width="8" height="2.6" rx="1.3" fill="#DC2626"/>
     `),
+    host_connect: () => svgWrap(`
+      <defs>
+        <linearGradient id="s_hc" x1="0" y1="0" x2="48" y2="48">
+          <stop stop-color="#06B6D4"/>
+          <stop offset="0.5" stop-color="#2563EB"/>
+          <stop offset="1" stop-color="#10B981"/>
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="44" height="44" rx="11" fill="url(#s_hc)"/>
+      <rect x="11" y="12" width="13" height="22" rx="3" stroke="#FFFFFF" stroke-width="2.2" fill="rgba(255,255,255,0.16)"/>
+      <circle cx="17.5" cy="30.5" r="1.2" fill="#FFFFFF"/>
+      <path d="M29 19L37 19M37 19L33.5 15.5M37 19L33.5 22.5" stroke="#A7F3D0" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M37 28L29 28M29 28L32.5 24.5M29 28L32.5 31.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    `),
     sysmon: () => MACOS_ICONS.monitor()
   };
 

@@ -47,13 +47,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URLEncoder
 import java.nio.ByteBuffer
@@ -74,7 +78,7 @@ data class CastingSessionAuthResult(
 )
 
 /**
- * Embedded Ktor Netty Server powering OmniOS Casting mode.
+ * Embedded Ktor CIO Server powering OmniOS Casting mode.
  *
  * Capabilities:
  * - Serves bundled OmniOS SDUI web client assets from `assets/omnios/`
@@ -103,6 +107,8 @@ object OmniOSHostServer : OmniOSCastingBridge {
         val clientIp: String,
         val token: String?,
         val session: WebSocketSession,
+        val outbox: Channel<Frame> = Channel(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST),
+        @Volatile var writerJob: Job? = null,
         @Volatile var approved: Boolean
     )
 
@@ -190,10 +196,9 @@ object OmniOSHostServer : OmniOSCastingBridge {
             for (rec in activeSessions.values) {
                 if (!rec.approved && rec.token == token) {
                     rec.approved = true
+                    OmniOSSessionAuth.issueSessionToken(rec.clientIp, token)
                     OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = false)
-                    try {
-                        rec.session.send(Frame.Text(fullSync))
-                    } catch (_: Exception) {}
+                    rec.outbox.trySend(Frame.Text(fullSync))
                 }
             }
         }
@@ -204,6 +209,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
      */
     fun notifySessionDenied(token: String) {
         serverScope.launch {
+            OmniOSSessionAuth.revokeToken(token)
             val denyPayload = JSONObject().apply {
                 put("op", 0x50) // DISCONNECT_BARRIER
                 put("reason", "denied")
@@ -212,9 +218,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
             for (rec in activeSessions.values) {
                 if (rec.token == token) {
                     rec.approved = false
-                    try {
-                        rec.session.send(Frame.Text(denyPayload))
-                    } catch (_: Exception) {}
+                    rec.outbox.trySend(Frame.Text(denyPayload))
                 }
             }
         }
@@ -244,12 +248,20 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 allowMethod(HttpMethod.Options)
                 allowHeader(HttpHeaders.ContentType)
                 allowHeader(HttpHeaders.Authorization)
+                allowHeader(OmniOSSessionAuth.HEADER_NAME)
             }
 
             routing {
                 // --- 1. STATIC OMNIOS SDUI CLIENT ASSETS ---
                 get("/") {
-                    serveBundledAsset(call, appContext, "index.html", "text/html; charset=utf-8")
+                    val clientIp = call.request.origin.remoteHost
+                    if (!OmniOSAdminConfigStore.settings.value.requireHostApproval ||
+                        clientIp == "127.0.0.1" || clientIp == "::1" || clientIp == "localhost"
+                    ) {
+                        val issued = OmniOSSessionAuth.issueSessionToken(clientIp, call.request.queryParameters["token"])
+                        OmniOSSessionAuth.attachSessionCookie(call, issued)
+                    }
+                    serveBundledAsset(call, appContext, "index.html", "text/html; charset=utf-8", cacheable = false)
                 }
                 get("/css/{path...}") {
                     val rel = call.parameters.getAll("path")?.joinToString("/") ?: ""
@@ -284,9 +296,15 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     val handler = pairingRequestHandler
                     if (handler != null) {
                         val res = handler(body, clientIp)
+                        if (res.optString("status") == "APPROVED") {
+                            val token = OmniOSSessionAuth.issueSessionToken(clientIp, res.optString("sessionToken"))
+                            res.put("sessionToken", token)
+                            OmniOSSessionAuth.attachSessionCookie(call, token)
+                        }
                         call.respondText(res.toString(), ContentType.Application.Json)
                     } else {
-                        val token = "auto-${System.currentTimeMillis()}"
+                        val token = OmniOSSessionAuth.issueSessionToken(clientIp)
+                        OmniOSSessionAuth.attachSessionCookie(call, token)
                         val res = JSONObject().apply {
                             put("status", "APPROVED")
                             put("sessionToken", token)
@@ -307,6 +325,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
 
                 // --- 3. HOST ADMIN GOVERNANCE API ---
                 get("/api/admin/config") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     call.respondText(
                         OmniOSAdminConfigStore.settings.value.toJson().toString(),
                         ContentType.Application.Json
@@ -314,6 +336,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/admin/config") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val json = JSONObject(call.receiveText())
                         if (json.has("touchInputEnabled")) {
@@ -352,6 +378,15 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         if (json.has("nightLightEnabled")) {
                             OmniOSAdminConfigStore.setNightLightEnabled(json.getBoolean("nightLightEnabled"))
                         }
+                        if (json.has("networkServicesEnabled")) {
+                            OmniOSAdminConfigStore.setNetworkServicesEnabled(json.getBoolean("networkServicesEnabled"))
+                        }
+                        if (json.has("dndEnabled")) {
+                            OmniOSAdminConfigStore.setDndEnabled(json.getBoolean("dndEnabled"))
+                        }
+                        if (json.has("presentationModeEnabled")) {
+                            OmniOSAdminConfigStore.setPresentationModeEnabled(json.getBoolean("presentationModeEnabled"))
+                        }
                         if (json.has("activeCastMethod")) {
                             OmniOSAdminConfigStore.setActiveCastMethod(json.getString("activeCastMethod"))
                         }
@@ -372,6 +407,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/admin/icons") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val json = JSONObject(call.receiveText())
                         val iconsObj = json.optJSONObject("icons")
@@ -392,11 +431,100 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     }
                 }
 
-                // --- 4. SANDBOXED SHARED FILES BROWSER, PDF RENDERER, OFFICE EXTRACTOR & CAST BROWSER ---
+                // --- 4. SANDBOXED SHARED FILES BROWSER, THUMBNAILS, SUBTITLES, AUDIO META, SEARCH, PDF & OFFICE ---
                 get("/api/files/list") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val requestedPath = call.request.queryParameters["path"]?.trim().orEmpty()
                     val result = buildSharedFilesListingJson(requestedPath)
                     call.respondText(result.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/files/search") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val q = call.request.queryParameters["q"]?.trim().orEmpty()
+                    val res = OmniOSMediaEndpoints.searchPermittedHostFiles(q)
+                    call.respondText(res.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/files/thumb") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val w = call.request.queryParameters["w"]?.toIntOrNull() ?: 360
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respond(HttpStatusCode.Forbidden, "File is not in host-shared paths")
+                        return@get
+                    }
+                    val thumb = OmniOSMediaEndpoints.getOrCreateImageThumbnail(appContext, file, w)
+                    if (thumb != null) {
+                        call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+                        call.respondBytes(thumb, ContentType.Image.JPEG)
+                    } else {
+                        call.respondFileWithRangeSupport(file, inline = true)
+                    }
+                }
+
+                get("/api/files/subtitle") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file)) {
+                        call.respond(HttpStatusCode.Forbidden, "File is not in host-shared paths")
+                        return@get
+                    }
+                    val vtt = OmniOSMediaEndpoints.buildWebVttSubtitleForMedia(file)
+                    if (vtt != null) {
+                        call.respondText(vtt, ContentType.parse("text/vtt; charset=utf-8"))
+                    } else {
+                        call.respondText("WEBVTT\n\n", ContentType.parse("text/vtt; charset=utf-8"))
+                    }
+                }
+
+                get("/api/files/audio-meta") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respond(HttpStatusCode.Forbidden, "File is not in host-shared paths")
+                        return@get
+                    }
+                    val meta = OmniOSMediaEndpoints.extractAudioMetadataJson(file)
+                    call.respondText(meta.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/files/audio-cover") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respond(HttpStatusCode.Forbidden, "File is not in host-shared paths")
+                        return@get
+                    }
+                    val bytes = OmniOSMediaEndpoints.extractAudioCoverBytes(file)
+                    if (bytes != null) {
+                        call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+                        call.respondBytes(bytes, ContentType.Image.JPEG)
+                    } else {
+                        call.respond(HttpStatusCode.NotFound, "No embedded cover art")
+                    }
                 }
 
                 get("/api/files/download") {
@@ -490,6 +618,13 @@ object OmniOSHostServer : OmniOSCastingBridge {
                             put("sizeBytes", bytesWritten)
                             put("sizeFormatted", formatFileSize(bytesWritten))
                         }
+                        OmniOSStateEngine.pushNotification(
+                            title = "File Uploaded to Host",
+                            body = "${targetFile.name} (${formatFileSize(bytesWritten)}) saved to ${uploadDir.name}",
+                            actionLabel = "Open File",
+                            actionAppId = "files",
+                            actionFilePath = targetFile.absolutePath
+                        )
                         call.respondText(res.toString(), ContentType.Application.Json)
                     } catch (e: Exception) {
                         call.respondText(
@@ -501,6 +636,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/files/mkdir") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val body = JSONObject(call.receiveText())
                         val parentDirPath = body.optString("parentPath", "").trim()
@@ -539,6 +678,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/files/pdf/info") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val path = call.request.queryParameters["path"]?.trim().orEmpty()
                     val file = File(path)
                     if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
@@ -550,6 +693,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/files/pdf/page") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val path = call.request.queryParameters["path"]?.trim().orEmpty()
                     val pageIdx = call.request.queryParameters["page"]?.toIntOrNull() ?: 0
                     val width = call.request.queryParameters["width"]?.toIntOrNull() ?: 1440
@@ -567,6 +714,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/files/office/preview") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val path = call.request.queryParameters["path"]?.trim().orEmpty()
                     val file = File(path)
                     if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
@@ -578,6 +729,31 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/browser/proxy") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    if (!OmniOSAdminConfigStore.settings.value.networkServicesEnabled) {
+                        val offlineHtml = """
+                            <!DOCTYPE html>
+                            <html>
+                            <head><meta charset="utf-8"><style>
+                              body { font-family: system-ui, sans-serif; background:#0b0f19; color:#f1f5f9; padding:32px; }
+                              .card { background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.14); border-radius:16px; padding:24px; max-width:560px; margin:32px auto; }
+                              h2 { margin-top:0; color:#f59e0b; }
+                            </style></head>
+                            <body>
+                              <div class="card">
+                                <h2>Offline — Network Access Disabled</h2>
+                                <p>OmniOS Network Access is currently turned OFF in Quick Settings.</p>
+                                <p>Re-enable <b>Network Access</b> in the Quick Settings panel to browse external websites.</p>
+                              </div>
+                            </body>
+                            </html>
+                        """.trimIndent()
+                        call.respondText(offlineHtml, ContentType.Text.Html, HttpStatusCode.ServiceUnavailable)
+                        return@get
+                    }
                     val targetUrl = call.request.queryParameters["url"]?.trim().orEmpty()
                     try {
                         val (html, _) = OmniOSDocumentPreviewEngine.fetchProxiedWebPage(targetUrl)
@@ -607,6 +783,18 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/browser/open-on-host") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    if (!OmniOSAdminConfigStore.settings.value.networkServicesEnabled) {
+                        call.respondText(
+                            """{"success":false,"error":"Offline Mode: Network Access Disabled"}""",
+                            ContentType.Application.Json,
+                            HttpStatusCode.ServiceUnavailable
+                        )
+                        return@post
+                    }
                     val body = try { JSONObject(call.receiveText()) } catch (_: Exception) { JSONObject() }
                     val url = body.optString("url", "")
                     val ok = OmniOSDocumentPreviewEngine.openInHostDefaultBrowser(appContext, url)
@@ -780,10 +968,22 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/syncplay/state") {
+                    if (!OmniOSAdminConfigStore.settings.value.networkServicesEnabled) {
+                        call.respondText(
+                            """{"active":false,"offlineMode":true,"error":"Offline Mode: Network Access Disabled"}""",
+                            ContentType.Application.Json,
+                            HttpStatusCode.ServiceUnavailable
+                        )
+                        return@get
+                    }
                     call.respondText(SyncPlayManager.buildStateJson("STATE").toString(), ContentType.Application.Json)
                 }
 
                 get("/api/syncplay/stream") {
+                    if (!OmniOSAdminConfigStore.settings.value.networkServicesEnabled) {
+                        call.respondText("Offline Mode: Network Access Disabled", status = HttpStatusCode.ServiceUnavailable)
+                        return@get
+                    }
                     val state = SyncPlayManager.roomState.value
                     val file = if (state.isActive && state.mediaFilePath.isNotBlank()) File(state.mediaFilePath) else null
                     if (file == null || !file.exists() || !file.isFile) {
@@ -794,6 +994,14 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/syncplay/command") {
+                    if (!OmniOSAdminConfigStore.settings.value.networkServicesEnabled) {
+                        call.respondText(
+                            """{"success":false,"message":"Offline Mode: Network Access Disabled"}""",
+                            ContentType.Application.Json,
+                            HttpStatusCode.ServiceUnavailable
+                        )
+                        return@post
+                    }
                     val clientIp = call.request.origin.remoteHost
                     try {
                         val body = JSONObject(call.receiveText())
@@ -853,6 +1061,20 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         session = this,
                         approved = authResult.status == CastingSessionAuthStatus.APPROVED
                     )
+                    if (record.approved) {
+                        OmniOSSessionAuth.issueSessionToken(clientIp, token)
+                    }
+                    // Single sequential writer coroutine per client session prevents concurrent WS frame writes
+                    record.writerJob = launch {
+                        try {
+                            for (outFrame in record.outbox) {
+                                send(outFrame)
+                            }
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "WS writer closed for $sessionId (${record.clientIp}): ${e.message}")
+                            activeSessions.remove(sessionId)
+                        }
+                    }
                     activeSessions[sessionId] = record
                     ContinuumHubService.recordLog(clientIp, "CAST", "WS_OPEN", "OmniOS client connected ($deviceName)")
 
@@ -860,7 +1082,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         when (authResult.status) {
                             CastingSessionAuthStatus.APPROVED -> {
                                 OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = isBuiltInPreview)
-                                sendFullSync(this)
+                                enqueueFullSync(record)
                             }
                             CastingSessionAuthStatus.PENDING -> {
                                 val barrier = JSONObject().apply {
@@ -869,7 +1091,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                                     put("requestId", authResult.requestId ?: "")
                                     put("message", authResult.message.ifBlank { "Waiting for Host Approval..." })
                                 }
-                                send(Frame.Text(barrier.toString()))
+                                record.outbox.trySend(Frame.Text(barrier.toString()))
                             }
                             CastingSessionAuthStatus.DENIED -> {
                                 val barrier = JSONObject().apply {
@@ -877,7 +1099,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                                     put("reason", "denied")
                                     put("message", authResult.message.ifBlank { "Connection denied by Host." })
                                 }
-                                send(Frame.Text(barrier.toString()))
+                                record.outbox.trySend(Frame.Text(barrier.toString()))
                             }
                         }
 
@@ -892,7 +1114,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                                             put("ts", obj.optLong("ts"))
                                             put("serverTs", System.currentTimeMillis())
                                         }
-                                        send(Frame.Text(ack.toString()))
+                                        record.outbox.trySend(Frame.Text(ack.toString()))
                                     }
                                 }
                                 continue
@@ -900,7 +1122,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
 
                             when (frame) {
                                 is Frame.Binary -> handleBinaryTouchFrame(frame.readBytes())
-                                is Frame.Text -> handleSduiJsonFrame(this, frame.readText())
+                                is Frame.Text -> handleSduiJsonFrame(record, frame.readText())
                                 else -> Unit
                             }
                         }
@@ -910,6 +1132,8 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         Log.w(TAG, "OmniOS WS error ($sessionId): ${e.message}")
                     } finally {
                         activeSessions.remove(sessionId)
+                        record.outbox.close()
+                        record.writerJob?.cancel()
                     }
                 }
             }
@@ -931,7 +1155,12 @@ object OmniOSHostServer : OmniOSCastingBridge {
         metricsJob = null
         val current = engine
         engine = null
+        activeSessions.values.forEach { rec ->
+            rec.outbox.close()
+            rec.writerJob?.cancel()
+        }
         activeSessions.clear()
+        OmniOSSessionAuth.clearAll()
         try {
             if (graceful) {
                 current?.stop(gracePeriodMillis = 600L, timeoutMillis = 1500L)
@@ -948,38 +1177,53 @@ object OmniOSHostServer : OmniOSCastingBridge {
         metricsJob = serverScope.launch {
             while (isActive && engine != null) {
                 delay(4000L)
-                if (activeSessions.isNotEmpty()) {
+                if (activeSessions.values.any { it.approved }) {
                     OmniOSStateEngine.refreshSystemMetrics(appContext)
                 }
             }
         }
     }
 
-    private suspend fun sendFullSync(session: WebSocketSession) {
+    private fun enqueueFullSync(record: ClientWsRecord) {
         val fullSync = JSONObject().apply {
             put("op", 0x21) // FULL_SYNC
             put("state", OmniOSStateEngine.buildFullSyncJson())
         }
-        session.send(Frame.Text(fullSync.toString()))
+        record.outbox.trySend(Frame.Text(fullSync.toString()))
     }
 
     private fun handleBinaryTouchFrame(bytes: ByteArray) {
         if (bytes.size < 10) return
         val buffer = ByteBuffer.wrap(bytes)
         val opcode = buffer.get().toInt() and 0xFF
-        val pointerId = buffer.get().toInt() and 0xFF
+        val secondByte = buffer.get().toInt() and 0xFF
+        if (opcode == 0x06) {
+            // 10-byte Binary 60-120Hz Host Cursor Move Packet: [0x06, subType(1=move,2=laser), dx:Float, dy:Float]
+            val dx = buffer.float
+            val dy = buffer.float
+            if (secondByte == 2) {
+                OmniOSStateEngine.dispatchLaserPointer(dx, dy, active = true)
+            } else {
+                OmniOSStateEngine.dispatchHostRemoteInput(JSONObject().apply {
+                    put("type", "move")
+                    put("dx", dx.toDouble())
+                    put("dy", dy.toDouble())
+                })
+            }
+            return
+        }
         val rawX = buffer.short.toInt() and 0xFFFF
         val rawY = buffer.short.toInt() and 0xFFFF
         val normX = rawX / 65535.0f
         val normY = rawY / 65535.0f
-        OmniOSStateEngine.recordTouchPacket(opcode, pointerId, normX, normY)
+        OmniOSStateEngine.recordTouchPacket(opcode, secondByte, normX, normY)
     }
 
-    private suspend fun handleSduiJsonFrame(session: WebSocketSession, text: String) {
+    private fun handleSduiJsonFrame(record: ClientWsRecord, text: String) {
         try {
             val json = JSONObject(text)
             when (json.optInt("op", -1)) {
-                0x22 -> sendFullSync(session) // SYNC_REQUEST
+                0x22 -> enqueueFullSync(record) // SYNC_REQUEST
 
                 0x40 -> { // HEARTBEAT
                     val ack = JSONObject().apply {
@@ -987,7 +1231,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         put("ts", json.optLong("ts"))
                         put("serverTs", System.currentTimeMillis())
                     }
-                    session.send(Frame.Text(ack.toString()))
+                    record.outbox.trySend(Frame.Text(ack.toString()))
                 }
 
                 0x10 -> OmniOSStateEngine.handleWindowAction(json) // WINDOW_ACTION
@@ -1018,6 +1262,9 @@ object OmniOSHostServer : OmniOSCastingBridge {
             "set_audio_route" -> if (vis["sound"] == true) OmniOSAdminConfigStore.setAudioRoute(json.optString("route", "receiver"))
             "set_show_desktop_icons" -> OmniOSAdminConfigStore.setShowDesktopIcons(json.optBoolean("showDesktopIcons", false))
             "set_night_light" -> OmniOSAdminConfigStore.setNightLightEnabled(json.optBoolean("nightLightEnabled", false))
+            "set_network_services" -> OmniOSAdminConfigStore.setNetworkServicesEnabled(json.optBoolean("networkServicesEnabled", true))
+            "set_dnd" -> OmniOSAdminConfigStore.setDndEnabled(json.optBoolean("dndEnabled", false))
+            "set_presentation_mode" -> OmniOSAdminConfigStore.setPresentationModeEnabled(json.optBoolean("presentationModeEnabled", false))
             "set_full_storage" -> if (vis["storage"] == true) OmniOSAdminConfigStore.setFullStorageAccessEnabled(json.optBoolean("fullStorageAccessEnabled", true))
             "open_host_browser" -> {
                 val url = json.optString("url", "")
@@ -1034,12 +1281,13 @@ object OmniOSHostServer : OmniOSCastingBridge {
     }
 
     private fun broadcastToApproved(payload: String) {
-        serverScope.launch {
-            for (rec in activeSessions.values) {
-                if (!rec.approved) continue
-                try {
-                    rec.session.send(Frame.Text(payload))
-                } catch (_: Exception) {}
+        val frame = Frame.Text(payload)
+        for ((id, rec) in activeSessions) {
+            if (!rec.approved) continue
+            val result = rec.outbox.trySend(frame)
+            if (result.isClosed) {
+                activeSessions.remove(id)
+                rec.writerJob?.cancel()
             }
         }
     }
@@ -1143,16 +1391,22 @@ object OmniOSHostServer : OmniOSCastingBridge {
 
     private fun fileToListingJson(file: File): JSONObject {
         val encoded = URLEncoder.encode(file.absolutePath, "UTF-8")
+        val ext = if (file.isDirectory) "" else file.extension.lowercase(Locale.ROOT)
+        val isImage = ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
         return JSONObject().apply {
             put("name", file.name)
             put("path", file.absolutePath)
             put("type", if (file.isDirectory) "folder" else "file")
-            put("ext", if (file.isDirectory) "" else file.extension.lowercase(Locale.ROOT))
+            put("ext", ext)
             put("sizeBytes", if (file.isDirectory) 0L else file.length())
-            put("size", if (file.isDirectory) "${file.listFiles()?.size ?: 0} items" else formatFileSize(file.length()))
+            put("size", if (file.isDirectory) "Folder" else formatFileSize(file.length()))
+            put("lastModified", file.lastModified())
             if (file.isFile) {
                 put("downloadUrl", "/api/files/download?path=$encoded")
                 put("rawUrl", "/api/files/raw?path=$encoded")
+                if (isImage) {
+                    put("thumbUrl", "/api/files/thumb?path=$encoded&w=360")
+                }
             }
         }
     }
@@ -1161,10 +1415,16 @@ object OmniOSHostServer : OmniOSCastingBridge {
         call: ApplicationCall,
         appContext: Context,
         relativePath: String,
-        mimeType: String
+        mimeType: String,
+        cacheable: Boolean = true
     ) {
         val safePath = relativePath.replace("..", "").trimStart('/')
         try {
+            if (cacheable) {
+                call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+            } else {
+                call.response.header(HttpHeaders.CacheControl, "no-cache")
+            }
             appContext.assets.open("omnios/$safePath").use { input ->
                 call.respondBytes(input.readBytes(), ContentType.parse(mimeType))
             }
@@ -1183,14 +1443,50 @@ object OmniOSHostServer : OmniOSCastingBridge {
 
         val rangeHeader = request.headers[HttpHeaders.Range]
         if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-            val spec = rangeHeader.removePrefix("bytes=").substringBefore(",")
-            val parts = spec.split("-")
-            val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
-            val end = (parts.getOrNull(1)?.toLongOrNull() ?: (totalLen - 1)).coerceAtMost(totalLen - 1)
-            if (start in 0..end && end < totalLen) {
-                val chunkLen = end - start + 1
-                response.header(HttpHeaders.ContentRange, "bytes $start-$end/$totalLen")
-                response.header(HttpHeaders.ContentLength, chunkLen.toString())
+            if (totalLen <= 0L) {
+                response.header(HttpHeaders.ContentRange, "bytes */0")
+                respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+                return
+            }
+            val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+            val parts = spec.split("-", limit = 2)
+            val leftPart = parts.getOrNull(0)?.trim().orEmpty()
+            val rightPart = parts.getOrNull(1)?.trim().orEmpty()
+
+            val start: Long
+            val end: Long
+            if (leftPart.isEmpty() && rightPart.isNotEmpty()) {
+                // Suffix range: bytes=-500 (last N bytes)
+                val suffixLen = rightPart.toLongOrNull() ?: 0L
+                if (suffixLen <= 0L) {
+                    response.header(HttpHeaders.ContentRange, "bytes */$totalLen")
+                    respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+                    return
+                }
+                start = (totalLen - suffixLen).coerceAtLeast(0L)
+                end = totalLen - 1
+            } else {
+                val parsedStart = leftPart.toLongOrNull()
+                if (parsedStart == null || parsedStart < 0L || parsedStart >= totalLen) {
+                    response.header(HttpHeaders.ContentRange, "bytes */$totalLen")
+                    respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+                    return
+                }
+                start = parsedStart
+                val parsedEnd = if (rightPart.isEmpty()) (totalLen - 1) else rightPart.toLongOrNull() ?: (totalLen - 1)
+                end = parsedEnd.coerceAtMost(totalLen - 1)
+            }
+
+            if (start > end || start >= totalLen) {
+                response.header(HttpHeaders.ContentRange, "bytes */$totalLen")
+                respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+                return
+            }
+
+            val chunkLen = end - start + 1
+            response.header(HttpHeaders.ContentRange, "bytes $start-$end/$totalLen")
+            response.header(HttpHeaders.ContentLength, chunkLen.toString())
+            try {
                 respondOutputStream(ContentType.parse(mime), HttpStatusCode.PartialContent) {
                     RandomAccessFile(file, "r").use { raf ->
                         raf.seek(start)
@@ -1204,13 +1500,19 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         }
                     }
                 }
-                return
+            } catch (_: IOException) {
+                // Client seek/abort is normal during HTML5 media scrubbing
             }
+            return
         }
 
         response.header(HttpHeaders.ContentLength, totalLen.toString())
-        respondOutputStream(ContentType.parse(mime), HttpStatusCode.OK) {
-            file.inputStream().buffered(64 * 1024).use { it.copyTo(this) }
+        try {
+            respondOutputStream(ContentType.parse(mime), HttpStatusCode.OK) {
+                file.inputStream().buffered(64 * 1024).use { it.copyTo(this) }
+            }
+        } catch (_: IOException) {
+            // Client closed stream early
         }
     }
 

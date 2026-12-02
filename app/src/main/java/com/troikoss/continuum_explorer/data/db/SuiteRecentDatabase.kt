@@ -40,6 +40,14 @@ object SuiteRecentDatabase {
     val records = mutableStateListOf<SuiteRecentRecord>()
     val pinnedFolders = mutableStateListOf<String>()
     private var isInitialized = false
+    private val persistLock = Any()
+
+    fun sanitizeFileName(raw: String): String {
+        return raw.trim()
+            .replace(Regex("[/\\\\:*?\"<>|\\r\\n]"), "_")
+            .trimStart('.')
+            .trim()
+    }
 
     fun init(context: Context) {
         if (isInitialized) return
@@ -150,7 +158,7 @@ object SuiteRecentDatabase {
     }
 
     fun renameRecordFile(context: Context, oldFile: File, newNameInput: String): File? {
-        val cleanName = newNameInput.trim()
+        val cleanName = sanitizeFileName(newNameInput)
         if (cleanName.isBlank()) return null
         val parent = oldFile.parentFile ?: return null
         val targetFile = File(parent, cleanName)
@@ -173,6 +181,26 @@ object SuiteRecentDatabase {
         return targetFile
     }
 
+    fun duplicateRecordFile(context: Context, sourceFile: File): File? {
+        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        val parent = sourceFile.parentFile ?: return null
+        val nextName = generateNextAvailableFileName(parent, sourceFile.name)
+        val targetFile = File(parent, nextName)
+        return try {
+            sourceFile.copyTo(targetFile, overwrite = false)
+            recordFileActivity(
+                context = context,
+                file = targetFile,
+                editorToolId = resolveEditorToolId(targetFile),
+                editorToolName = resolveEditorToolName(targetFile),
+                activityType = SuiteActivityType.CREATED
+            )
+            targetFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun addPinnedFolder(context: Context, folder: File) {
         if (!folder.exists() || !folder.isDirectory) return
         val path = folder.absolutePath
@@ -188,23 +216,14 @@ object SuiteRecentDatabase {
         }
     }
 
+    /**
+     * Pure read-only filter safe to call inside Compose `remember(...)` without mutating SnapshotStateList during composition.
+     */
     fun getValidPinnedFolders(context: Context): List<File> {
-        if (!isInitialized) init(context)
-        val valid = mutableListOf<File>()
-        val stale = mutableListOf<String>()
-        for (path in pinnedFolders) {
+        return pinnedFolders.mapNotNull { path ->
             val f = File(path)
-            if (f.exists() && f.isDirectory) {
-                valid.add(f)
-            } else {
-                stale.add(path)
-            }
+            if (f.exists() && f.isDirectory) f else null
         }
-        if (stale.isNotEmpty()) {
-            pinnedFolders.removeAll(stale)
-            persistPinnedFoldersAsync(context)
-        }
-        return valid
     }
 
     fun removeRecord(context: Context, absolutePath: String) {
@@ -217,30 +236,49 @@ object SuiteRecentDatabase {
         persistAsync(context)
     }
 
-    fun getValidUniversalFiles(context: Context): List<Pair<SuiteRecentRecord, UniversalFile>> {
+    /**
+     * Safely prunes deleted files and folders outside composition (call from `LaunchedEffect`).
+     */
+    fun pruneStaleRecords(context: Context) {
         if (!isInitialized) init(context)
+        val stalePaths = records.filter { rec ->
+            val f = File(rec.absolutePath)
+            !f.exists() || !f.isFile
+        }.map { it.absolutePath }.toSet()
+        if (stalePaths.isNotEmpty()) {
+            records.removeAll { it.absolutePath in stalePaths }
+            persistAsync(context)
+        }
+
+        val staleFolders = pinnedFolders.filter { path ->
+            val f = File(path)
+            !f.exists() || !f.isDirectory
+        }.toSet()
+        if (staleFolders.isNotEmpty()) {
+            pinnedFolders.removeAll { it in staleFolders }
+            persistPinnedFoldersAsync(context)
+        }
+    }
+
+    /**
+     * Pure read-only filter safe to call inside Compose `remember(...)`.
+     */
+    fun getValidUniversalFiles(context: Context): List<Pair<SuiteRecentRecord, UniversalFile>> {
         val valid = mutableListOf<Pair<SuiteRecentRecord, UniversalFile>>()
-        val stalePaths = mutableListOf<String>()
         for (record in records) {
             val f = File(record.absolutePath)
             if (f.exists() && f.isFile) {
                 valid.add(record to f.toUniversal())
-            } else {
-                stalePaths.add(record.absolutePath)
             }
-        }
-        if (stalePaths.isNotEmpty()) {
-            records.removeAll { it.absolutePath in stalePaths }
-            persistAsync(context)
         }
         return valid
     }
 
     /**
-     * Generates a non-colliding filename inside [directory] so tapping Create never overwrites an existing file.
+     * Generates a sanitized, non-colliding filename inside [directory] so tapping Create never overwrites an existing file.
      */
     fun generateNextAvailableFileName(directory: File, templateName: String): String {
-        val clean = templateName.trim().ifBlank { "Note.md" }
+        val clean = sanitizeFileName(templateName).ifBlank { "Note.md" }
         val initialCandidate = File(directory, clean)
         if (!initialCandidate.exists()) return clean
 
@@ -322,23 +360,31 @@ object SuiteRecentDatabase {
         val snapshot = records.toList()
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val arr = JSONArray()
-                for (rec in snapshot) {
-                    val obj = JSONObject().apply {
-                        put("absolutePath", rec.absolutePath)
-                        put("fileName", rec.fileName)
-                        put("extension", rec.extension)
-                        put("editorToolId", rec.editorToolId)
-                        put("editorToolName", rec.editorToolName)
-                        put("activityType", rec.activityType.name)
-                        put("timestamp", rec.timestamp)
-                        put("isPinned", rec.isPinned)
+            synchronized(persistLock) {
+                try {
+                    val arr = JSONArray()
+                    for (rec in snapshot) {
+                        val obj = JSONObject().apply {
+                            put("absolutePath", rec.absolutePath)
+                            put("fileName", rec.fileName)
+                            put("extension", rec.extension)
+                            put("editorToolId", rec.editorToolId)
+                            put("editorToolName", rec.editorToolName)
+                            put("activityType", rec.activityType.name)
+                            put("timestamp", rec.timestamp)
+                            put("isPinned", rec.isPinned)
+                        }
+                        arr.put(obj)
                     }
-                    arr.put(obj)
-                }
-                File(appContext.filesDir, DB_FILE_NAME).writeText(arr.toString())
-            } catch (_: Exception) {}
+                    val target = File(appContext.filesDir, DB_FILE_NAME)
+                    val tmp = File(appContext.filesDir, "$DB_FILE_NAME.tmp")
+                    tmp.writeText(arr.toString())
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(arr.toString())
+                        tmp.delete()
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -346,11 +392,19 @@ object SuiteRecentDatabase {
         val snapshot = pinnedFolders.toList()
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val arr = JSONArray()
-                snapshot.forEach { arr.put(it) }
-                File(appContext.filesDir, PINNED_FOLDERS_DB_NAME).writeText(arr.toString())
-            } catch (_: Exception) {}
+            synchronized(persistLock) {
+                try {
+                    val arr = JSONArray()
+                    snapshot.forEach { arr.put(it) }
+                    val target = File(appContext.filesDir, PINNED_FOLDERS_DB_NAME)
+                    val tmp = File(appContext.filesDir, "$PINNED_FOLDERS_DB_NAME.tmp")
+                    tmp.writeText(arr.toString())
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(arr.toString())
+                        tmp.delete()
+                    }
+                } catch (_: Exception) {}
+            }
         }
     }
 

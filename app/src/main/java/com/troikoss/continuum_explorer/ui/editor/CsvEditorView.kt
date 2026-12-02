@@ -10,13 +10,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,15 +49,21 @@ fun CsvEditorView(
     onBackClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var rawText by remember(file.absolutePath, content) { mutableStateOf(content) }
     var lastSavedText by remember(file.absolutePath) { mutableStateOf(content) }
     val isModified = rawText != lastSavedText
     var showUnsavedDialog by remember { mutableStateOf(false) }
 
+    val undoStack = remember(file.absolutePath) { mutableStateListOf<List<List<String>>>() }
+    val redoStack = remember(file.absolutePath) { mutableStateListOf<List<List<String>>>() }
+
     var isGridView by remember { mutableStateOf(true) }
     var filterQuery by remember { mutableStateOf("") }
     var showCompactFilter by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var sortedColIndex by remember { mutableStateOf<Int?>(null) }
+    var sortAscending by remember { mutableStateOf(true) }
 
     val delimiter = remember(rawText) {
         val firstLine = rawText.lineSequence().firstOrNull().orEmpty()
@@ -68,7 +78,12 @@ fun CsvEditorView(
         mutableStateOf(parseCsvQuotesAware(rawText, delimiter))
     }
 
-    fun syncToRawText(newRows: List<List<String>>) {
+    fun syncToRawText(newRows: List<List<String>>, pushHistory: Boolean = true) {
+        if (pushHistory && newRows != csvRows) {
+            undoStack.add(csvRows)
+            if (undoStack.size > 30) undoStack.removeAt(0)
+            redoStack.clear()
+        }
         csvRows = newRows
         val builder = StringBuilder()
         for (row in newRows) {
@@ -81,6 +96,22 @@ fun CsvEditorView(
         val text = builder.toString().trimEnd('\n')
         rawText = text
         onContentChange(text)
+    }
+
+    fun performUndo() {
+        if (undoStack.isNotEmpty()) {
+            val prev = undoStack.removeAt(undoStack.lastIndex)
+            redoStack.add(csvRows)
+            syncToRawText(prev, pushHistory = false)
+        }
+    }
+
+    fun performRedo() {
+        if (redoStack.isNotEmpty()) {
+            val next = redoStack.removeAt(redoStack.lastIndex)
+            undoStack.add(csvRows)
+            syncToRawText(next, pushHistory = false)
+        }
     }
 
     var selectedCell by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -111,6 +142,33 @@ fun CsvEditorView(
         val newRows = csvRows.map { row -> row + "" }.toMutableList()
         if (newRows.isEmpty()) newRows.add(listOf(""))
         syncToRawText(newRows)
+    }
+
+    fun deleteColumn(colIdx: Int) {
+        val currentCols = csvRows.maxOfOrNull { it.size } ?: 1
+        if (currentCols <= 1) return
+        val newRows = csvRows.map { row ->
+            row.filterIndexed { index, _ -> index != colIdx }
+        }
+        selectedCell = null
+        syncToRawText(newRows)
+    }
+
+    fun sortByColumn(colIdx: Int) {
+        if (csvRows.size <= 2) return
+        val nextAsc = if (sortedColIndex == colIdx) !sortAscending else true
+        sortedColIndex = colIdx
+        sortAscending = nextAsc
+        val header = csvRows.first()
+        val body = csvRows.drop(1).sortedWith { a, b ->
+            val va = a.getOrNull(colIdx)?.trim().orEmpty()
+            val vb = b.getOrNull(colIdx)?.trim().orEmpty()
+            val na = va.toDoubleOrNull()
+            val nb = vb.toDoubleOrNull()
+            val cmp = if (na != null && nb != null) na.compareTo(nb) else va.compareTo(vb, ignoreCase = true)
+            if (nextAsc) cmp else -cmp
+        }
+        syncToRawText(listOf(header) + body)
     }
 
     val handleExit = {
@@ -218,6 +276,20 @@ fun CsvEditorView(
                     }
                 },
                 actionsContent = {
+                    IconButton(
+                        onClick = { performUndo() },
+                        enabled = undoStack.isNotEmpty(),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = { performRedo() },
+                        enabled = redoStack.isNotEmpty(),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
+                    }
                     if (isGridView) {
                         if (isLargeScreen) {
                             TonalSearchPill(
@@ -322,19 +394,35 @@ fun CsvEditorView(
                             expanded = showMoreMenu,
                             onDismissRequest = { showMoreMenu = false }
                         ) {
-                            if (!isLargeScreen && isGridView) {
+                            DropdownMenuItem(
+                                text = { Text("Add Row") },
+                                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                onClick = { showMoreMenu = false; addRow() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add Column") },
+                                leadingIcon = { Icon(Icons.Default.ViewColumn, contentDescription = null) },
+                                onClick = { showMoreMenu = false; addColumn() }
+                            )
+                            selectedCell?.let { (_, selCol) ->
                                 DropdownMenuItem(
-                                    text = { Text("Add Row") },
-                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; addRow() }
+                                    text = { Text("Delete Column ${getColName(selCol)}") },
+                                    leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
+                                    onClick = { showMoreMenu = false; deleteColumn(selCol) }
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Add Column") },
-                                    leadingIcon = { Icon(Icons.Default.ViewColumn, contentDescription = null) },
-                                    onClick = { showMoreMenu = false; addColumn() }
-                                )
-                                HorizontalDivider()
                             }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Copy as Markdown Table") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    val md = exportRowsToMarkdownTable(csvRows, maxCols)
+                                    val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    cb.setPrimaryClip(android.content.ClipData.newPlainText("Markdown Table", md))
+                                    Toast.makeText(context, "Copied Markdown Table to clipboard", Toast.LENGTH_SHORT).show()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (isFullScreen) "Show Tab Bar" else "Full Screen") },
                                 leadingIcon = {
@@ -410,19 +498,29 @@ fun CsvEditorView(
                                             thickness = 0.5.dp,
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                                         )
-                                        Box(
+                                        val isSorted = sortedColIndex == colIndex
+                                        Row(
                                             modifier = Modifier
                                                 .width(148.dp)
                                                 .fillMaxHeight()
+                                                .clickable { sortByColumn(colIndex) }
                                                 .padding(horizontal = 10.dp),
-                                            contentAlignment = Alignment.CenterStart
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
                                                 text = getColName(colIndex),
                                                 fontWeight = FontWeight.SemiBold,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (isSorted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            if (isSorted) {
+                                                Text(
+                                                    text = if (sortAscending) "▲" else "▼",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                     }
                                     Box(modifier = Modifier.width(40.dp))
@@ -463,6 +561,9 @@ fun CsvEditorView(
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f)
                                         )
                                         val cellText = row.getOrNull(colIndex) ?: ""
+                                        val displayText = remember(cellText, csvRows) {
+                                            evaluateFormulaOrValue(cellText, csvRows)
+                                        }
                                         val isSelected = selectedCell?.first == rowIndex && selectedCell?.second == colIndex
                                         Box(
                                             modifier = Modifier
@@ -483,7 +584,7 @@ fun CsvEditorView(
                                             contentAlignment = Alignment.CenterStart
                                         ) {
                                             Text(
-                                                text = cellText.ifEmpty { "—" },
+                                                text = displayText.ifEmpty { "—" },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = if (isHeaderRow || isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = when {
@@ -685,4 +786,58 @@ private fun getColName(index: Int): String {
     val first = (index / 26)
     val second = (index % 26)
     return if (first > 0) "${(64 + first).toChar()}${(65 + second).toChar()}" else "${(65 + second).toChar()}"
+}
+
+private fun evaluateFormulaOrValue(raw: String, rows: List<List<String>>): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("=") || trimmed.length < 6) return raw
+    val upper = trimmed.uppercase()
+    val fn = when {
+        upper.startsWith("=SUM(") -> "SUM"
+        upper.startsWith("=AVG(") -> "AVG"
+        upper.startsWith("=COUNT(") -> "COUNT"
+        else -> return raw
+    }
+    val inside = upper.substringAfter("(").substringBefore(")").trim()
+    val parts = inside.split(":")
+    if (parts.size != 2) return raw
+    val startRef = parseCellCoord(parts[0]) ?: return raw
+    val endRef = parseCellCoord(parts[1]) ?: return raw
+    val nums = mutableListOf<Double>()
+    for (r in minOf(startRef.first, endRef.first)..maxOf(startRef.first, endRef.first)) {
+        for (c in minOf(startRef.second, endRef.second)..maxOf(startRef.second, endRef.second)) {
+            val v = rows.getOrNull(r)?.getOrNull(c)?.trim()?.toDoubleOrNull()
+            if (v != null) nums.add(v)
+        }
+    }
+    return when (fn) {
+        "SUM" -> String.format(java.util.Locale.US, "%.2f", nums.sum()).removeSuffix(".00")
+        "AVG" -> if (nums.isEmpty()) "0" else String.format(java.util.Locale.US, "%.2f", nums.average()).removeSuffix(".00")
+        "COUNT" -> nums.size.toString()
+        else -> raw
+    }
+}
+
+private fun parseCellCoord(ref: String): Pair<Int, Int>? {
+    val letters = ref.takeWhile { it.isLetter() }
+    val digits = ref.dropWhile { it.isLetter() }
+    val row = digits.toIntOrNull()?.minus(1) ?: return null
+    if (letters.isEmpty() || row < 0) return null
+    var col = 0
+    for (ch in letters) {
+        col = col * 26 + (ch - 'A' + 1)
+    }
+    return row to (col - 1).coerceAtLeast(0)
+}
+
+private fun exportRowsToMarkdownTable(rows: List<List<String>>, maxCols: Int): String {
+    if (rows.isEmpty()) return ""
+    val sb = StringBuilder()
+    val header = rows.first()
+    sb.append("| ").append((0 until maxCols).joinToString(" | ") { header.getOrNull(it)?.ifBlank { getColName(it) } ?: getColName(it) }).append(" |\n")
+    sb.append("| ").append((0 until maxCols).joinToString(" | ") { "---" }).append(" |\n")
+    rows.drop(1).forEach { row ->
+        sb.append("| ").append((0 until maxCols).joinToString(" | ") { row.getOrNull(it).orEmpty() }).append(" |\n")
+    }
+    return sb.toString()
 }

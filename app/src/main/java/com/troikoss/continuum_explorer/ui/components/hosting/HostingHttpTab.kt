@@ -38,16 +38,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -65,11 +73,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -89,11 +100,118 @@ enum class HostingWebServiceMode {
 }
 
 /**
- * Pixel-Minimalist Material 3 Hosting Workspace for Web Server, SyncPlay, and Screen Share.
- * - Zero sub-headings (all descriptions live in Settings -> Help & Reference).
- * - Zero text truncation ("...") by dedicating full width to URLs and using concise grouped pill buttons.
- * - Distinct Mobile single-column vs Tablet/Foldable 2-column Bento layout with smooth resize transitions.
+ * 3-Tier Adaptive Button that strictly avoids ellipsis ("...") truncation:
+ * - Small width (< [iconOnlyThreshold]): shows Icon ONLY.
+ * - Medium width ([iconOnlyThreshold]..[iconAndTextThreshold]): shows Text ONLY (never "...").
+ * - Large width (> [iconAndTextThreshold]): shows Icon + Text (never "...").
  */
+@Composable
+fun ResponsiveAdaptiveActionButton(
+    icon: ImageVector,
+    mediumLabel: String,
+    largeLabel: String = mediumLabel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isPrimary: Boolean = false,
+    enabled: Boolean = true,
+    iconOnlyThreshold: Dp = 74.dp,
+    iconAndTextThreshold: Dp = 116.dp
+) {
+    val cs = MaterialTheme.colorScheme
+    BoxWithConstraints(modifier = modifier) {
+        val availWidth = maxWidth
+        val showIconOnly = availWidth < iconOnlyThreshold
+        val showIconAndText = availWidth >= iconAndTextThreshold
+        val padH = when {
+            showIconOnly -> 0.dp
+            showIconAndText -> 10.dp
+            else -> 6.dp
+        }
+
+        if (isPrimary) {
+            Button(
+                onClick = onClick,
+                enabled = enabled,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = padH, vertical = 0.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                AdaptiveButtonInnerContent(
+                    icon = icon,
+                    mediumLabel = mediumLabel,
+                    largeLabel = largeLabel,
+                    showIconOnly = showIconOnly,
+                    showIconAndText = showIconAndText
+                )
+            }
+        } else {
+            FilledTonalButton(
+                onClick = onClick,
+                enabled = enabled,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = padH, vertical = 0.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = cs.surfaceContainerHighest.copy(alpha = 0.72f),
+                    contentColor = cs.onSurface
+                ),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                AdaptiveButtonInnerContent(
+                    icon = icon,
+                    mediumLabel = mediumLabel,
+                    largeLabel = largeLabel,
+                    showIconOnly = showIconOnly,
+                    showIconAndText = showIconAndText
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdaptiveButtonInnerContent(
+    icon: ImageVector,
+    mediumLabel: String,
+    largeLabel: String,
+    showIconOnly: Boolean,
+    showIconAndText: Boolean
+) {
+    when {
+        showIconOnly -> {
+            Icon(
+                imageVector = icon,
+                contentDescription = largeLabel,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        showIconAndText -> {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = largeLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
+        }
+        else -> {
+            Text(
+                text = mediumLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
+        }
+    }
+}
 @Composable
 fun HostingHttpTab(
     isWideScreen: Boolean,
@@ -254,6 +372,7 @@ fun HostingHttpTab(
         ) {
             HttpServerControlCard(
                 context = context,
+                isWideScreen = isWideScreen,
                 isHttpRunning = isHttpRunning,
                 httpPortalUrl = httpPortalUrl,
                 onStartHttp = onStartHttp,
@@ -340,6 +459,7 @@ fun HostingHttpTab(
 @Composable
 private fun HttpServerControlCard(
     context: Context,
+    isWideScreen: Boolean,
     isHttpRunning: Boolean,
     httpPortalUrl: String,
     onStartHttp: () -> Unit,
@@ -398,10 +518,10 @@ private fun HttpServerControlCard(
                             shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(38.dp.scaled(uiScale))
+                                .height(40.dp.scaled(uiScale))
                                 .testTag("http_reload_server_button")
                         ) {
-                            Text("Reload", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Text("Reload", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
 
@@ -414,98 +534,102 @@ private fun HttpServerControlCard(
                         ),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .height(38.dp.scaled(uiScale))
+                            .height(40.dp.scaled(uiScale))
                             .testTag("http_toggle_server_button")
                     ) {
                         Text(
                             text = if (isHttpRunning) "Stop" else "Start",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            // Dedicated Full-Width Endpoint Pill (Zero "..." Truncation)
+            // Dedicated Full-Width Endpoint Pill with Horizontal Scroll
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 color = cs.surfaceContainerHighest.copy(alpha = 0.55f)
             ) {
-                Text(
-                    text = httpPortalUrl,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isHttpRunning) cs.primary else cs.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    maxLines = 1
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = httpPortalUrl,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isHttpRunning) cs.primary else cs.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
 
-            // Clean Grouped Button Bar
+            val openExternalBrowser: () -> Unit = {
+                if (!isHttpRunning) onStartHttp()
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(httpPortalUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilledTonalButton(
+                ResponsiveAdaptiveActionButton(
+                    icon = Icons.Default.ContentCopy,
+                    mediumLabel = "Copy",
+                    largeLabel = "Copy URL",
                     onClick = {
                         copyToClipboard(context, "Web URL", httpPortalUrl)
                         Toast.makeText(context, "Web URL copied", Toast.LENGTH_SHORT).show()
                     },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp.scaled(uiScale))
+                        .height(40.dp.scaled(uiScale))
                         .testTag("http_copy_url_button")
-                ) {
-                    Text("Copy", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+                )
 
-                FilledTonalButton(
+                ResponsiveAdaptiveActionButton(
+                    icon = Icons.Default.QrCode2,
+                    mediumLabel = "QR",
+                    largeLabel = "Show QR",
                     onClick = onShowQr,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp.scaled(uiScale))
+                        .height(40.dp.scaled(uiScale))
                         .testTag("http_show_qr_button")
-                ) {
-                    Text("QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+                )
 
-                FilledTonalButton(
+                ResponsiveAdaptiveActionButton(
+                    icon = Icons.Default.Visibility,
+                    mediumLabel = "Preview",
+                    largeLabel = "Preview",
                     onClick = onOpenPreview,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp.scaled(uiScale))
+                        .height(40.dp.scaled(uiScale))
                         .testTag("http_open_preview_modal_button")
-                ) {
-                    Text("Preview", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+                )
 
-                FilledTonalButton(
-                    onClick = {
-                        if (!isHttpRunning) onStartHttp()
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(httpPortalUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                            )
-                        }
-                    },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ResponsiveAdaptiveActionButton(
+                    icon = Icons.Default.OpenInBrowser,
+                    mediumLabel = "Browser",
+                    largeLabel = "Browser",
+                    onClick = openExternalBrowser,
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp.scaled(uiScale))
+                        .height(40.dp.scaled(uiScale))
                         .testTag("http_open_external_button")
-                ) {
-                    Text("Browser", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
+                )
             }
         }
     }
@@ -521,7 +645,7 @@ private fun HttpContentSourceCard(
     val uiScale = LocalUiScale.current
     val isCustomSite = websiteTargetPath.isNotBlank()
     val folderName = remember(websiteTargetPath) {
-        if (websiteTargetPath.isBlank()) "Shared Storage" else File(websiteTargetPath).name.ifBlank { websiteTargetPath }
+        if (websiteTargetPath.isBlank()) "Shared" else File(websiteTargetPath).name.ifBlank { websiteTargetPath }
     }
 
     Surface(
@@ -569,7 +693,9 @@ private fun HttpContentSourceCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 HttpModePill(
-                    label = "Web Portal",
+                    icon = Icons.Default.Language,
+                    mediumLabel = "Portal",
+                    largeLabel = "Web Portal",
                     selected = !isCustomSite,
                     onClick = { if (isCustomSite) onClearWebsiteSource() },
                     modifier = Modifier
@@ -577,7 +703,9 @@ private fun HttpContentSourceCard(
                         .testTag("http_mode_portal_button")
                 )
                 HttpModePill(
-                    label = "Custom Folder",
+                    icon = Icons.Default.Folder,
+                    mediumLabel = "Custom",
+                    largeLabel = "Custom Folder",
                     selected = isCustomSite,
                     onClick = onSelectWebsiteSource,
                     modifier = Modifier
@@ -591,16 +719,16 @@ private fun HttpContentSourceCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.Folder,
+                        mediumLabel = "Folder",
+                        largeLabel = "Change Folder",
                         onClick = onSelectWebsiteSource,
-                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
                             .height(36.dp.scaled(uiScale))
                             .testTag("http_pick_source_button")
-                    ) {
-                        Text("Change Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                     FilledTonalButton(
                         onClick = onClearWebsiteSource,
                         shape = CircleShape,
@@ -612,7 +740,7 @@ private fun HttpContentSourceCard(
                             .height(36.dp.scaled(uiScale))
                             .testTag("http_clear_source_button")
                     ) {
-                        Text("Reset", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Reset", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                     }
                 }
             }
@@ -671,47 +799,44 @@ private fun HttpMiniAppsStudioCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.Visibility,
+                        mediumLabel = "Open",
+                        largeLabel = "Open Studio",
                         onClick = onOpenMiniAppsPreview,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .weight(1.2f)
-                            .height(36.dp.scaled(uiScale))
+                            .weight(1.1f)
+                            .height(38.dp.scaled(uiScale))
                             .testTag("http_open_miniapps_button")
-                    ) {
-                        Text("Open Studio", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                    )
 
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.ContentCopy,
+                        mediumLabel = "Copy",
+                        largeLabel = "Copy URL",
                         onClick = {
                             copyToClipboard(context, "Mini-Apps URL", miniAppsUrl)
                             Toast.makeText(context, "Mini-Apps URL copied", Toast.LENGTH_SHORT).show()
                         },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
+                            .height(38.dp.scaled(uiScale))
                             .testTag("http_miniapps_copy_button")
-                    ) {
-                        Text("Copy", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                    )
 
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.QrCode2,
+                        mediumLabel = "QR",
+                        largeLabel = "Show QR",
                         onClick = {
                             if (!isHttpRunning) onStartHttp()
                             onShowQr()
                         },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .weight(0.8f)
-                            .height(36.dp.scaled(uiScale))
+                            .weight(0.9f)
+                            .height(38.dp.scaled(uiScale))
                             .testTag("http_miniapps_qr_button")
-                    ) {
-                        Text("QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                    )
                 }
             }
         }
@@ -931,7 +1056,7 @@ private fun DedicatedSyncPlayTabContent(
                                 .background(if (syncRoomState.isActive) Color(0xFF10B981) else cs.outlineVariant)
                         )
                         Text(
-                            text = "SyncPlay",
+                            text = "SyncPlay Room",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = cs.onSurface,
@@ -939,7 +1064,72 @@ private fun DedicatedSyncPlayTabContent(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (syncRoomState.isActive) {
+                            Surface(
+                                shape = CircleShape,
+                                color = cs.primaryContainer
+                            ) {
+                                Text(
+                                    text = "${syncRoomState.connectedClients} Viewers",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    maxLines = 1
+                                )
+                            }
+                            Button(
+                                onClick = onStopSyncPlay,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = cs.errorContainer,
+                                    contentColor = cs.onErrorContainer
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(38.dp.scaled(uiScale))
+                                    .testTag("syncplay_stop_button")
+                            ) {
+                                Text("Stop", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                // STEP 1: Select Media File
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cs.surfaceContainerHighest.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "1. Media Source",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (syncRoomState.isActive && syncRoomState.fileName.isNotBlank()) {
+                                    "${syncRoomState.fileName} (${syncRoomState.mediaType})"
+                                } else {
+                                    "Choose an audio or video file to start room"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Button(
                             onClick = onSelectSyncPlayMedia,
                             shape = CircleShape,
@@ -954,84 +1144,70 @@ private fun DedicatedSyncPlayTabContent(
                                 maxLines = 1
                             )
                         }
-
-                        if (syncRoomState.isActive) {
-                            Button(
-                                onClick = onStopSyncPlay,
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = cs.errorContainer,
-                                    contentColor = cs.onErrorContainer
-                                ),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(38.dp.scaled(uiScale))
-                                    .testTag("syncplay_stop_button")
-                            ) {
-                                Text("Stop", fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        }
                     }
                 }
 
-                // Dedicated Full-Width Endpoint Pill (Zero "..." Truncation)
+                // STEP 2: Invite Viewers (Scrollable Endpoint Pill + Action Buttons)
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainerHighest.copy(alpha = 0.55f)
                 ) {
-                    Text(
-                        text = effectiveShareUrl,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (syncRoomState.isActive) cs.primary else cs.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        maxLines = 1
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = effectiveShareUrl,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (syncRoomState.isActive) cs.primary else cs.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                 }
 
-                // Clean Grouped Action Buttons Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.ContentCopy,
+                        mediumLabel = "Copy",
+                        largeLabel = "Copy Link",
                         onClick = {
                             copyToClipboard(context, "SyncPlay URL", effectiveShareUrl)
                             Toast.makeText(context, "SyncPlay link copied", Toast.LENGTH_SHORT).show()
                         },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                    ) {
-                        Text("Copy", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                            .height(40.dp.scaled(uiScale))
+                    )
 
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.QrCode2,
+                        mediumLabel = "QR",
+                        largeLabel = "Show QR",
                         onClick = { onShowQr("SyncPlay QR", effectiveShareUrl, effectiveShareUrl) },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                    ) {
-                        Text("QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                            .height(40.dp.scaled(uiScale))
+                    )
 
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.Visibility,
+                        mediumLabel = "Player",
+                        largeLabel = "Web Player",
                         onClick = onOpenWebPlayer,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                    ) {
-                        Text("Player", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                            .height(40.dp.scaled(uiScale))
+                    )
                 }
 
+                // STEP 3: Synchronized Transport Bar
                 if (syncRoomState.isActive) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -1048,64 +1224,80 @@ private fun DedicatedSyncPlayTabContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
+                                    text = "3. Master Transport",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
                                     text = formatDurationMs(liveSyncPosMs),
                                     style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
                                     fontWeight = FontWeight.Bold,
                                     color = cs.primary
                                 )
+                            }
 
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            SyncPlayManager.triggerScheduledCommand(
-                                                context = context,
-                                                action = "SEEK",
-                                                targetPositionMs = (liveSyncPosMs - 10_000L).coerceAtLeast(0L)
-                                            )
-                                        },
-                                        shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(34.dp.scaled(uiScale))
-                                    ) {
-                                        Text("-10s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                    }
-
-                                    Button(
-                                        onClick = {
-                                            SyncPlayManager.triggerScheduledCommand(
-                                                context = context,
-                                                action = if (syncRoomState.isPlaying) "PAUSE" else "PLAY",
-                                                targetPositionMs = liveSyncPosMs
-                                            )
-                                        },
-                                        shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(36.dp.scaled(uiScale))
-                                    ) {
-                                        Text(
-                                            text = if (syncRoomState.isPlaying) "Pause" else "Play",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        SyncPlayManager.triggerScheduledCommand(
+                                            context = context,
+                                            action = "SEEK",
+                                            targetPositionMs = (liveSyncPosMs - 10_000L).coerceAtLeast(0L)
                                         )
-                                    }
+                                    },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp.scaled(uiScale))
+                                ) {
+                                    Text("-10s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+                                }
 
-                                    FilledTonalButton(
-                                        onClick = {
-                                            SyncPlayManager.triggerScheduledCommand(
-                                                context = context,
-                                                action = "SEEK",
-                                                targetPositionMs = liveSyncPosMs + 10_000L
-                                            )
-                                        },
-                                        shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(34.dp.scaled(uiScale))
-                                    ) {
-                                        Text("+10s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                    }
+                                Button(
+                                    onClick = {
+                                        SyncPlayManager.triggerScheduledCommand(
+                                            context = context,
+                                            action = if (syncRoomState.isPlaying) "PAUSE" else "PLAY",
+                                            targetPositionMs = liveSyncPosMs
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1.3f)
+                                        .height(40.dp.scaled(uiScale))
+                                ) {
+                                    Text(
+                                        text = if (syncRoomState.isPlaying) "Pause All" else "Play All",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                }
+
+                                FilledTonalButton(
+                                    onClick = {
+                                        SyncPlayManager.triggerScheduledCommand(
+                                            context = context,
+                                            action = "SEEK",
+                                            targetPositionMs = liveSyncPosMs + 10_000L
+                                        )
+                                    },
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp.scaled(uiScale))
+                                ) {
+                                    Text("+10s", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                                 }
                             }
 
@@ -1328,20 +1520,26 @@ private fun DedicatedScreenShareTabContent(
                     }
                 }
 
-                // Dedicated Full-Width Endpoint Pill
+                // Dedicated Full-Width Endpoint Pill with Horizontal Scroll
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceContainerHighest.copy(alpha = 0.55f)
                 ) {
-                    Text(
-                        text = screenShareUrl,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isScreenShareRunning) cs.primary else cs.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        maxLines = 1
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = screenShareUrl,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isScreenShareRunning) cs.primary else cs.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                 }
 
                 // Clean Grouped Action Row
@@ -1349,41 +1547,38 @@ private fun DedicatedScreenShareTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.ContentCopy,
+                        mediumLabel = "Copy",
+                        largeLabel = "Copy URL",
                         onClick = {
                             copyToClipboard(context, "Screen Share URL", screenShareUrl)
                             Toast.makeText(context, "Screen Share URL copied", Toast.LENGTH_SHORT).show()
                         },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                    ) {
-                        Text("Copy", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                            .height(38.dp.scaled(uiScale))
+                    )
 
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.QrCode2,
+                        mediumLabel = "QR",
+                        largeLabel = "Show QR",
                         onClick = { onShowQr("Screen Share QR", screenShareUrl, screenShareUrl) },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                    ) {
-                        Text("QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                            .height(38.dp.scaled(uiScale))
+                    )
 
-                    FilledTonalButton(
+                    ResponsiveAdaptiveActionButton(
+                        icon = Icons.Default.Visibility,
+                        mediumLabel = "View",
+                        largeLabel = "View Stream",
                         onClick = onOpenStreamPreview,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                    ) {
-                        Text("View", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                            .height(38.dp.scaled(uiScale))
+                    )
                 }
             }
         }
@@ -1510,7 +1705,9 @@ private fun MinimalSwitchRow(
 
 @Composable
 private fun HttpModePill(
-    label: String,
+    icon: ImageVector,
+    mediumLabel: String,
+    largeLabel: String = mediumLabel,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1523,20 +1720,56 @@ private fun HttpModePill(
         shape = CircleShape,
         color = if (selected) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.65f),
         contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-        modifier = modifier.height(36.dp.scaled(uiScale))
+        modifier = modifier.height(38.dp.scaled(uiScale))
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                maxLines = 1
-            )
+            val showIconOnly = maxWidth < 68.dp
+            val showIconAndText = maxWidth >= 122.dp
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                when {
+                    showIconOnly -> {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = largeLabel,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    showIconAndText -> {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = largeLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = mediumLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip
+                        )
+                    }
+                }
+            }
         }
     }
 }

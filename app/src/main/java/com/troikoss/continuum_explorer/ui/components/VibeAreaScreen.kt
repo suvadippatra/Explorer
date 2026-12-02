@@ -44,6 +44,7 @@ import com.troikoss.continuum_explorer.model.UniversalFile
 import com.troikoss.continuum_explorer.rules.MiniAppRegistry
 import com.troikoss.continuum_explorer.rules.MiniAppRuleDescriptor
 import com.troikoss.continuum_explorer.server.ServerManager
+import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
 import com.troikoss.continuum_explorer.ui.components.suite.HoverPreviewPopupHost
 import com.troikoss.continuum_explorer.ui.components.suite.SingleRowCommandBar
 import com.troikoss.continuum_explorer.ui.components.suite.TonalSearchPill
@@ -54,7 +55,15 @@ import com.troikoss.continuum_explorer.utils.open
 import com.troikoss.continuum_explorer.utils.openInEdit
 import com.troikoss.continuum_explorer.utils.openInFileConverter
 import com.troikoss.continuum_explorer.utils.toUniversal
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+
+private enum class SuiteSortMode(val label: String) {
+    RECENT("Recent"),
+    NAME("Name"),
+    SIZE("Size")
+}
 
 data class EditorTool(
     val id: String,
@@ -108,11 +117,13 @@ fun VibeAreaScreen(
     var selectedFilterId by remember { mutableStateOf("all") }
     var selectedFolderFilterPath by remember { mutableStateOf<String?>(null) }
     var isGridView by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(SuiteSortMode.RECENT) }
     val isFullScreen by SettingsManager.isFullScreenTabBarHidden
     val isWideSidebarCollapsed by SettingsManager.isWideSidebarCollapsed
 
     LaunchedEffect(Unit) {
         SuiteRecentDatabase.init(context)
+        SuiteRecentDatabase.pruneStaleRecords(context)
         FtpBucketManager.initialize(context)
     }
 
@@ -130,8 +141,8 @@ fun VibeAreaScreen(
         allValidRecentPairs.filter { it.first.isPinned }
     }
 
-    val suiteRecentPairs = remember(allValidRecentPairs, searchQuery, selectedFilterId, selectedFolderFilterPath) {
-        allValidRecentPairs.filter { (rec, _) ->
+    val suiteRecentPairs = remember(allValidRecentPairs, searchQuery, selectedFilterId, selectedFolderFilterPath, sortMode) {
+        val filtered = allValidRecentPairs.filter { (rec, _) ->
             val matchesFilter = when (selectedFilterId) {
                 "all" -> true
                 "pinned" -> rec.isPinned
@@ -149,6 +160,20 @@ fun VibeAreaScreen(
                 rec.extension.contains(q, ignoreCase = true) ||
                 rec.editorToolName.contains(q, ignoreCase = true)
             matchesFilter && matchesFolder && matchesQuery
+        }
+        when (sortMode) {
+            SuiteSortMode.RECENT -> filtered.sortedWith(
+                compareByDescending<Pair<SuiteRecentRecord, UniversalFile>> { it.first.isPinned }
+                    .thenByDescending { it.first.timestamp }
+            )
+            SuiteSortMode.NAME -> filtered.sortedWith(
+                compareByDescending<Pair<SuiteRecentRecord, UniversalFile>> { it.first.isPinned }
+                    .thenBy { it.first.fileName.lowercase() }
+            )
+            SuiteSortMode.SIZE -> filtered.sortedWith(
+                compareByDescending<Pair<SuiteRecentRecord, UniversalFile>> { it.first.isPinned }
+                    .thenByDescending { it.second.length }
+            )
         }
     }
 
@@ -928,18 +953,44 @@ fun VibeAreaScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = { isGridView = !isGridView },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("suite_recent_view_toggle")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
-                                contentDescription = if (isGridView) "Table View" else "Grid View",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Surface(
+                                onClick = {
+                                    val all = SuiteSortMode.entries
+                                    sortMode = all[(all.indexOf(sortMode) + 1) % all.size]
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier
+                                    .height((28f * uiScale).dp)
+                                    .testTag("suite_sort_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.SwapVert, contentDescription = "Sort", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                    Text(sortMode.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { isGridView = !isGridView },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("suite_recent_view_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (isGridView) Icons.Default.ViewList else Icons.Default.GridView,
+                                    contentDescription = if (isGridView) "Table View" else "Grid View",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -947,6 +998,7 @@ fun VibeAreaScreen(
                 // Recent Files Content (Empty / Grid / Dense Desktop Table)
                 if (suiteRecentPairs.isEmpty()) {
                     item {
+                        val hasActiveFilter = searchQuery.isNotBlank() || selectedFolderFilterPath != null || selectedFilterId != "all"
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -960,20 +1012,33 @@ fun VibeAreaScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (searchQuery.isNotBlank() || selectedFolderFilterPath != null)
-                                        "No matching files in current filter"
-                                    else
-                                        "No recent files yet",
+                                    text = if (hasActiveFilter) "No matching files" else "No recent files yet",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                FilledTonalButton(
-                                    onClick = { showCreateFileDialog = true },
-                                    shape = RoundedCornerShape(999.dp)
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("New File")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (hasActiveFilter) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                searchQuery = ""
+                                                selectedFilterId = "all"
+                                                selectedFolderFilterPath = null
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.testTag("suite_reset_filters_button")
+                                        ) {
+                                            Text("Reset")
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { showCreateFileDialog = true },
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("New File")
+                                    }
                                 }
                             }
                         }
@@ -998,6 +1063,14 @@ fun VibeAreaScreen(
                                     onRename = {
                                         renameInputText = fileRef.name
                                         renameTargetFile = fileRef
+                                    },
+                                    onDuplicate = {
+                                        val copy = SuiteRecentDatabase.duplicateRecordFile(context, fileRef)
+                                        if (copy != null) Toast.makeText(context, "Duplicated: ${copy.name}", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onCastOmniOS = {
+                                        OmniOSStateEngine.castFileFromHostExplorer(fileRef)
+                                        Toast.makeText(context, "Cast to OmniOS: ${fileRef.name}", Toast.LENGTH_SHORT).show()
                                     },
                                     onHostLive = { hostFileOrFolderLive(fileRef) },
                                     onRemove = { SuiteRecentDatabase.removeRecord(context, rec.absolutePath) },
@@ -1065,6 +1138,14 @@ fun VibeAreaScreen(
                             onRename = {
                                 renameInputText = fileRef.name
                                 renameTargetFile = fileRef
+                            },
+                            onDuplicate = {
+                                val copy = SuiteRecentDatabase.duplicateRecordFile(context, fileRef)
+                                if (copy != null) Toast.makeText(context, "Duplicated: ${copy.name}", Toast.LENGTH_SHORT).show()
+                            },
+                            onCastOmniOS = {
+                                OmniOSStateEngine.castFileFromHostExplorer(fileRef)
+                                Toast.makeText(context, "Cast to OmniOS: ${fileRef.name}", Toast.LENGTH_SHORT).show()
                             },
                             onHostLive = { hostFileOrFolderLive(fileRef) },
                             onRemove = { SuiteRecentDatabase.removeRecord(context, rec.absolutePath) }
@@ -1139,6 +1220,8 @@ private fun SuiteRecentTableRow(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onCastOmniOS: () -> Unit,
     onHostLive: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -1306,6 +1389,14 @@ private fun SuiteRecentTableRow(
                         showRowMenu = false
                         onRename()
                     },
+                    onDuplicate = {
+                        showRowMenu = false
+                        onDuplicate()
+                    },
+                    onCastOmniOS = {
+                        showRowMenu = false
+                        onCastOmniOS()
+                    },
                     onHostLive = {
                         showRowMenu = false
                         onHostLive()
@@ -1330,6 +1421,8 @@ private fun SuiteRecentGridTile(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onCastOmniOS: () -> Unit,
     onHostLive: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier
@@ -1338,8 +1431,10 @@ private fun SuiteRecentGridTile(
     var tileBounds by remember { mutableStateOf<Rect?>(null) }
     var showTileMenu by remember { mutableStateOf(false) }
     val isImage = record.extension in setOf("jpg", "jpeg", "png", "webp", "bmp")
-    val snippet = remember(fileRef.absolutePath, fileRef.lastModified()) {
-        SuiteRecentDatabase.readContentPreviewSnippet(fileRef)
+    val snippet by produceState(initialValue = "", key1 = fileRef.absolutePath, key2 = fileRef.lastModified()) {
+        value = withContext(Dispatchers.IO) {
+            SuiteRecentDatabase.readContentPreviewSnippet(fileRef)
+        }
     }
 
     Surface(
@@ -1444,6 +1539,14 @@ private fun SuiteRecentGridTile(
                             showTileMenu = false
                             onRename()
                         },
+                        onDuplicate = {
+                            showTileMenu = false
+                            onDuplicate()
+                        },
+                        onCastOmniOS = {
+                            showTileMenu = false
+                            onCastOmniOS()
+                        },
                         onHostLive = {
                             showTileMenu = false
                             onHostLive()
@@ -1483,6 +1586,8 @@ private fun SuiteRecentItemDropdownMenu(
     onDismiss: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onCastOmniOS: () -> Unit,
     onHostLive: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -1507,6 +1612,16 @@ private fun SuiteRecentItemDropdownMenu(
             text = { Text("Rename") },
             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
             onClick = onRename
+        )
+        DropdownMenuItem(
+            text = { Text("Duplicate") },
+            leadingIcon = { Icon(Icons.Default.FileCopy, contentDescription = null) },
+            onClick = onDuplicate
+        )
+        DropdownMenuItem(
+            text = { Text("Cast to OmniOS") },
+            leadingIcon = { Icon(Icons.Default.Cast, contentDescription = null) },
+            onClick = onCastOmniOS
         )
         DropdownMenuItem(
             text = { Text("Host via Web Portal") },

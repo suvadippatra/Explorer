@@ -118,6 +118,19 @@ object OmniOSAudioRoutingManager {
         }
     }
 
+    fun setHostVolumePercent(percent: Int) {
+        val am = audioManager ?: return
+        val clamped = percent.coerceIn(0, 100)
+        try {
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetVol = ((clamped / 100f) * maxVol).toInt().coerceIn(0, maxVol)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to set host stream volume: ${e.message}")
+        }
+        refreshDeviceAudioInfo()
+    }
+
     @SuppressLint("MissingPermission")
     fun startPlaybackCapture(mediaProjection: MediaProjection): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {

@@ -43,6 +43,9 @@ data class OmniOSAdminSettings(
     val fullStorageAccessEnabled: Boolean = true,
     val showDesktopIcons: Boolean = false,
     val nightLightEnabled: Boolean = false,
+    val networkServicesEnabled: Boolean = true,
+    val dndEnabled: Boolean = false,
+    val presentationModeEnabled: Boolean = false,
     val activeCastMethod: String = "web", // "wireless" | "web" | "wired" | "receiver" | "builtin"
     val settingsVisibility: Map<String, Boolean> = defaultSettingsVisibility(),
     val sharedCastPaths: List<String> = emptyList(),
@@ -62,6 +65,9 @@ data class OmniOSAdminSettings(
         put("fullStorageAccessEnabled", fullStorageAccessEnabled)
         put("showDesktopIcons", showDesktopIcons)
         put("nightLightEnabled", nightLightEnabled)
+        put("networkServicesEnabled", networkServicesEnabled)
+        put("dndEnabled", dndEnabled)
+        put("presentationModeEnabled", presentationModeEnabled)
         put("activeCastMethod", activeCastMethod)
         put("allowedApps", JSONArray(allowedApps.toList()))
         put("settingsVisibility", JSONObject().apply {
@@ -101,6 +107,7 @@ object OmniOSAppCatalog {
         OmniOSAppDescriptor("photo_studio", "Photo Studio", OmniOSAppCategory.MY_SUITE),
         OmniOSAppDescriptor("file_converter", "File Converter", OmniOSAppCategory.MY_SUITE),
         // OmniOS Core Desktop Apps
+        OmniOSAppDescriptor("host_connect", "Host Connect", OmniOSAppCategory.OMNIOS_CORE),
         OmniOSAppDescriptor("browser", "Web Browser", OmniOSAppCategory.OMNIOS_CORE),
         OmniOSAppDescriptor("syncplay", "SyncPlay", OmniOSAppCategory.OMNIOS_CORE),
         OmniOSAppDescriptor("video", "Video Player", OmniOSAppCategory.OMNIOS_CORE),
@@ -125,6 +132,7 @@ object OmniOSAdminConfigStore {
     private const val PREFS_NAME = "omnios_admin_governance_prefs"
     private const val KEY_ALLOWED_APPS = "allowed_apps"
     private const val KEY_CATALOG_V2_MIGRATED = "catalog_v2_migrated"
+    private const val KEY_CATALOG_V3_MIGRATED = "catalog_v3_migrated"
     private const val KEY_TOUCH_ENABLED = "touch_enabled"
     private const val KEY_AUDIO_ROUTE = "audio_route"
     private const val KEY_BRIGHTNESS = "brightness"
@@ -138,6 +146,9 @@ object OmniOSAdminConfigStore {
     private const val KEY_FULL_STORAGE = "full_storage_access_enabled"
     private const val KEY_SHOW_DESKTOP_ICONS = "show_desktop_icons"
     private const val KEY_NIGHT_LIGHT = "night_light_enabled"
+    private const val KEY_NETWORK_SERVICES = "network_services_enabled"
+    private const val KEY_DND_ENABLED = "dnd_enabled"
+    private const val KEY_PRESENTATION_MODE = "presentation_mode_enabled"
     private const val KEY_ACTIVE_CAST_METHOD = "active_cast_method"
     private const val KEY_SETTINGS_VIS = "settings_visibility"
     private const val KEY_SHARED_PATHS = "shared_cast_paths"
@@ -161,12 +172,14 @@ object OmniOSAdminConfigStore {
         val storedApps = if (rawStoredApps == null) {
             OmniOSAppCatalog.defaultAllowedIds
         } else {
-            if (!sp.getBoolean(KEY_CATALOG_V2_MIGRATED, false)) {
+            if (!sp.getBoolean(KEY_CATALOG_V2_MIGRATED, false) || !sp.getBoolean(KEY_CATALOG_V3_MIGRATED, false)) {
                 rawStoredApps.add("office_viewer")
                 rawStoredApps.add("browser")
+                rawStoredApps.add("host_connect")
                 sp.edit()
                     .putStringSet(KEY_ALLOWED_APPS, rawStoredApps)
                     .putBoolean(KEY_CATALOG_V2_MIGRATED, true)
+                    .putBoolean(KEY_CATALOG_V3_MIGRATED, true)
                     .apply()
             }
             rawStoredApps.toSet()
@@ -210,6 +223,9 @@ object OmniOSAdminConfigStore {
             fullStorageAccessEnabled = sp.getBoolean(KEY_FULL_STORAGE, true),
             showDesktopIcons = sp.getBoolean(KEY_SHOW_DESKTOP_ICONS, false),
             nightLightEnabled = sp.getBoolean(KEY_NIGHT_LIGHT, false),
+            networkServicesEnabled = sp.getBoolean(KEY_NETWORK_SERVICES, true),
+            dndEnabled = sp.getBoolean(KEY_DND_ENABLED, false),
+            presentationModeEnabled = sp.getBoolean(KEY_PRESENTATION_MODE, false),
             activeCastMethod = sp.getString(KEY_ACTIVE_CAST_METHOD, "web") ?: "web",
             settingsVisibility = visMap,
             sharedCastPaths = sharedPaths.distinct()
@@ -234,6 +250,9 @@ object OmniOSAdminConfigStore {
             putBoolean(KEY_FULL_STORAGE, updated.fullStorageAccessEnabled)
             putBoolean(KEY_SHOW_DESKTOP_ICONS, updated.showDesktopIcons)
             putBoolean(KEY_NIGHT_LIGHT, updated.nightLightEnabled)
+            putBoolean(KEY_NETWORK_SERVICES, updated.networkServicesEnabled)
+            putBoolean(KEY_DND_ENABLED, updated.dndEnabled)
+            putBoolean(KEY_PRESENTATION_MODE, updated.presentationModeEnabled)
             putString(KEY_ACTIVE_CAST_METHOD, updated.activeCastMethod)
             putString(KEY_SETTINGS_VIS, JSONObject().apply {
                 updated.settingsVisibility.forEach { (k, v) -> put(k, v) }
@@ -328,6 +347,24 @@ object OmniOSAdminConfigStore {
 
     fun setNightLightEnabled(enabled: Boolean) {
         persistAndNotify { it.copy(nightLightEnabled = enabled) }
+    }
+
+    fun setNetworkServicesEnabled(enabled: Boolean) {
+        persistAndNotify { it.copy(networkServicesEnabled = enabled) }
+    }
+
+    fun setDndEnabled(enabled: Boolean) {
+        persistAndNotify { it.copy(dndEnabled = enabled) }
+    }
+
+    fun setPresentationModeEnabled(enabled: Boolean) {
+        persistAndNotify {
+            it.copy(
+                presentationModeEnabled = enabled,
+                dndEnabled = if (enabled) true else it.dndEnabled,
+                showDesktopIcons = if (enabled) false else it.showDesktopIcons
+            )
+        }
     }
 
     fun setActiveCastMethod(method: String) {

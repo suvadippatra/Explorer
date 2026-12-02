@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import com.troikoss.continuum_explorer.server.ServerManager
 import com.troikoss.continuum_explorer.server.SyncPlayManager
@@ -67,13 +69,19 @@ data class OmniOSNotificationItem(
     val id: String,
     val title: String,
     val body: String,
-    val time: String
+    val time: String,
+    val actionLabel: String = "",
+    val actionAppId: String = "",
+    val actionFilePath: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("title", title)
         put("body", body)
         put("time", time)
+        if (actionLabel.isNotBlank()) put("actionLabel", actionLabel)
+        if (actionAppId.isNotBlank()) put("actionAppId", actionAppId)
+        if (actionFilePath.isNotBlank()) put("actionFilePath", actionFilePath)
     }
 }
 
@@ -127,6 +135,14 @@ object OmniOSStateEngine {
     private var quickPanelBluetooth: Boolean = true
     @Volatile
     private var quickPanelVolume: Int = 80
+    @Volatile
+    private var hostConnectivityLabel: String = "Wi-Fi • Online"
+    @Volatile
+    private var lastLowBatteryWarnLevel: Int = 100
+    @Volatile
+    private var lastHighTempWarned: Boolean = false
+    @Volatile
+    private var lastChargingState: Boolean? = null
 
     private val _systemStats = MutableStateFlow(OmniOSSystemStats())
     val systemStats: StateFlow<OmniOSSystemStats> = _systemStats.asStateFlow()
@@ -146,6 +162,28 @@ object OmniOSStateEngine {
 
     private val _showFloatingPipBubble = MutableStateFlow(false)
     val showFloatingPipBubble: StateFlow<Boolean> = _showFloatingPipBubble.asStateFlow()
+
+    // Reactive desktop state for Host "Pixel Hardware Deck" 16:9 Mini-Monitor & Dynamic Context Bar
+    private val _openWindowsFlow = MutableStateFlow<List<OmniOSWindowState>>(emptyList())
+    val openWindowsFlow: StateFlow<List<OmniOSWindowState>> = _openWindowsFlow.asStateFlow()
+
+    private val _focusedAppIdFlow = MutableStateFlow("files")
+    val focusedAppIdFlow: StateFlow<String> = _focusedAppIdFlow.asStateFlow()
+
+    private val _activeWorkspaceFlow = MutableStateFlow(1)
+    val activeWorkspaceFlow: StateFlow<Int> = _activeWorkspaceFlow.asStateFlow()
+
+    private val _clipboardTextFlow = MutableStateFlow("")
+    val clipboardTextFlow: StateFlow<String> = _clipboardTextFlow.asStateFlow()
+
+    private fun refreshDesktopFlows() {
+        val sorted = windows.values.sortedBy { it.zIndex }
+        _openWindowsFlow.value = sorted
+        val topActive = sorted.lastOrNull { !it.isMinimized }
+        if (topActive != null) {
+            _focusedAppIdFlow.value = topActive.appId
+        }
+    }
 
     @Volatile
     var onDeltaBroadcast: ((JSONArray) -> Unit)? = null
@@ -179,6 +217,7 @@ object OmniOSStateEngine {
         winCounter.set(1)
         _isRemoteBootActivated.value = false
         _remoteDisplayConnected.value = false
+        _activeWorkspaceFlow.value = 1
         synchronized(notifications) {
             notifications.clear()
             notifications.add(
@@ -195,6 +234,7 @@ object OmniOSStateEngine {
         if (room.isActive) {
             syncWithSyncPlayState(room, force = true)
         }
+        refreshDesktopFlows()
     }
 
     /**
@@ -243,6 +283,62 @@ object OmniOSStateEngine {
         onRemoteInputBroadcast?.invoke(eventJson)
     }
 
+    fun dispatchWorkspaceSwitch(workspaceIndex: Int = 0, delta: Int = 0) {
+        val nextWs = if (workspaceIndex in 1..3) {
+            workspaceIndex
+        } else {
+            val cur = _activeWorkspaceFlow.value
+            ((cur - 1 + delta + 3) % 3) + 1
+        }
+        _activeWorkspaceFlow.value = nextWs
+        dispatchHostRemoteInput(JSONObject().apply {
+            put("type", "workspace_switch")
+            put("workspace", nextWs)
+        })
+    }
+
+    fun dispatchMissionControlToggle() {
+        dispatchHostRemoteInput(JSONObject().apply {
+            put("type", "mission_control")
+        })
+    }
+
+    fun dispatchLaserPointer(dx: Float, dy: Float, active: Boolean) {
+        dispatchHostRemoteInput(JSONObject().apply {
+            put("type", if (active) "laser_move" else "laser_off")
+            put("dx", dx.toDouble())
+            put("dy", dy.toDouble())
+        })
+    }
+
+    fun dispatchClipboardBeam(text: String) {
+        if (text.isBlank()) return
+        _clipboardTextFlow.value = text
+        dispatchHostRemoteInput(JSONObject().apply {
+            put("type", "clipboard_beam")
+            put("text", text)
+        })
+        pushNotification("Clipboard Handoff", "Received text from Android Host (${text.take(40)})")
+    }
+
+    fun dispatchMediaContextCommand(command: String) {
+        dispatchHostRemoteInput(JSONObject().apply {
+            put("type", "media_control")
+            put("command", command)
+        })
+    }
+
+    /**
+     * "Flick-to-Cast": Sends any file from the Android Host's built-in File Explorer
+     * or My Suite editors directly onto the connected OmniOS display as an active window.
+     */
+    fun castFileFromHostExplorer(file: File) {
+        if (!file.exists() || !file.isFile) return
+        activateRemoteBootSequence()
+        openSharedFileInAppropriateApp(file)
+        pushNotification("Cast from Host", "Opened ${file.name} on OmniOS")
+    }
+
     fun handleAdminConfigUpdated(settings: OmniOSAdminSettings) {
         val patches = JSONArray()
         val toRemove = windows.values.filter { win ->
@@ -259,9 +355,11 @@ object OmniOSStateEngine {
             })
         }
         onAdminConfigBroadcast?.invoke(settings.toJson())
+        emitQuickPanelDelta()
         if (patches.length() > 0) {
             onDeltaBroadcast?.invoke(patches)
         }
+        refreshDesktopFlows()
     }
 
     /**
@@ -320,6 +418,7 @@ object OmniOSStateEngine {
         if (patches.length() > 0) {
             onDeltaBroadcast?.invoke(patches)
         }
+        refreshDesktopFlows()
     }
 
     fun openAppWindow(
@@ -349,6 +448,7 @@ object OmniOSStateEngine {
                 windows[restored.id] = restored
                 patches.put(windowPatch("update", restored, needsRefresh = false))
                 onDeltaBroadcast?.invoke(patches)
+                refreshDesktopFlows()
                 return restored
             }
             syncWithSyncPlayState(SyncPlayManager.roomState.value)
@@ -361,7 +461,7 @@ object OmniOSStateEngine {
         val (defaultW, defaultH) = when (appId) {
             "browser" -> 980 to 620
             "office_viewer" -> 920 to 600
-            "files", "markdown_studio", "code_studio", "table_studio", "photo_studio" -> 860 to 560
+            "host_connect", "files", "markdown_studio", "code_studio", "table_studio", "photo_studio" -> 860 to 560
             "file_converter", "video", "pdf" -> 840 to 560
             "syncplay" -> 960 to 620
             "settings", "sysmon" -> 740 to 520
@@ -391,6 +491,7 @@ object OmniOSStateEngine {
         windows[winId] = win
         patches.put(windowPatch("add", win, needsRefresh = true))
         onDeltaBroadcast?.invoke(patches)
+        refreshDesktopFlows()
         return win
     }
 
@@ -401,7 +502,7 @@ object OmniOSStateEngine {
 
         if (action == "open" && appId.isNotBlank()) {
             val existing = windows.values.firstOrNull { it.appId == appId }
-            if (existing != null && appId in setOf("settings", "sysmon", "syncplay")) {
+            if (existing != null && appId in setOf("settings", "sysmon", "syncplay", "host_connect")) {
                 focusOrRestoreWindow(existing.id)
                 return
             }
@@ -560,6 +661,7 @@ object OmniOSStateEngine {
         if (patches.length() > 0) {
             onDeltaBroadcast?.invoke(patches)
         }
+        refreshDesktopFlows()
     }
 
     fun handleAppAction(json: JSONObject) {
@@ -568,15 +670,43 @@ object OmniOSStateEngine {
 
         when {
             appId == "system" && action == "toggle_quick_panel" -> {
+                val cur = OmniOSAdminConfigStore.settings.value
                 when (json.optString("feature")) {
-                    "wifi" -> quickPanelWifi = !quickPanelWifi
-                    "bluetooth" -> quickPanelBluetooth = !quickPanelBluetooth
+                    "networkServices", "wifi" -> {
+                        val next = !cur.networkServicesEnabled
+                        OmniOSAdminConfigStore.setNetworkServicesEnabled(next)
+                        quickPanelWifi = next
+                        pushNotification(
+                            title = if (next) "Network Services Online" else "Offline Mode Enabled",
+                            body = if (next) "Cast Browser & SyncPlay network routes enabled." else "External proxy & SyncPlay routes paused (503 Offline Gate)."
+                        )
+                    }
+                    "nightLight" -> {
+                        OmniOSAdminConfigStore.setNightLightEnabled(!cur.nightLightEnabled)
+                    }
+                    "dnd" -> {
+                        val next = !cur.dndEnabled
+                        OmniOSAdminConfigStore.setDndEnabled(next)
+                    }
+                    "presentationMode" -> {
+                        val next = !cur.presentationModeEnabled
+                        OmniOSAdminConfigStore.setPresentationModeEnabled(next)
+                    }
+                    "fullStorage" -> {
+                        if (cur.settingsVisibility["storage"] == true) {
+                            OmniOSAdminConfigStore.setFullStorageAccessEnabled(!cur.fullStorageAccessEnabled)
+                        }
+                    }
+                    "bluetooth" -> {
+                        OmniOSAudioRoutingManager.refreshDeviceAudioInfo()
+                    }
                 }
                 emitQuickPanelDelta()
             }
 
             appId == "system" && action == "set_volume" -> {
                 quickPanelVolume = json.optInt("volume", quickPanelVolume).coerceIn(0, 100)
+                OmniOSAudioRoutingManager.setHostVolumePercent(quickPanelVolume)
                 emitQuickPanelDelta()
             }
 
@@ -772,12 +902,21 @@ object OmniOSStateEngine {
         return true
     }
 
-    fun pushNotification(title: String, body: String) {
+    fun pushNotification(
+        title: String,
+        body: String,
+        actionLabel: String = "",
+        actionAppId: String = "",
+        actionFilePath: String = ""
+    ) {
         val item = OmniOSNotificationItem(
             id = "n-${System.currentTimeMillis()}-${(100..999).random()}",
             title = title,
             body = body,
-            time = nowStamp()
+            time = nowStamp(),
+            actionLabel = actionLabel,
+            actionAppId = actionAppId,
+            actionFilePath = actionFilePath
         )
         synchronized(notifications) {
             notifications.add(0, item)
@@ -785,11 +924,14 @@ object OmniOSStateEngine {
                 notifications.removeAt(notifications.lastIndex)
             }
         }
+        val admin = OmniOSAdminConfigStore.settings.value
         val patches = JSONArray().put(JSONObject().apply {
             put("type", "add")
             put("entity", "notification")
             put("id", item.id)
-            put("data", item.toJson())
+            put("data", item.toJson().apply {
+                put("suppressToast", admin.dndEnabled || admin.presentationModeEnabled)
+            })
         })
         onDeltaBroadcast?.invoke(patches)
     }
@@ -810,6 +952,50 @@ object OmniOSStateEngine {
             val pct = if (level >= 0 && scale > 0) ((level * 100f) / scale).toInt().coerceIn(0, 100) else 95
             val rawTemp = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 340) ?: 340
             val tempC = (rawTemp / 10).coerceIn(15, 85)
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+            if (lastChargingState != null && lastChargingState != isCharging) {
+                pushNotification(
+                    title = if (isCharging) "Host Charger Connected" else "Host Running on Battery",
+                    body = "Host battery is at $pct% (${tempC}°C)."
+                )
+            }
+            lastChargingState = isCharging
+
+            if (!isCharging && pct <= 10 && lastLowBatteryWarnLevel > 10) {
+                lastLowBatteryWarnLevel = 10
+                pushNotification("Critical Host Battery ($pct%)", "Connect your Android host to a charger to avoid casting interruption.")
+            } else if (!isCharging && pct <= 20 && lastLowBatteryWarnLevel > 20) {
+                lastLowBatteryWarnLevel = 20
+                pushNotification("Low Host Battery ($pct%)", "Host battery dropped below 20%.")
+            } else if (pct > 25) {
+                lastLowBatteryWarnLevel = 100
+            }
+
+            if (tempC >= 42 && !lastHighTempWarned) {
+                lastHighTempWarned = true
+                pushNotification("Host Thermal Alert (${tempC}°C)", "Android host temperature is elevated.")
+            } else if (tempC <= 39) {
+                lastHighTempWarned = false
+            }
+
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = cm?.activeNetwork
+            val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+            val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val nextConnLabel = when {
+                caps == null -> "Hotspot / Local LAN"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> if (hasInternet) "Wi-Fi • Online" else "Wi-Fi • Local Only"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet / USB • Online"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular + Hotspot"
+                else -> "Local LAN Active"
+            }
+            val connChanged = nextConnLabel != hostConnectivityLabel
+            hostConnectivityLabel = nextConnLabel
+
+            OmniOSAudioRoutingManager.refreshDeviceAudioInfo()
+            quickPanelVolume = OmniOSAudioRoutingManager.audioState.value.hostVolumePercent
 
             val stats = OmniOSSystemStats(
                 cpuPercent = memPct,
@@ -825,6 +1011,14 @@ object OmniOSStateEngine {
                 put("id", "host")
                 put("data", stats.toJson())
             })
+            if (connChanged) {
+                patches.put(JSONObject().apply {
+                    put("type", "update")
+                    put("entity", "quickPanel")
+                    put("id", "main")
+                    put("data", buildQuickPanelJson(OmniOSAdminConfigStore.settings.value))
+                })
+            }
             onDeltaBroadcast?.invoke(patches)
         } catch (_: Exception) {}
     }
@@ -885,12 +1079,25 @@ object OmniOSStateEngine {
         onDeltaBroadcast?.invoke(patches)
     }
 
-    private fun buildQuickPanelJson(admin: OmniOSAdminSettings): JSONObject = JSONObject().apply {
-        put("wifi", quickPanelWifi)
-        put("bluetooth", quickPanelBluetooth)
-        put("volume", quickPanelVolume)
-        put("brightness", admin.brightness)
-        put("darkMode", admin.darkMode)
+    private fun buildQuickPanelJson(admin: OmniOSAdminSettings): JSONObject {
+        val audioSt = OmniOSAudioRoutingManager.audioState.value
+        return JSONObject().apply {
+            put("wifi", admin.networkServicesEnabled)
+            put("networkServicesEnabled", admin.networkServicesEnabled)
+            put("hostConnectivityLabel", hostConnectivityLabel)
+            put("bluetooth", true)
+            put("audioRoute", admin.audioRoute)
+            put("audioOutputLabel", "Host: ${audioSt.activeOutputLabel}")
+            put("volume", audioSt.hostVolumePercent.coerceIn(0, 100))
+            put("brightness", admin.brightness)
+            put("uiDensityPercent", admin.uiDensityPercent)
+            put("darkMode", admin.darkMode)
+            put("nightLightEnabled", admin.nightLightEnabled)
+            put("dndEnabled", admin.dndEnabled)
+            put("presentationModeEnabled", admin.presentationModeEnabled)
+            put("fullStorageAccessEnabled", admin.fullStorageAccessEnabled)
+            put("touchInputEnabled", admin.touchInputEnabled)
+        }
     }
 
     private fun windowPatch(type: String, win: OmniOSWindowState, needsRefresh: Boolean): JSONObject =

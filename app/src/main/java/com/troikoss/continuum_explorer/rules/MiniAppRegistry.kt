@@ -72,13 +72,25 @@ object MiniAppRegistry {
         MiniAppRuleDescriptor(
             id = "image_studio",
             title = "Photo Studio",
-            subtitle = "Filters, crop & draw",
+            subtitle = "Filters, crop, OCR & draw",
             badge = "Photo",
             icon = Icons.Default.Image,
             accentColor = Color(0xFF059669),
             supportedExtensions = setOf("jpg", "jpeg", "png", "webp", "bmp"),
             isActiveInUi = true,
             requiresInitialFileFromDisk = true,
+            defaultNewFileName = null
+        ),
+        MiniAppRuleDescriptor(
+            id = "pdf_studio",
+            title = "PDF Studio",
+            subtitle = "Merge, split, sign & compress PDFs",
+            badge = "PDF",
+            icon = Icons.Default.Description,
+            accentColor = Color(0xFFE11D48),
+            supportedExtensions = setOf("pdf"),
+            isActiveInUi = true,
+            requiresInitialFileFromDisk = false,
             defaultNewFileName = null
         ),
         MiniAppRuleDescriptor(

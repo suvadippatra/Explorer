@@ -2,8 +2,12 @@ package com.troikoss.continuum_explorer.ui.components
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Environment
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -581,13 +585,13 @@ fun FtpServerSettingsPanel(
             shape = if (isVerticalRail) RoundedCornerShape(16.dp) else CircleShape,
             color = bgColor,
             modifier = modifier
-                .height((38 * uiScale).dp)
+                .height((40 * uiScale).dp)
                 .testTag(testTag)
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isVerticalRail) 14.dp else 6.dp),
+                    .then(if (isVerticalRail) Modifier.fillMaxWidth() else Modifier)
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (isVerticalRail) Arrangement.SpaceBetween else Arrangement.Center
             ) {
@@ -596,7 +600,9 @@ fun FtpServerSettingsPanel(
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (selected || isRunning) FontWeight.Bold else FontWeight.SemiBold,
                     color = fgColor,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip
                 )
                 if (isRunning) {
                     Spacer(modifier = Modifier.width(5.dp))
@@ -614,8 +620,10 @@ fun FtpServerSettingsPanel(
     @Composable
     fun MobileServicePillsRow(modifier: Modifier = Modifier) {
         Row(
-            modifier = modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             HostingModeButton(
@@ -625,7 +633,7 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_http",
                 onClick = { selectedTab = 0 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.widthIn(min = 74.dp)
             )
             HostingModeButton(
                 label = "FTP",
@@ -634,7 +642,7 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_ftp",
                 onClick = { selectedTab = 1 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.widthIn(min = 74.dp)
             )
             HostingModeButton(
                 label = "SyncPlay",
@@ -643,7 +651,7 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_syncplay",
                 onClick = { selectedTab = 2 },
-                modifier = Modifier.weight(1.25f)
+                modifier = Modifier.widthIn(min = 92.dp)
             )
             HostingModeButton(
                 label = "Screen",
@@ -652,7 +660,7 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_screenshare",
                 onClick = { selectedTab = 3 },
-                modifier = Modifier.weight(1.1f)
+                modifier = Modifier.widthIn(min = 82.dp)
             )
             HostingModeButton(
                 label = "Cast",
@@ -661,7 +669,7 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_casting",
                 onClick = { selectedTab = 4 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.widthIn(min = 74.dp)
             )
         }
     }
@@ -854,8 +862,15 @@ fun FtpServerSettingsPanel(
     }
 
     @Composable
-    fun HostingTopBar() {
+    fun HostingTopBar(isWideScreen: Boolean) {
         val isFullScreenTabHidden by SettingsManager.isFullScreenTabBarHidden
+        val powerManager = remember(context) {
+            context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        }
+        val isIgnoringBatteryOpt = remember(isAnyHostingActive) {
+            runCatching { powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true }.getOrDefault(true)
+        }
+
         SingleRowCommandBar(
             navigationContent = {
                 val showMenuIcon = isFullScreenTabHidden &&
@@ -885,37 +900,70 @@ fun FtpServerSettingsPanel(
                                 .background(liveGreen)
                         )
                     }
-                    Text(
-                        text = "Hosting",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                    if (isWideScreen || !isAnyHostingActive) {
+                        Text(
+                            text = "Hosting",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                     NetworkIpSelectorPill()
                 }
             },
             centerContent = {},
             actionsContent = {
                 if (isAnyHostingActive) {
-                    FilledTonalButton(
-                        onClick = { stopAllActiveServices() },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = cs.errorContainer,
-                            contentColor = cs.onErrorContainer
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .height(30.dp)
-                            .testTag("hosting_top_stop_all_button")
-                    ) {
-                        Text("Stop All", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    if (!isIgnoringBatteryOpt) {
+                        FilledTonalButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("hosting_battery_opt_button")
+                        ) {
+                            Text("Keep Alive", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                     }
-                    IconButton(
-                        onClick = { showLogsDialog = true },
-                        modifier = Modifier.testTag("hosting_logs_button")
-                    ) {
-                        Icon(Icons.Default.Assessment, contentDescription = "Activity Logs", tint = cs.onSurfaceVariant)
+                    if (!isWideScreen) {
+                        FilledTonalButton(
+                            onClick = { stopAllActiveServices() },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = cs.errorContainer,
+                                contentColor = cs.onErrorContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("hosting_top_stop_all_button")
+                        ) {
+                            Text("Stop All", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        IconButton(
+                            onClick = { showLogsDialog = true },
+                            modifier = Modifier.testTag("hosting_logs_button")
+                        ) {
+                            Icon(Icons.Default.Assessment, contentDescription = "Activity Logs", tint = cs.onSurfaceVariant)
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -1122,7 +1170,7 @@ fun FtpServerSettingsPanel(
                 .fillMaxSize()
                 .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
         ) {
-            HostingTopBar()
+            HostingTopBar(isWideScreen = isTabletOrFoldable)
 
             if (isTabletOrFoldable) {
                 Row(

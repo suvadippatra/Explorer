@@ -29,21 +29,36 @@ enum class FileOpenCategory {
  */
 object FileOpenPolicyEngine {
 
-    val EDITABLE_TEXT_EXTENSIONS = setOf(
-        "txt", "md", "markdown", "org", "adoc", "asciidoc",
-        "json", "xml", "html", "htm", "css", "js", "ts", "jsx", "tsx",
-        "kt", "kts", "java", "py", "sh", "bash", "c", "cpp", "h", "hpp",
-        "rs", "go", "rb", "php", "sql", "ini", "conf", "cfg", "yaml", "yml",
-        "toml", "log", "prop", "properties", "gitignore", "env", "gradle"
-    )
+    val EDITABLE_TEXT_EXTENSIONS: Set<String> by lazy {
+        val registryExts = com.troikoss.continuum_explorer.rules.MiniAppRegistry.allMiniApps
+            .filter { it.id == "text_editor" || it.id == "code_studio" }
+            .flatMap { it.supportedExtensions }
+            .toSet()
+        registryExts + setOf(
+            "txt", "md", "markdown", "mdown", "mkd", "org", "adoc", "asciidoc", "rst", "rtf",
+            "json", "json5", "jsonc", "xml", "html", "htm", "xhtml", "css", "scss", "less", "sass",
+            "js", "ts", "jsx", "tsx", "kt", "kts", "java", "py", "pyw", "sh", "bash", "zsh", "bat", "cmd",
+            "c", "cpp", "cc", "cxx", "h", "hpp", "hxx", "rs", "go", "rb", "php", "sql", "ini", "conf", "cfg",
+            "yaml", "yml", "toml", "log", "prop", "properties", "gitignore", "env", "gradle",
+            "lua", "dart", "swift", "m", "mm", "r", "pl", "cs", "vb", "fs", "asm", "diff", "patch"
+        )
+    }
 
-    val EDITABLE_TABLE_EXTENSIONS = setOf(
-        "csv", "tsv"
-    )
+    val EDITABLE_TABLE_EXTENSIONS: Set<String> by lazy {
+        val registryExts = com.troikoss.continuum_explorer.rules.MiniAppRegistry.allMiniApps
+            .filter { it.id == "csv_editor" }
+            .flatMap { it.supportedExtensions }
+            .toSet()
+        registryExts + setOf("csv", "tsv")
+    }
 
-    val EDITABLE_IMAGE_EXTENSIONS = setOf(
-        "jpg", "jpeg", "png", "webp", "bmp"
-    )
+    val EDITABLE_IMAGE_EXTENSIONS: Set<String> by lazy {
+        val registryExts = com.troikoss.continuum_explorer.rules.MiniAppRegistry.allMiniApps
+            .filter { it.id == "image_studio" }
+            .flatMap { it.supportedExtensions }
+            .toSet()
+        registryExts + setOf("jpg", "jpeg", "png", "webp", "bmp")
+    }
 
     val PLAYABLE_VIDEO_EXTENSIONS = setOf(
         "mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v", "ts"

@@ -3,16 +3,28 @@ package com.troikoss.continuum_explorer.ui.preview
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.os.Environment
 import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -22,6 +34,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -40,8 +53,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -56,6 +72,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -66,6 +83,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import com.troikoss.continuum_explorer.model.UniversalFile
+import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
 import com.troikoss.continuum_explorer.ui.audio.AudioEqPreset
 import com.troikoss.continuum_explorer.ui.audio.AudioPlayerDisplayMode
 import com.troikoss.continuum_explorer.ui.audio.AudioPlayerManager
@@ -73,7 +91,10 @@ import com.troikoss.continuum_explorer.utils.FileExplorerState
 import com.troikoss.continuum_explorer.utils.getUriForUniversalFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -221,37 +242,52 @@ fun DedicatedVideoPlayerView(
     val view = LocalView.current
     val activity = view.context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    val uri = remember(file) { getUriForUniversalFile(context, file) }
+    val scope = rememberCoroutineScope()
+
+    val videoExts = remember { setOf("mp4", "mkv", "avi", "webm", "mov", "m4v", "3gp", "ts", "flv") }
+    val siblingVideos = remember(appState.files, file) {
+        appState.files.filter { !it.isDirectory && it.name.substringAfterLast('.', "").lowercase() in videoExts }
+    }
+    var activeFile by remember(file) { mutableStateOf(file) }
+    val currentSiblingIdx = remember(siblingVideos, activeFile) {
+        siblingVideos.indexOfFirst { it.absolutePath == activeFile.absolutePath }
+    }
+    val uri = remember(activeFile) { getUriForUniversalFile(context, activeFile) }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
     var isPlaying by remember { mutableStateOf(true) }
     var currentPos by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var isMuted by remember { mutableStateOf(false) }
     var isLooping by remember { mutableStateOf(false) }
-    var loopPointAMs by remember { mutableStateOf<Long?>(null) }
-    var loopPointBMs by remember { mutableStateOf<Long?>(null) }
+    var loopPointAMs by remember(activeFile) { mutableStateOf<Long?>(null) }
+    var loopPointBMs by remember(activeFile) { mutableStateOf<Long?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
-    var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
-    var resolutionLabel by remember(file) { mutableStateOf<String?>(null) }
+    var videoAspectRatio by remember(activeFile) { mutableFloatStateOf(16f / 9f) }
+    var resolutionLabel by remember(activeFile) { mutableStateOf<String?>(null) }
+    var playbackError by remember(activeFile) { mutableStateOf<String?>(null) }
 
     // 3D Mode & Parallax Depth
     var mode3d by remember { mutableStateOf(Video3dMode.OFF) }
     var depth3dDp by remember { mutableFloatStateOf(6f) }
 
-    // Menus
+    // Menus, Auto-Hide & Screen Lock
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showAudioMenu by remember { mutableStateOf(false) }
     var showSubtitleMenu by remember { mutableStateOf(false) }
     var show3dMenu by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
+    var isScreenLocked by remember { mutableStateOf(false) }
+    var showUnlockPill by remember { mutableStateOf(false) }
+    var controlsTick by remember { mutableIntStateOf(0) }
 
     // Audio & Subtitle Tracks
-    var audioTracks by remember { mutableStateOf<List<VideoTrackChoice>>(emptyList()) }
-    var subtitleTracks by remember { mutableStateOf<List<VideoTrackChoice>>(emptyList()) }
-    var currentCues by remember { mutableStateOf<CueGroup?>(null) }
+    var audioTracks by remember(activeFile) { mutableStateOf<List<VideoTrackChoice>>(emptyList()) }
+    var subtitleTracks by remember(activeFile) { mutableStateOf<List<VideoTrackChoice>>(emptyList()) }
+    var currentCues by remember(activeFile) { mutableStateOf<CueGroup?>(null) }
 
     // Swipe Gesture State (Brightness, Volume, Seek)
     var activeGesture by remember { mutableStateOf(SwipeGestureType.NONE) }
@@ -274,6 +310,41 @@ fun DedicatedVideoPlayerView(
                 setMediaItem(MediaItem.fromUri(uri))
                 prepare()
                 playWhenReady = true
+            }
+        }
+    }
+
+    fun bumpControls() {
+        showControls = true
+        controlsTick++
+    }
+
+    fun captureFrameSnapshot() {
+        val tv = textureViewRef
+        val frame = runCatching { tv?.bitmap }.getOrNull()
+        if (frame == null) {
+            Toast.makeText(context, "Frame capture unavailable", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                        ?: context.cacheDir
+                    val snapDir = File(baseDir, "ContinuumSnapshots").apply { mkdirs() }
+                    val cleanName = activeFile.name.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val outFile = File(snapDir, "${cleanName}_${System.currentTimeMillis()}.png")
+                    FileOutputStream(outFile).use { fos ->
+                        frame.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                    }
+                    outFile.name
+                }.getOrNull()
+            }
+            if (!frame.isRecycled) frame.recycle()
+            if (savedPath != null) {
+                Toast.makeText(context, "Snapshot saved: $savedPath", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Failed to save snapshot", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -303,12 +374,12 @@ fun DedicatedVideoPlayerView(
     }
 
     // Extract video dimensions asynchronously
-    LaunchedEffect(file) {
+    LaunchedEffect(activeFile) {
         resolutionLabel = withContext(Dispatchers.IO) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    val fRef = file.fileRef
+                    val fRef = activeFile.fileRef
                     if (fRef != null && fRef.exists()) {
                         retriever.setDataSource(fRef.absolutePath)
                     } else if (uri != null) {
@@ -324,6 +395,21 @@ fun DedicatedVideoPlayerView(
                     runCatching { retriever.release() }
                 }
             }.getOrNull()
+        }
+    }
+
+    // Auto-hide controls after 3.8s while playing unless a menu is open
+    LaunchedEffect(showControls, isPlaying, controlsTick, showSpeedMenu, showAudioMenu, showSubtitleMenu, show3dMenu) {
+        if (showControls && isPlaying && !showSpeedMenu && !showAudioMenu && !showSubtitleMenu && !show3dMenu) {
+            delay(3800)
+            showControls = false
+        }
+    }
+
+    LaunchedEffect(showUnlockPill) {
+        if (showUnlockPill) {
+            delay(2500)
+            showUnlockPill = false
         }
     }
 
@@ -353,9 +439,14 @@ fun DedicatedVideoPlayerView(
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    playbackError = null
                     duration = exoPlayer.duration.coerceAtLeast(0L)
                     rebuildTracks(exoPlayer.currentTracks)
                 }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                isPlaying = false
+                playbackError = error.localizedMessage ?: "Unable to decode video stream"
             }
             override fun onTracksChanged(tracks: Tracks) {
                 rebuildTracks(tracks)
@@ -399,28 +490,39 @@ fun DedicatedVideoPlayerView(
             .fillMaxSize()
             .background(Color.Black)
             .testTag("video_player_surface")
-            .pointerInput(Unit) {
+            .pointerInput(isScreenLocked) {
                 detectTapGestures(
-                    onTap = { showControls = !showControls },
+                    onTap = {
+                        if (isScreenLocked) {
+                            showUnlockPill = true
+                        } else {
+                            if (showControls) showControls = false else bumpControls()
+                        }
+                    },
                     onDoubleTap = { offset ->
+                        if (isScreenLocked) {
+                            showUnlockPill = true
+                            return@detectTapGestures
+                        }
                         if (offset.x < size.width * 0.4f) {
                             val next = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
                             exoPlayer.seekTo(next)
                             currentPos = next
-                            skipIndicatorText = "⏪ -10s"
+                            skipIndicatorText = "-10s"
                         } else if (offset.x > size.width * 0.6f) {
                             val maxDur = exoPlayer.duration.coerceAtLeast(0L)
                             val next = (exoPlayer.currentPosition + 10_000L).coerceAtMost(if (maxDur > 0) maxDur else Long.MAX_VALUE)
                             exoPlayer.seekTo(next)
                             currentPos = next
-                            skipIndicatorText = "⏩ +10s"
+                            skipIndicatorText = "+10s"
                         } else {
                             if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                         }
                     }
                 )
             }
-            .pointerInput(duration) {
+            .pointerInput(duration, isScreenLocked) {
+                if (isScreenLocked) return@pointerInput
                 var startX = 0f
                 var totalDx = 0f
                 var totalDy = 0f
@@ -522,6 +624,7 @@ fun DedicatedVideoPlayerView(
                                 )
                                 keepScreenOn = true
                             }
+                            textureViewRef = textureView
                             addView(textureView)
                             exoPlayer.setVideoTextureView(textureView)
 
@@ -682,8 +785,51 @@ fun DedicatedVideoPlayerView(
             }
         }
 
-        if (showControls) {
-            // Top Bar: File Name, Resolution Badge, 3D Mode Selector, Aspect Ratio
+        if (playbackError != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xE6141418),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(36.dp))
+                    Text(playbackError!!, color = Color.White, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                }
+            }
+        }
+
+        // Screen Lock Floating Unlock Pill
+        AnimatedVisibility(
+            visible = isScreenLocked && showUnlockPill,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 18.dp)
+        ) {
+            FilledTonalButton(
+                onClick = {
+                    isScreenLocked = false
+                    showUnlockPill = false
+                    bumpControls()
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.testTag("video_unlock_button")
+            ) {
+                Icon(Icons.Default.LockOpen, contentDescription = "Unlock Controls", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Unlock")
+            }
+        }
+
+        if (showControls && !isScreenLocked) {
+            // Top Bar: Minimalist File Name, Resolution Badge, 3D Mode, Aspect Ratio, Lock
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -693,6 +839,7 @@ fun DedicatedVideoPlayerView(
                             listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent)
                         )
                     )
+                    .then(if (appState.isVideoFullScreen) Modifier.statusBarsPadding() else Modifier)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -702,25 +849,16 @@ fun DedicatedVideoPlayerView(
                         IconButton(onClick = { appState.isVideoFullScreen = false }) {
                             Icon(Icons.Default.FullscreenExit, contentDescription = "Exit Fullscreen", tint = Color.White)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                     }
-                    Column {
-                        Text(
-                            text = file.name,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Swipe Left: Brightness • Right: Volume • Horizontal: Seek",
-                            color = Color.White.copy(alpha = 0.6f),
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = activeFile.name,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -737,6 +875,19 @@ fun DedicatedVideoPlayerView(
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            isScreenLocked = true
+                            showControls = false
+                            showUnlockPill = true
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("video_lock_button")
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = "Lock Screen", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
 
                     // 3D Video Mode Toggle Button (2D / Red-Green 3D / Red-Cyan 3D / SBS 3D)
@@ -853,6 +1004,7 @@ fun DedicatedVideoPlayerView(
                             listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))
                         )
                     )
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 // Seekbar Row
@@ -1158,6 +1310,50 @@ fun DedicatedVideoPlayerView(
                             .height(28.dp)
                             .testTag("video_ab_loop_button")
                     )
+                    // Frame Snapshot Chip
+                    AssistChip(
+                        onClick = {
+                            bumpControls()
+                            captureFrameSnapshot()
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        },
+                        label = {
+                            Text("Snapshot", color = Color.White, fontSize = 11.sp)
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = Color.White.copy(alpha = 0.12f)
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .height(28.dp)
+                            .testTag("video_snapshot_button")
+                    )
+
+                    // Cast to OmniOS Chip
+                    activeFile.fileRef?.takeIf { it.exists() }?.let { localRef ->
+                        AssistChip(
+                            onClick = {
+                                bumpControls()
+                                OmniOSStateEngine.castFileFromHostExplorer(localRef)
+                                Toast.makeText(context, "Cast to OmniOS: ${activeFile.name}", Toast.LENGTH_SHORT).show()
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Cast, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                            },
+                            label = {
+                                Text("Cast", color = Color.White, fontSize = 11.sp)
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = Color.White.copy(alpha = 0.12f)
+                            ),
+                            border = null,
+                            modifier = Modifier
+                                .height(28.dp)
+                                .testTag("video_cast_omnios_button")
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(6.dp))
@@ -1169,6 +1365,7 @@ fun DedicatedVideoPlayerView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
+                        bumpControls()
                         isMuted = !isMuted
                         exoPlayer.volume = if (isMuted) 0f else volumeLevel.coerceAtLeast(0.2f)
                     }) {
@@ -1181,19 +1378,34 @@ fun DedicatedVideoPlayerView(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (siblingVideos.size > 1 && currentSiblingIdx >= 0) {
+                            IconButton(
+                                onClick = {
+                                    bumpControls()
+                                    val prevIdx = (currentSiblingIdx - 1 + siblingVideos.size) % siblingVideos.size
+                                    activeFile = siblingVideos[prevIdx]
+                                },
+                                modifier = Modifier.testTag("video_prev_file_button")
+                            ) {
+                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous Video", tint = Color.White, modifier = Modifier.size(26.dp))
+                            }
+                        }
+
                         IconButton(onClick = {
+                            bumpControls()
                             val next = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
                             exoPlayer.seekTo(next)
                             currentPos = next
-                            skipIndicatorText = "⏪ -10s"
+                            skipIndicatorText = "-10s"
                         }) {
-                            Icon(Icons.Default.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                            Icon(Icons.Default.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(26.dp))
                         }
 
                         FilledIconButton(
                             onClick = {
+                                bumpControls()
                                 if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                             },
                             modifier = Modifier.size(48.dp)
@@ -1206,12 +1418,26 @@ fun DedicatedVideoPlayerView(
                         }
 
                         IconButton(onClick = {
+                            bumpControls()
                             val next = (exoPlayer.currentPosition + 10_000L).coerceAtMost(duration.coerceAtLeast(0L))
                             exoPlayer.seekTo(next)
                             currentPos = next
-                            skipIndicatorText = "⏩ +10s"
+                            skipIndicatorText = "+10s"
                         }) {
-                            Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(28.dp))
+                            Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+
+                        if (siblingVideos.size > 1 && currentSiblingIdx >= 0) {
+                            IconButton(
+                                onClick = {
+                                    bumpControls()
+                                    val nextIdx = (currentSiblingIdx + 1) % siblingVideos.size
+                                    activeFile = siblingVideos[nextIdx]
+                                },
+                                modifier = Modifier.testTag("video_next_file_button")
+                            ) {
+                                Icon(Icons.Default.SkipNext, contentDescription = "Next Video", tint = Color.White, modifier = Modifier.size(26.dp))
+                            }
                         }
                     }
 
@@ -1230,6 +1456,7 @@ fun DedicatedVideoPlayerView(
                         }
 
                         IconButton(onClick = {
+                            bumpControls()
                             appState.isVideoFullScreen = !appState.isVideoFullScreen
                         }) {
                             Icon(
@@ -1249,6 +1476,7 @@ fun DedicatedVideoPlayerView(
  * Dedicated In-Tab Audio Player with Quick Launch into the 3-Mode Studio Music Player
  * (Bottom Bar, Pop-Up Window, or Fullscreen Studio) + Equalizer Presets & Lifecycle-Aware Playback.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun DedicatedAudioPlayerView(
     file: UniversalFile,
@@ -1257,7 +1485,15 @@ fun DedicatedAudioPlayerView(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val uri = remember(file) { getUriForUniversalFile(context, file) }
+
+    val siblingAudioFiles = remember(appState.files, file) {
+        appState.files.filter { AudioPlayerManager.isAudioFile(it) }
+    }
+    var activeFile by remember(file) { mutableStateOf(file) }
+    val currentSiblingIdx = remember(siblingAudioFiles, activeFile) {
+        siblingAudioFiles.indexOfFirst { it.absolutePath == activeFile.absolutePath }
+    }
+    val uri = remember(activeFile) { getUriForUniversalFile(context, activeFile) }
 
     var isPlaying by remember { mutableStateOf(true) }
     var currentPos by remember { mutableLongStateOf(0L) }
@@ -1265,11 +1501,19 @@ fun DedicatedAudioPlayerView(
     var isLooping by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var showEqMenu by remember { mutableStateOf(false) }
+    var eqPreset by remember { mutableStateOf(AudioEqPreset.FLAT) }
+    var loopPointAMs by remember(activeFile) { mutableStateOf<Long?>(null) }
+    var loopPointBMs by remember(activeFile) { mutableStateOf<Long?>(null) }
 
-    var trackTitle by remember(file) { mutableStateOf(file.name.substringBeforeLast('.')) }
-    var trackArtist by remember(file) { mutableStateOf("Audio Track") }
-    var trackAlbum by remember(file) { mutableStateOf<String?>(null) }
-    var trackBitrate by remember(file) { mutableStateOf<String?>(null) }
+    var trackTitle by remember(activeFile) { mutableStateOf(activeFile.name.substringBeforeLast('.')) }
+    var trackArtist by remember(activeFile) { mutableStateOf("Audio Track") }
+    var trackAlbum by remember(activeFile) { mutableStateOf<String?>(null) }
+    var trackBitrate by remember(activeFile) { mutableStateOf<String?>(null) }
+    var albumArt by remember(activeFile) { mutableStateOf<Bitmap?>(null) }
+
+    var localEq by remember { mutableStateOf<Equalizer?>(null) }
+    var localBass by remember { mutableStateOf<BassBoost?>(null) }
 
     val exoPlayer = remember(uri) {
         ExoPlayer.Builder(context).build().apply {
@@ -1281,12 +1525,45 @@ fun DedicatedAudioPlayerView(
         }
     }
 
-    LaunchedEffect(file) {
+    fun applyLocalEq(sessionId: Int, preset: AudioEqPreset) {
+        if (sessionId <= 0) return
+        runCatching {
+            if (localEq == null) localEq = Equalizer(0, sessionId).apply { enabled = true }
+            if (localBass == null) localBass = BassBoost(0, sessionId).apply { enabled = true }
+            val eq = localEq ?: return@runCatching
+            val bands = eq.numberOfBands.toInt()
+            val minLvl = eq.bandLevelRange[0].toInt()
+            val maxLvl = eq.bandLevelRange[1].toInt()
+            val mid = (minLvl + maxLvl) / 2
+            val boost = (maxLvl * 0.65f).toInt().coerceIn(minLvl, maxLvl)
+            val slightBoost = (maxLvl * 0.35f).toInt().coerceIn(minLvl, maxLvl)
+            val slightCut = (minLvl * 0.25f).toInt().coerceIn(minLvl, maxLvl)
+            for (b in 0 until bands) {
+                val target = when (preset) {
+                    AudioEqPreset.FLAT -> mid
+                    AudioEqPreset.BASS_BOOST -> if (b == 0) boost else if (b == 1) slightBoost else mid
+                    AudioEqPreset.VOCAL -> if (b in 1..(bands - 2).coerceAtLeast(1)) boost else slightCut
+                    AudioEqPreset.ACOUSTIC -> if (b == 0 || b == bands - 1) slightBoost else mid
+                    AudioEqPreset.SPATIAL -> if (b == 0 || b == bands - 1) boost else slightCut
+                }
+                eq.setBandLevel(b.toShort(), target.toShort())
+            }
+            localBass?.setStrength(
+                when (preset) {
+                    AudioEqPreset.BASS_BOOST -> 750.toShort()
+                    AudioEqPreset.SPATIAL -> 450.toShort()
+                    else -> 0.toShort()
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(activeFile) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
-                    val fRef = file.fileRef
+                    val fRef = activeFile.fileRef
                     if (fRef != null && fRef.exists()) {
                         retriever.setDataSource(fRef.absolutePath)
                     } else if (uri != null) {
@@ -1296,10 +1573,14 @@ fun DedicatedAudioPlayerView(
                     val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                     val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                     val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                    val picBytes = retriever.embeddedPicture
                     if (!title.isNullOrBlank()) trackTitle = title
                     if (!artist.isNullOrBlank()) trackArtist = artist
                     if (!album.isNullOrBlank()) trackAlbum = album
                     if (bitrate != null && bitrate > 0) trackBitrate = "${bitrate / 1000} kbps"
+                    if (picBytes != null) {
+                        albumArt = BitmapFactory.decodeByteArray(picBytes, 0, picBytes.size)
+                    }
                 } finally {
                     runCatching { retriever.release() }
                 }
@@ -1327,23 +1608,52 @@ fun DedicatedAudioPlayerView(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     duration = exoPlayer.duration.coerceAtLeast(0L)
+                    applyLocalEq(exoPlayer.audioSessionId, eqPreset)
                 }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                isPlaying = false
+                Toast.makeText(context, error.localizedMessage ?: "Audio playback error", Toast.LENGTH_SHORT).show()
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+            runCatching { localEq?.release() }
+            runCatching { localBass?.release() }
+            localEq = null
+            localBass = null
             exoPlayer.release()
         }
     }
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, loopPointAMs, loopPointBMs) {
         while (isPlaying) {
-            currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val ptA = loopPointAMs
+            val ptB = loopPointBMs
+            if (ptA != null && ptB != null && ptB > ptA && pos >= ptB) {
+                exoPlayer.seekTo(ptA)
+                currentPos = ptA
+            } else {
+                currentPos = pos
+            }
             duration = exoPlayer.duration.coerceAtLeast(0L)
-            delay(250)
+            delay(200)
         }
     }
+
+    // Rotating vinyl angle when playing
+    val infiniteTransition = rememberInfiniteTransition(label = "vinylSpin")
+    val vinylRotation by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "vinylAngle"
+    )
 
     Box(
         modifier = Modifier
@@ -1355,7 +1665,8 @@ fun DedicatedAudioPlayerView(
                         MaterialTheme.colorScheme.surfaceContainerHigh
                     )
                 )
-            ),
+            )
+            .navigationBarsPadding(),
         contentAlignment = Alignment.Center
     ) {
         Card(
@@ -1368,15 +1679,18 @@ fun DedicatedAudioPlayerView(
                 .padding(16.dp)
         ) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Vinyl / Album Art Disc
+                // Real Embedded Album Art / Rotating Vinyl Disc
                 Box(
                     modifier = Modifier
-                        .size(152.dp)
+                        .size(164.dp)
                         .shadow(12.dp, CircleShape)
                         .clip(CircleShape)
+                        .graphicsLayer(rotationZ = if (isPlaying) vinylRotation else 0f)
                         .background(
                             Brush.sweepGradient(
                                 listOf(
@@ -1388,15 +1702,32 @@ fun DedicatedAudioPlayerView(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Default.Album,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(84.dp)
-                    )
+                    val art = albumArt
+                    if (art != null && !art.isRecycled) {
+                        Image(
+                            bitmap = art.asImageBitmap(),
+                            contentDescription = trackTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        // Subtle vinyl center hole ring
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Album,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(86.dp)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
                     text = trackTitle,
@@ -1413,19 +1744,19 @@ fun DedicatedAudioPlayerView(
                     text = listOfNotNull(
                         trackArtist,
                         trackAlbum,
-                        file.name.substringAfterLast('.', "").uppercase().ifEmpty { null },
+                        activeFile.name.substringAfterLast('.', "").uppercase().ifEmpty { null },
                         trackBitrate,
-                        appState.formatSize(file.length)
+                        appState.formatSize(activeFile.length)
                     ).joinToString(" • "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Slider(
-                    value = if (duration > 0) currentPos.toFloat() / duration.toFloat() else 0f,
+                    value = if (duration > 0) (currentPos.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f,
                     onValueChange = { ratio ->
                         val newPos = (ratio * duration).toLong()
                         exoPlayer.seekTo(newPos)
@@ -1450,22 +1781,35 @@ fun DedicatedAudioPlayerView(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
+                // Main Transport Row (with Prev/Next Sibling Track support)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = {
-                        isLooping = !isLooping
-                        exoPlayer.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    }) {
-                        Icon(
-                            Icons.Default.Repeat,
-                            contentDescription = "Loop",
-                            tint = if (isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (siblingAudioFiles.size > 1 && currentSiblingIdx >= 0) {
+                        IconButton(
+                            onClick = {
+                                val prevIdx = (currentSiblingIdx - 1 + siblingAudioFiles.size) % siblingAudioFiles.size
+                                activeFile = siblingAudioFiles[prevIdx]
+                            },
+                            modifier = Modifier.testTag("audio_prev_track_button")
+                        ) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous Track", modifier = Modifier.size(28.dp))
+                        }
+                    } else {
+                        IconButton(onClick = {
+                            isLooping = !isLooping
+                            exoPlayer.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                        }) {
+                            Icon(
+                                Icons.Default.Repeat,
+                                contentDescription = "Loop",
+                                tint = if (isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
                     IconButton(onClick = {
@@ -1473,19 +1817,26 @@ fun DedicatedAudioPlayerView(
                         exoPlayer.seekTo(next)
                         currentPos = next
                     }) {
-                        Icon(Icons.Default.Replay10, contentDescription = "Back 10s", modifier = Modifier.size(30.dp))
+                        Icon(Icons.Default.Replay10, contentDescription = "Back 10s", modifier = Modifier.size(28.dp))
                     }
 
                     FilledIconButton(
                         onClick = {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                            } else {
+                                if (exoPlayer.playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
+                                exoPlayer.play()
+                            }
                         },
-                        modifier = Modifier.size(62.dp)
+                        modifier = Modifier
+                            .size(60.dp)
+                            .testTag("audio_play_pause_button")
                     ) {
                         Icon(
                             if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Play/Pause",
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
 
@@ -1494,13 +1845,86 @@ fun DedicatedAudioPlayerView(
                         exoPlayer.seekTo(next)
                         currentPos = next
                     }) {
-                        Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", modifier = Modifier.size(30.dp))
+                        Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", modifier = Modifier.size(28.dp))
+                    }
+
+                    if (siblingAudioFiles.size > 1 && currentSiblingIdx >= 0) {
+                        IconButton(
+                            onClick = {
+                                val nextIdx = (currentSiblingIdx + 1) % siblingAudioFiles.size
+                                activeFile = siblingAudioFiles[nextIdx]
+                            },
+                            modifier = Modifier.testTag("audio_next_track_button")
+                        ) {
+                            Icon(Icons.Default.SkipNext, contentDescription = "Next Track", modifier = Modifier.size(28.dp))
+                        }
+                    } else {
+                        Box {
+                            TextButton(onClick = { showSpeedMenu = true }) {
+                                Text("${playbackSpeed}x", fontWeight = FontWeight.Bold)
+                            }
+                            DropdownMenu(
+                                expanded = showSpeedMenu,
+                                onDismissRequest = { showSpeedMenu = false }
+                            ) {
+                                listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
+                                    DropdownMenuItem(
+                                        text = { Text("${speed}x") },
+                                        onClick = {
+                                            playbackSpeed = speed
+                                            exoPlayer.playbackParameters = PlaybackParameters(speed)
+                                            showSpeedMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Quick Audio Tools Row: EQ Preset, Speed, Loop, A-B Loop, Cast
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box {
+                        AssistChip(
+                            onClick = { showEqMenu = true },
+                            leadingIcon = { Icon(Icons.Default.Equalizer, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text(eqPreset.label, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("audio_eq_chip")
+                        )
+                        DropdownMenu(
+                            expanded = showEqMenu,
+                            onDismissRequest = { showEqMenu = false }
+                        ) {
+                            AudioEqPreset.entries.forEach { preset ->
+                                DropdownMenuItem(
+                                    text = { Text(preset.label) },
+                                    trailingIcon = {
+                                        if (eqPreset == preset) Icon(Icons.Default.Check, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        eqPreset = preset
+                                        applyLocalEq(exoPlayer.audioSessionId, preset)
+                                        showEqMenu = false
+                                    }
+                                )
+                            }
+                        }
                     }
 
                     Box {
-                        TextButton(onClick = { showSpeedMenu = true }) {
-                            Text("${playbackSpeed}x", fontWeight = FontWeight.Bold)
-                        }
+                        AssistChip(
+                            onClick = { showSpeedMenu = true },
+                            leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("${playbackSpeed}x", style = MaterialTheme.typography.labelSmall) }
+                        )
                         DropdownMenu(
                             expanded = showSpeedMenu,
                             onDismissRequest = { showSpeedMenu = false }
@@ -1508,6 +1932,7 @@ fun DedicatedAudioPlayerView(
                             listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
                                 DropdownMenuItem(
                                     text = { Text("${speed}x") },
+                                    trailingIcon = { if (playbackSpeed == speed) Icon(Icons.Default.Check, contentDescription = null) },
                                     onClick = {
                                         playbackSpeed = speed
                                         exoPlayer.playbackParameters = PlaybackParameters(speed)
@@ -1517,9 +1942,66 @@ fun DedicatedAudioPlayerView(
                             }
                         }
                     }
+
+                    FilterChip(
+                        selected = isLooping,
+                        onClick = {
+                            isLooping = !isLooping
+                            exoPlayer.repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                        },
+                        leadingIcon = { Icon(Icons.Default.Repeat, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text("Repeat", style = MaterialTheme.typography.labelSmall) }
+                    )
+
+                    FilterChip(
+                        selected = loopPointAMs != null,
+                        onClick = {
+                            val nowPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            when {
+                                loopPointAMs == null -> {
+                                    loopPointAMs = nowPos
+                                    loopPointBMs = null
+                                }
+                                loopPointBMs == null -> {
+                                    if (nowPos > (loopPointAMs ?: 0L) + 500L) {
+                                        loopPointBMs = nowPos
+                                    } else {
+                                        loopPointAMs = null
+                                        loopPointBMs = null
+                                    }
+                                }
+                                else -> {
+                                    loopPointAMs = null
+                                    loopPointBMs = null
+                                }
+                            }
+                        },
+                        leadingIcon = { Icon(Icons.Default.RepeatOne, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = {
+                            val lbl = when {
+                                loopPointAMs != null && loopPointBMs != null -> "A-B Active"
+                                loopPointAMs != null -> "Set B"
+                                else -> "A-B"
+                            }
+                            Text(lbl, style = MaterialTheme.typography.labelSmall)
+                        },
+                        modifier = Modifier.testTag("audio_ab_loop_chip")
+                    )
+
+                    activeFile.fileRef?.takeIf { it.exists() }?.let { localRef ->
+                        AssistChip(
+                            onClick = {
+                                OmniOSStateEngine.castFileFromHostExplorer(localRef)
+                                Toast.makeText(context, "Cast to OmniOS: ${activeFile.name}", Toast.LENGTH_SHORT).show()
+                            },
+                            leadingIcon = { Icon(Icons.Default.Cast, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Cast", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("audio_cast_omnios_chip")
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -1533,7 +2015,7 @@ fun DedicatedAudioPlayerView(
                             exoPlayer.pause()
                             AudioPlayerManager.playTrack(
                                 context = context,
-                                track = file,
+                                track = activeFile,
                                 folderCandidates = appState.files,
                                 initialMode = AudioPlayerDisplayMode.FLOATING_PIP
                             )
@@ -1544,7 +2026,7 @@ fun DedicatedAudioPlayerView(
                     ) {
                         Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Pop-Up Mode", fontSize = 12.sp)
+                        Text("Pop-Up", fontSize = 12.sp)
                     }
 
                     FilledTonalButton(
@@ -1552,7 +2034,7 @@ fun DedicatedAudioPlayerView(
                             exoPlayer.pause()
                             AudioPlayerManager.playTrack(
                                 context = context,
-                                track = file,
+                                track = activeFile,
                                 folderCandidates = appState.files,
                                 initialMode = AudioPlayerDisplayMode.FULLSCREEN_SPOTIFY
                             )
@@ -1563,7 +2045,7 @@ fun DedicatedAudioPlayerView(
                     ) {
                         Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Fullscreen Studio", fontSize = 12.sp)
+                        Text("Studio", fontSize = 12.sp)
                     }
                 }
             }

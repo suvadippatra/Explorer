@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,34 +16,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.net.toUri
-import androidx.lifecycle.lifecycleScope
-import coil.Coil
-import coil.ImageLoader
-import coil.decode.GifDecoder
-import coil.decode.ImageDecoderDecoder
-import coil.decode.SvgDecoder
-import coil.decode.VideoFrameDecoder
-import coil.disk.DiskCache
-import coil.memory.MemoryCache
-import coil.request.CachePolicy
-import com.troikoss.continuum_explorer.R
-import com.troikoss.continuum_explorer.managers.SettingsManager
 import com.troikoss.continuum_explorer.ui.FileExplorer
 import com.troikoss.continuum_explorer.ui.theme.FileExplorerTheme
 import com.troikoss.continuum_explorer.utils.GlobalEvents
 import com.troikoss.continuum_explorer.utils.PermissionCoordinator
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import java.io.File
 
 /**
  * Primary entry point for the Continuum Explorer application.
- * Handles lifecycle, serialized runtime permissions, high-speed Coil thumbnail caching,
- * and sets up the Compose UI.
+ * Handles lifecycle, serialized runtime permissions, and sets up the Compose UI.
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var permissionCoordinator: PermissionCoordinator
+    private var lastResumeRefreshMs: Long = 0L
+    private var lastRootModifiedStamp: Long = 0L
 
     private val manageAllFilesLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -54,17 +42,9 @@ class MainActivity : AppCompatActivity() {
         System.setProperty("org.apache.logging.log4j.simplelog.StatusLogger.level", "OFF")
         super.onCreate(savedInstanceState)
 
-        // Initialize SettingsManager quickly
-        SettingsManager.init(this)
-
         // Register serialized PermissionCoordinator BEFORE activity reaches STARTED state
         permissionCoordinator = PermissionCoordinator(this) {
             GlobalEvents.triggerRefresh()
-        }
-
-        // Configure global high-performance Coil ImageLoader on background IO thread
-        lifecycleScope.launch(Dispatchers.IO) {
-            configureHighPerformanceCoilLoader()
         }
 
         val initialZipUri = if (intent?.action == Intent.ACTION_VIEW) intent.data else null
@@ -100,8 +80,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Defer runtime permission check until after the first UI frame renders to prevent
-        // main-thread frame drops (`Skipped 35 frames!`) and overlapping permission requests.
+        // Defer runtime permission check until after the first UI frame renders
         window.decorView.post {
             requestStorageAndNotificationPermissions()
         }
@@ -126,39 +105,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        GlobalEvents.triggerRefresh()
-    }
-
-    private fun configureHighPerformanceCoilLoader() {
-        try {
-            val imageLoader = ImageLoader.Builder(applicationContext)
-                .memoryCache {
-                    MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.25)
-                        .build()
-                }
-                .diskCache {
-                    DiskCache.Builder()
-                        .directory(File(applicationContext.cacheDir, "coil_media_thumbs"))
-                        .maxSizeBytes(120L * 1024L * 1024L) // 120 MB fast SSD thumbnail cache
-                        .build()
-                }
-                .components {
-                    add(VideoFrameDecoder.Factory())
-                    add(SvgDecoder.Factory())
-                    if (Build.VERSION.SDK_INT >= 28) {
-                        add(ImageDecoderDecoder.Factory())
-                    } else {
-                        add(GifDecoder.Factory())
-                    }
-                }
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .allowHardware(true)
-                .crossfade(false)
-                .build()
-            Coil.setImageLoader(imageLoader)
-        } catch (_: Exception) {}
+        val now = System.currentTimeMillis()
+        val rootDir = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val currentRootMod = runCatching { rootDir?.lastModified() ?: 0L }.getOrDefault(0L)
+        if (lastResumeRefreshMs == 0L) {
+            lastResumeRefreshMs = now
+            lastRootModifiedStamp = currentRootMod
+            return
+        }
+        // Only trigger filesystem reload if root mtime changed or user returned after >15s away
+        if (currentRootMod != lastRootModifiedStamp || (now - lastResumeRefreshMs) > 15_000L) {
+            lastResumeRefreshMs = now
+            lastRootModifiedStamp = currentRootMod
+            GlobalEvents.triggerRefresh()
+        }
     }
 
     /**
@@ -173,7 +133,8 @@ class MainActivity : AppCompatActivity() {
                         "package:$packageName".toUri()
                     )
                     manageAllFilesLauncher.launch(intent)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("MainActivity", "App-specific all-files intent unavailable, using fallback", e)
                     val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
                     manageAllFilesLauncher.launch(intent)
                 }

@@ -46,9 +46,15 @@ import androidx.compose.ui.unit.dp
 import coil.compose.rememberAsyncImagePainter
 import com.troikoss.continuum_explorer.R
 import com.troikoss.continuum_explorer.ui.theme.FileExplorerTheme
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import com.troikoss.continuum_explorer.managers.AppFontFamily
+import com.troikoss.continuum_explorer.managers.AppLayoutDensity
+import com.troikoss.continuum_explorer.managers.ColorPaletteSource
 import com.troikoss.continuum_explorer.managers.DefaultAppHandler
 import com.troikoss.continuum_explorer.managers.DeleteBehavior
+import com.troikoss.continuum_explorer.managers.DesktopModeOverride
 import com.troikoss.continuum_explorer.managers.DetailsMode
 import com.troikoss.continuum_explorer.managers.FileOperationsManager
 import com.troikoss.continuum_explorer.managers.SettingsManager
@@ -57,6 +63,7 @@ import com.troikoss.continuum_explorer.managers.TouchDragBehavior
 import com.troikoss.continuum_explorer.model.ViewMode
 import com.troikoss.continuum_explorer.model.FileColumnType
 import com.troikoss.continuum_explorer.model.SortOrder
+import com.troikoss.continuum_explorer.ui.adaptive.rememberAdaptiveWindowInfo
 import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
 import com.troikoss.continuum_explorer.ui.theme.scaled
 import kotlin.math.roundToInt
@@ -137,33 +144,93 @@ fun SettingsScreen(onBack: () -> Unit) {
         )
     }
 
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val isLargeScreen = configuration.screenWidthDp >= 600
+    val adaptiveInfo = rememberAdaptiveWindowInfo()
+    val isLargeScreen = adaptiveInfo.isDesktopLayout
 
     var selectedCategoryIndex by remember { mutableIntStateOf(0) }
     var selectedCategoryForMobile by remember { mutableStateOf<Int?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var isSearchExpanded by remember { mutableStateOf(false) }
 
     data class SettingsMasterCategory(
         val id: Int,
         val title: String,
         val subtitle: String,
+        val keywords: String,
         val icon: androidx.compose.ui.graphics.vector.ImageVector
     )
 
     val masterCategories = remember(context) {
         listOf(
-            SettingsMasterCategory(0, "General", "Defaults & language", Icons.Default.Tune),
-            SettingsMasterCategory(1, context.getString(R.string.settings_appearance), "Themes, fonts & bars", Icons.Default.Palette),
-            SettingsMasterCategory(2, "Editors & Handlers", "Windows & file viewers", Icons.Default.Apps),
-            SettingsMasterCategory(3, "Storage & Files", "Delete, drag & archives", Icons.Default.Folder),
-            SettingsMasterCategory(4, "Hosting", "FTP, HTTP & Casting", Icons.Default.Router),
-            SettingsMasterCategory(5, "Diagnostics", "Memory, shortcuts & about", Icons.Default.Info),
-            SettingsMasterCategory(6, "Help Guide", "Quick reference & credits", Icons.Default.HelpOutline)
+            SettingsMasterCategory(
+                0,
+                "General",
+                "Defaults, desktop layout & language",
+                "general folder defaults sort view swipe desktop mobile adaptive layout language locale",
+                Icons.Default.Tune
+            ),
+            SettingsMasterCategory(
+                1,
+                context.getString(R.string.settings_appearance),
+                "Palettes, AMOLED, density, motion & fonts",
+                "appearance theme dark light material dynamic wallpaper pixel blue sage terracotta violet monochrome amoled black font scale density motion animation command bar details",
+                Icons.Default.Palette
+            ),
+            SettingsMasterCategory(
+                2,
+                "Editors & Handlers",
+                "Windows & file viewers",
+                "editors handlers workspace window tabs hover preview pdf image text media office default app",
+                Icons.Default.Apps
+            ),
+            SettingsMasterCategory(
+                3,
+                "Storage & Files",
+                "Delete, drag & archives",
+                "storage files delete recycle bin permanent touch drag copy move archive zip batch rename icon selection",
+                Icons.Default.Folder
+            ),
+            SettingsMasterCategory(
+                4,
+                "Hosting",
+                "FTP, HTTP & Casting",
+                "hosting ftp http web server port pin security anonymous upload mini apps sandbox casting omnios",
+                Icons.Default.Router
+            ),
+            SettingsMasterCategory(
+                5,
+                "Diagnostics",
+                "Memory, cache, backup & about",
+                "diagnostics memory ram cache thumbnail coil export backup json shortcuts about reset",
+                Icons.Default.Info
+            ),
+            SettingsMasterCategory(
+                6,
+                "Help Guide",
+                "Quick reference & credits",
+                "help guide documentation manual reference credits open source",
+                Icons.Default.HelpOutline
+            )
         )
     }
 
-    BackHandler(enabled = !isLargeScreen && selectedCategoryForMobile != null) {
-        selectedCategoryForMobile = null
+    val filteredCategories = remember(masterCategories, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) masterCategories
+        else masterCategories.filter {
+            it.title.lowercase().contains(q) ||
+                it.subtitle.lowercase().contains(q) ||
+                it.keywords.contains(q)
+        }
+    }
+
+    BackHandler(enabled = isSearchExpanded || (!isLargeScreen && selectedCategoryForMobile != null)) {
+        if (isSearchExpanded) {
+            isSearchExpanded = false
+            searchQuery = ""
+        } else {
+            selectedCategoryForMobile = null
+        }
     }
 
     Scaffold(
@@ -174,15 +241,49 @@ fun SettingsScreen(onBack: () -> Unit) {
                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                 ),
                 title = {
-                    Text(
-                        text = if (!isLargeScreen && selectedCategoryForMobile != null) masterCategories[selectedCategoryForMobile!!].title else stringResource(R.string.settings),
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (isSearchExpanded) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search settings...", style = MaterialTheme.typography.bodyMedium) },
+                            singleLine = true,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        Text(
+                            text = if (!isLargeScreen && selectedCategoryForMobile != null) {
+                                masterCategories.firstOrNull { it.id == selectedCategoryForMobile }?.title
+                                    ?: stringResource(R.string.settings)
+                            } else {
+                                stringResource(R.string.settings)
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 },
                 navigationIcon = {
                     IconButton(
                         onClick = {
-                            if (!isLargeScreen && selectedCategoryForMobile != null) {
+                            if (isSearchExpanded) {
+                                isSearchExpanded = false
+                                searchQuery = ""
+                            } else if (!isLargeScreen && selectedCategoryForMobile != null) {
                                 selectedCategoryForMobile = null
                             } else {
                                 onBack()
@@ -193,18 +294,36 @@ fun SettingsScreen(onBack: () -> Unit) {
                     }
                 },
                 actions = {
-                    FilledTonalButton(
+                    Surface(
                         onClick = {
-                            selectedCategoryIndex = 6
-                            selectedCategoryForMobile = 6
+                            isSearchExpanded = !isSearchExpanded
+                            if (!isSearchExpanded) searchQuery = ""
                         },
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.padding(end = 8.dp).height(34.dp)
+                        color = if (isSearchExpanded) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .height(36.dp)
                     ) {
-                        Icon(Icons.Default.HelpOutline, contentDescription = "Help", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Help Guide", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchExpanded) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Search settings",
+                                modifier = Modifier.size(16.dp),
+                                tint = if (isSearchExpanded) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!isSearchExpanded) {
+                                Text(
+                                    text = "Search",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             )
@@ -268,6 +387,33 @@ fun SettingsScreen(onBack: () -> Unit) {
                                         checked = SettingsManager.isSidebarSwipeEnabled.value,
                                         onCheckedChange = { SettingsManager.setSidebarSwipeEnabled(context, it) }
                                     )
+                                }
+
+                                val currentDesktopOverride by SettingsManager.desktopModeOverride
+                                Text(
+                                    text = "Adaptive Layout Mode",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    DesktopModeOverride.entries.forEachIndexed { idx, mode ->
+                                        SegmentedButton(
+                                            selected = currentDesktopOverride == mode,
+                                            onClick = { SettingsManager.setDesktopModeOverride(context, mode) },
+                                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = DesktopModeOverride.entries.size)
+                                        ) {
+                                            Text(
+                                                text = when (mode) {
+                                                    DesktopModeOverride.AUTO -> "Auto"
+                                                    DesktopModeOverride.FORCE_DESKTOP -> "Desktop"
+                                                    DesktopModeOverride.FORCE_MOBILE -> "Mobile"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -337,6 +483,46 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 }
                             }
 
+                            val currentPalette by SettingsManager.colorPaletteSource
+                            Text(
+                                text = "Color Palette Source",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ColorPaletteSource.entries.forEach { palette ->
+                                    FilterChip(
+                                        selected = currentPalette == palette,
+                                        onClick = { SettingsManager.setColorPaletteSource(context, palette) },
+                                        label = {
+                                            Text(
+                                                text = palette.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("AMOLED Pure Black (#000000)", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = SettingsManager.isAmoledPureBlack.value,
+                                    onCheckedChange = { SettingsManager.setAmoledPureBlack(context, it) }
+                                )
+                            }
+
                             Text(
                                 text = "App Font",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -362,6 +548,36 @@ fun SettingsScreen(onBack: () -> Unit) {
                                         )
                                     }
                                 }
+                            }
+
+                            val currentDensity by SettingsManager.layoutDensity
+                            Text(
+                                text = "Layout Density",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                AppLayoutDensity.entries.forEachIndexed { idx, density ->
+                                    SegmentedButton(
+                                        selected = currentDensity == density,
+                                        onClick = { SettingsManager.setLayoutDensity(context, density) },
+                                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = AppLayoutDensity.entries.size)
+                                    ) {
+                                        Text(density.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Reduce Motion & Animations", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = SettingsManager.isReduceMotion.value,
+                                    onCheckedChange = { SettingsManager.setReduceMotion(context, it) }
+                                )
                             }
 
                             val uiScalePercent by SettingsManager.uiScalePercent
@@ -926,6 +1142,23 @@ fun SettingsScreen(onBack: () -> Unit) {
                                 }
 
                                 FilledTonalButton(
+                                    onClick = {
+                                        val json = SettingsManager.exportSettingsJson(context)
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Continuum Settings JSON", json))
+                                        runCatching {
+                                            val dlDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                                            java.io.File(dlDir, "continuum_settings_backup.json").writeText(json)
+                                        }
+                                        Toast.makeText(context, "Settings backup exported to Downloads & Clipboard", Toast.LENGTH_SHORT).show()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Export Settings Backup (JSON)")
+                                }
+
+                                FilledTonalButton(
                                     onClick = { showResetDefaultsDialog = true },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
@@ -987,12 +1220,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }
-                            items(masterCategories.size) { idx ->
-                                val cat = masterCategories[idx]
-                                val isSelected = selectedCategoryIndex == idx
+                            items(filteredCategories.size) { idx ->
+                                val cat = filteredCategories[idx]
+                                val isSelected = selectedCategoryIndex == cat.id
                                 Surface(
                                     selected = isSelected,
-                                    onClick = { selectedCategoryIndex = idx },
+                                    onClick = { selectedCategoryIndex = cat.id },
                                     shape = CircleShape,
                                     color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent,
                                     modifier = Modifier
@@ -1049,13 +1282,18 @@ fun SettingsScreen(onBack: () -> Unit) {
                             contentAlignment = Alignment.TopCenter
                         ) {
                             Box(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
-                                RenderCategoryContent(catIndex = selectedCategoryIndex)
+                                val effectiveCat = if (searchQuery.isNotBlank() && filteredCategories.none { it.id == selectedCategoryIndex }) {
+                                    filteredCategories.firstOrNull()?.id ?: selectedCategoryIndex
+                                } else {
+                                    selectedCategoryIndex
+                                }
+                                RenderCategoryContent(catIndex = effectiveCat)
                             }
                         }
                     }
                 }
             } else {
-                // Mobile View (<600dp) wrapped in smooth circular-cornered workspace sheet
+                // Mobile (<600dp) & Tablet Portrait (600..839dp) View with centered maxWidth = 680.dp
                 val uiScale = com.troikoss.continuum_explorer.ui.theme.LocalUiScale.current
                 Surface(
                     modifier = Modifier
@@ -1069,65 +1307,127 @@ fun SettingsScreen(onBack: () -> Unit) {
                     ),
                     color = MaterialTheme.colorScheme.surface
                 ) {
-                    if (selectedCategoryForMobile == null) {
-                        LazyColumn(
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
                             modifier = Modifier
+                                .widthIn(max = 680.dp)
                                 .fillMaxSize()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(masterCategories.size) { idx ->
-                                val cat = masterCategories[idx]
-                                Surface(
-                                    onClick = { selectedCategoryForMobile = idx },
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    modifier = Modifier.fillMaxWidth()
+                            if (selectedCategoryForMobile == null) {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(
-                                                horizontal = 16.dp,
-                                                vertical = (14f * uiScale).dp
-                                            ),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = cat.icon,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size((24f * uiScale).dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(14.dp))
-                                        Text(
-                                            text = cat.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Icon(
-                                            Icons.Default.ChevronRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    items(filteredCategories.size) { idx ->
+                                        val cat = filteredCategories[idx]
+                                        Surface(
+                                            onClick = { selectedCategoryForMobile = cat.id },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(
+                                                        horizontal = 16.dp,
+                                                        vertical = (14f * uiScale).dp
+                                                    ),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = cat.icon,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size((24f * uiScale).dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(14.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = cat.title,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = cat.subtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                Icon(
+                                                    Icons.Default.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp)
+                                ) {
+                                    RenderCategoryContent(catIndex = selectedCategoryForMobile!!)
                                 }
                             }
                         }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(12.dp)
-                        ) {
-                            RenderCategoryContent(catIndex = selectedCategoryForMobile!!)
-                        }
                     }
                 }
+            }
+
+            if (showResetDefaultsDialog) {
+                AlertDialog(
+                    onDismissRequest = { showResetDefaultsDialog = false },
+                    title = { Text(stringResource(R.string.settings_reset_folder_options_title)) },
+                    text = { Text(stringResource(R.string.settings_reset_folder_options_confirm)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            SettingsManager.resetDefaultFolderOptions(context)
+                            showResetDefaultsDialog = false
+                            Toast.makeText(context, "Folder options reset to defaults", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text(stringResource(R.string.reset))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showResetDefaultsDialog = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    }
+                )
+            }
+
+            if (showResetAllDialog) {
+                AlertDialog(
+                    onDismissRequest = { showResetAllDialog = false },
+                    title = { Text(stringResource(R.string.settings_reset_all_title)) },
+                    text = { Text(stringResource(R.string.settings_reset_all_confirm)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            SettingsManager.resetAllFolderOverrides(context)
+                            showResetAllDialog = false
+                            Toast.makeText(context, "All custom folder overrides cleared", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text(stringResource(R.string.reset))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showResetAllDialog = false }) {
+                            Text(stringResource(R.string.cancel))
+                        }
+                    }
+                )
             }
 
             if (showDeleteDialog) {
@@ -1995,6 +2295,25 @@ fun DiagnosticsMemoryPanel(context: Context) {
 
             Spacer(modifier = Modifier.height(2.dp))
 
+            val thumbRamCap by SettingsManager.thumbnailRamCacheMb
+            Text(
+                text = "Thumbnail RAM Cache Cap",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val caps = listOf(32, 64, 128)
+                caps.forEachIndexed { idx, capMb ->
+                    SegmentedButton(
+                        selected = thumbRamCap == capMb,
+                        onClick = { SettingsManager.setThumbnailRamCacheMb(context, capMb) },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = caps.size)
+                    ) {
+                        Text("${capMb} MB", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2002,15 +2321,16 @@ fun DiagnosticsMemoryPanel(context: Context) {
                 Button(
                     onClick = {
                         val freedBytes = com.troikoss.continuum_explorer.utils.TempCleanupManager.cleanTempFiles(context)
+                        SettingsManager.clearThumbnailCaches(context)
                         val freedMb = freedBytes / (1024f * 1024f)
                         refreshStats()
-                        Toast.makeText(context, String.format("Cleared cache! Freed %.2f MB", freedMb), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, String.format("Cleared temp & thumbnail caches (%.2f MB freed)", freedMb), Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp)
                 ) {
-                    Text("Clear Cache", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Text("Clear Thumbnail & Temp Cache", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
 
                 FilledTonalButton(

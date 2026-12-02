@@ -202,6 +202,54 @@ object OmniOSDisplayProjectionManager {
     }
 
     /**
+     * Generates the USB ADB forward command (Phone Host -> PC Browser at http://127.0.0.1:port).
+     */
+    fun getAdbForwardCommand(port: Int = OmniOSHostServer.activePort): String {
+        return "adb forward tcp:$port tcp:$port"
+    }
+
+    /**
+     * Generates the ADB command to create a virtual 2nd hardware display on Android (`overlay_display_devices`).
+     */
+    fun getAdbVirtualDisplayCommand(spec: String = "1920x1080/240"): String {
+        val clean = spec.ifBlank { "1920x1080/240" }
+        return "adb shell settings put global overlay_display_devices $clean"
+    }
+
+    /**
+     * Generates the ADB command to remove virtual secondary displays.
+     */
+    fun getAdbResetVirtualDisplayCommand(): String {
+        return "adb shell settings put global overlay_display_devices none"
+    }
+
+    /**
+     * Generates the scrcpy command to stream a specific secondary display ID to a PC/Mac over USB
+     * while the Android host screen remains an independent OLED Touchpad & Physical Keyboard.
+     */
+    fun getScrcpySecondScreenCommand(displayId: Int = 2): String {
+        return "scrcpy --display-id=$displayId -b 16M --max-fps=60"
+    }
+
+    /**
+     * Attempts to directly create or clear an Android virtual secondary display (`overlay_display_devices`)
+     * if `WRITE_SECURE_SETTINGS` was granted via ADB (`adb shell pm grant com.omni.syncbridge android.permission.WRITE_SECURE_SETTINGS`).
+     * Returns true if applied directly on-device, or false if the user needs to run the ADB command from PC/LADB.
+     */
+    fun trySetVirtualSecondaryDisplayDirect(context: Context, spec: String?): Boolean {
+        return try {
+            val value = if (spec.isNullOrBlank() || spec == "none") null else spec
+            Settings.Global.putString(context.contentResolver, "overlay_display_devices", value)
+            mainHandler.postDelayed({ refreshExternalDisplays() }, 400L)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Enforces mutually exclusive casting methods (`"web"`, `"wireless"`, `"wired"`, `"receiver"`, `"builtin"`).
      * Switching to a new method automatically stops any incompatible active display projection or outbound invite.
      */
@@ -230,21 +278,6 @@ object OmniOSDisplayProjectionManager {
         @SuppressLint("SetJavaScriptEnabled")
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
-            window?.apply {
-                setLayout(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                @Suppress("DEPRECATION")
-                decorView.systemUiVisibility = (
-                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-                        or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    )
-            }
             val root = FrameLayout(context).apply {
                 setBackgroundColor(Color.BLACK)
                 layoutParams = ViewGroup.LayoutParams(
@@ -264,7 +297,8 @@ object OmniOSDisplayProjectionManager {
                     domStorageEnabled = true
                     mediaPlaybackRequiresUserGesture = false
                     useWideViewPort = true
-                    loadWithOverviewMode = true
+                    loadWithOverviewMode = false
+                    textZoom = 100
                     builtInZoomControls = false
                     displayZoomControls = false
                     cacheMode = WebSettings.LOAD_NO_CACHE
@@ -297,6 +331,43 @@ object OmniOSDisplayProjectionManager {
             webView = wv
             root.addView(wv)
             setContentView(root)
+            applyFullBleedWindowBounds()
+        }
+
+        override fun onStart() {
+            super.onStart()
+            applyFullBleedWindowBounds()
+        }
+
+        private fun applyFullBleedWindowBounds() {
+            window?.apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+                decorView.setPadding(0, 0, 0, 0)
+                addFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN
+                        or android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        or android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    attributes = attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                @Suppress("DEPRECATION")
+                decorView.systemUiVisibility = (
+                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    )
+            }
         }
 
         fun releaseWebView() {

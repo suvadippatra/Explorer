@@ -371,8 +371,23 @@ class AppConfigurations(private val context: Context) {
     var isGalleryVisible by mutableStateOf(true)
     var isGalleryAlbumsEnabled by mutableStateOf(false)
 
-    var navPaneWidth by mutableStateOf(240.dp)
-    var detailsPaneWidth by mutableStateOf(240.dp)
+    var navPaneWidth: androidx.compose.ui.unit.Dp
+        get() = sharedNavPaneWidth
+        set(value) {
+            sharedNavPaneWidth = value
+        }
+
+    var detailsPaneWidth: androidx.compose.ui.unit.Dp
+        get() = sharedDetailsPaneWidth
+        set(value) {
+            sharedDetailsPaneWidth = value
+        }
+
+    companion object {
+        var sharedNavPaneWidth by mutableStateOf(240.dp)
+        var sharedDetailsPaneWidth by mutableStateOf(240.dp)
+        private var paneWidthsInitialized = false
+    }
 
     init {
         reload()
@@ -389,15 +404,18 @@ class AppConfigurations(private val context: Context) {
     fun savePaneWidths() {
         val prefs = context.getSharedPreferences("pane_widths", Context.MODE_PRIVATE)
         prefs.edit().apply {
-            putFloat("nav_width", navPaneWidth.value)
-            putFloat("details_width", detailsPaneWidth.value)
+            putFloat("nav_width", sharedNavPaneWidth.value)
+            putFloat("details_width", sharedDetailsPaneWidth.value)
         }.apply()
     }
 
     private fun loadPaneWidths() {
-        val prefs = context.getSharedPreferences("pane_widths", Context.MODE_PRIVATE)
-        navPaneWidth = prefs.getFloat("nav_width", 240f).dp
-        detailsPaneWidth = prefs.getFloat("details_width", 240f).dp
+        if (!paneWidthsInitialized) {
+            val prefs = context.getSharedPreferences("pane_widths", Context.MODE_PRIVATE)
+            sharedNavPaneWidth = prefs.getFloat("nav_width", 240f).dp
+            sharedDetailsPaneWidth = prefs.getFloat("details_width", 240f).dp
+            paneWidthsInitialized = true
+        }
     }
 
     private fun loadAddedSafUris() {

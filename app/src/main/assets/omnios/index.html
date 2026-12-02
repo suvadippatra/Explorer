@@ -39,29 +39,19 @@
   <!-- 3. Host Touch Lock Barrier (pointer-events: none unless Host Admin disables touch) -->
   <div id="omnios-touch-plane"></div>
 
-  <!-- 3b. Interactive Remote Boot Stage (3-Dots Waiting -> 4-Dots Assistant -> Samsung DeX Horizontal Light Sweep) -->
+  <!-- 3b. Interactive 2-Stage Remote Boot (3-Dot Assistant Bounce -> Samsung DeX Horizontal Light Sweep) -->
   <div id="omnios-boot-stage" class="boot-stage hidden">
-    <!-- Stage 1: 3-Dots Dancing False Loading Waiting for Host Touchpad -->
+    <!-- Stage 1: 3-Dot Assistant-Style Waiting Bounce -->
     <div id="boot-phase-3dots" class="boot-phase">
-      <div class="three-dots-dance">
-        <span class="dance-dot d1"></span>
-        <span class="dance-dot d2"></span>
-        <span class="dance-dot d3"></span>
+      <div class="three-dots-assistant">
+        <span class="asst-dot d1"></span>
+        <span class="asst-dot d2"></span>
+        <span class="asst-dot d3"></span>
       </div>
       <div class="boot-waiting-caption">Touch the host touchpad to start</div>
     </div>
 
-    <!-- Stage 2: 4-Dot Google Assistant Dancing Animation -->
-    <div id="boot-phase-4dots" class="boot-phase hidden">
-      <div class="four-dots-assistant">
-        <span class="asst-dot a-blue"></span>
-        <span class="asst-dot a-red"></span>
-        <span class="asst-dot a-yellow"></span>
-        <span class="asst-dot a-green"></span>
-      </div>
-    </div>
-
-    <!-- Stage 3: Samsung DeX Glowing Horizontal Light Sweep Animation -->
+    <!-- Stage 2: Samsung DeX Glowing Horizontal Light Sweep -->
     <div id="boot-phase-dex" class="boot-phase hidden">
       <div class="dex-logo-stage">
         <div class="dex-light-sweep"></div>
@@ -79,6 +69,52 @@
       <path d="M4 2L20 11.5L12.2 13.4L9.2 21L4 2Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="round"/>
     </svg>
     <div class="virtual-cursor-ripple"></div>
+  </div>
+
+  <!-- 3d. Global Presentation Red Laser Pointer Overlay (Gyro Air-Mouse / Laser Mode) -->
+  <div id="omnios-global-laser" class="omnios-global-laser hidden"></div>
+
+  <!-- 3e. Top-Center Continuum Dynamic Island (Obsidian Glass Capsule) -->
+  <div id="omnios-dynamic-island" class="omnios-dynamic-island">
+    <div class="di-compact-row" id="di-compact-row">
+      <span class="di-status-dot" id="di-status-dot"></span>
+      <span class="di-workspace-pill" id="di-workspace-label">Desktop 1</span>
+      <div class="di-waveform hidden" id="di-waveform">
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <span class="di-activity-text" id="di-activity-text">Continuum Ready</span>
+      <button class="di-action-chip" id="di-host-connect-btn" title="Open Host Connect">Host Connect</button>
+    </div>
+    <div class="di-expanded-panel hidden" id="di-expanded-panel">
+      <div class="di-progress-row hidden" id="di-progress-row">
+        <div class="di-progress-meta">
+          <span id="di-progress-title">Uploading to Host...</span>
+          <span id="di-progress-pct">0%</span>
+        </div>
+        <div class="di-progress-track">
+          <div class="di-progress-fill" id="di-progress-fill" style="width:0%"></div>
+        </div>
+      </div>
+      <div class="di-workspaces-bar">
+        <button class="di-ws-btn active" data-ws="1">1 · Work</button>
+        <button class="di-ws-btn" data-ws="2">2 · Web</button>
+        <button class="di-ws-btn" data-ws="3">3 · Media</button>
+        <button class="di-ws-btn" id="di-mission-btn">Mission Control</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3f. Mission Control / Multi-Workspace Overview Overlay -->
+  <div id="omnios-mission-control" class="omnios-mission-control hidden">
+    <div class="mc-header">
+      <div class="mc-workspaces-tabs" id="mc-workspaces-tabs">
+        <button class="mc-ws-tab active" data-ws="1">Desktop 1 · Work</button>
+        <button class="mc-ws-tab" data-ws="2">Desktop 2 · Web</button>
+        <button class="mc-ws-tab" data-ws="3">Desktop 3 · Media</button>
+      </div>
+      <button class="mc-close-btn" id="mc-close-btn">Close Overview</button>
+    </div>
+    <div class="mc-windows-grid" id="mc-windows-grid"></div>
   </div>
 
   <!-- 4. Global Top Bar (Displayed in macOS & Linux themes; hidden in DeX & Windows themes) -->
@@ -157,7 +193,7 @@
         </svg>
       </button>
       <div class="dex-nav-buttons">
-        <button class="dex-nav-btn" id="dex-nav-recents" title="Tile Windows">
+        <button class="dex-nav-btn" id="dex-nav-recents" title="Mission Control &amp; Workspaces">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
         </button>
         <button class="dex-nav-btn" id="dex-nav-home" title="Show Desktop">

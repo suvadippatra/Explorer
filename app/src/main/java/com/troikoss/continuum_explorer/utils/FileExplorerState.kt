@@ -824,13 +824,6 @@ class FileExplorerState(
 
     @Composable
     fun getScreenSize(): ScreenSize? {
-        val configuration = LocalConfiguration.current
-        val screenWidth = configuration.screenWidthDp
-
-        return when {
-            screenWidth >= 840 -> ScreenSize.LARGE
-            screenWidth >= 600 -> ScreenSize.MEDIUM
-            else -> ScreenSize.SMALL
-        }
+        return com.troikoss.continuum_explorer.ui.adaptive.rememberAdaptiveWindowInfo().screenSize
     }
 }

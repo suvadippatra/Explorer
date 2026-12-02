@@ -314,7 +314,7 @@ fun NavigationPane(
             ThemeMode.SYSTEM, ThemeMode.MATERIAL_UI -> isSystemDark
         }
 
-        // Top Header Row: Compress / Expand Icon Rail button on left (matching reference screenshot), Hide button on right
+        // Top Header Row: Single Rail Compress / Expand button (full hide/show is handled by TopBar/TabBar)
         if (isCompressedRail) {
             Box(
                 modifier = Modifier
@@ -343,7 +343,7 @@ fun NavigationPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
@@ -356,20 +356,6 @@ fun NavigationPane(
                         Icon(
                             imageVector = Icons.Default.ViewSidebar,
                             contentDescription = if (onToggleCompressRail != null) "Compress Sidebar to Icon Rail" else "Close Sidebar",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp.scaled(uiScale))
-                        )
-                    }
-                }
-
-                if (onToggleCompressRail != null) {
-                    IconButton(
-                        onClick = onNavigate,
-                        modifier = Modifier.size(32.dp.scaled(uiScale))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ChevronLeft,
-                            contentDescription = "Hide Sidebar Completely",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp.scaled(uiScale))
                         )
@@ -1952,16 +1938,24 @@ private fun NavStorageItem(
 
                         Spacer(modifier = Modifier.height(5.dp))
 
-                        Text(
-                            text = stringResource(R.string.nav_storage_usage_label, freeFormatted, totalFormatted),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = (11f * uiScale).sp,
-                                lineHeight = (13f * uiScale).sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        androidx.compose.foundation.layout.BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val usageText = if (maxWidth < 138.dp) {
+                                "$freeFormatted free"
+                            } else {
+                                stringResource(R.string.nav_storage_usage_label, freeFormatted, totalFormatted)
+                            }
+                            Text(
+                                text = usageText,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = (11f * uiScale).sp,
+                                    lineHeight = (13f * uiScale).sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip
+                            )
+                        }
                     }
                 },
                 selected = isSelected,

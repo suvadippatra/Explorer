@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CopyAll
@@ -22,9 +23,11 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
@@ -51,7 +54,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -138,12 +143,17 @@ fun ItemContextMenu(
     val hasArchive = selectedItems.any { ZipUtils.isArchive(it) }
 
 
+    val scope = rememberCoroutineScope()
+
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(16.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
+        // =====================================================================
+        // GROUP 1: OPEN & EDIT
+        // =====================================================================
         if (onlyOneSelected) {
             val item = selectedItems.first()
             val isEditableFile = com.troikoss.continuum_explorer.domain.logic.FileOpenPolicyEngine.isEditable(item)
@@ -168,7 +178,7 @@ fun ItemContextMenu(
             if (!hasDirectories) {
                 if (isEditableFile) {
                     DropdownMenuItem(
-                        text = { Text("Edit") },
+                        text = { Text("Edit in My Suite") },
                         onClick = {
                             onDismiss()
                             appState.openInEdit(item)
@@ -188,93 +198,14 @@ fun ItemContextMenu(
                     )
                 }
 
-                val itemFileRef = item.fileRef
-                if (itemFileRef != null && com.troikoss.continuum_explorer.server.SyncPlayManager.isSupportedMedia(itemFileRef)) {
-                    DropdownMenuItem(
-                        text = { Text("SyncPlay Party (Group Watch/Listen)") },
-                        onClick = {
-                            onDismiss()
-                            com.troikoss.continuum_explorer.server.SyncPlayManager.loadMediaFile(
-                                context = context,
-                                file = itemFileRef,
-                                autoStartServer = true
-                            )
-                            appState.navigateTo(
-                                null,
-                                null,
-                                libraryItem = LibraryItem.FtpServer
-                            )
-                            android.widget.Toast.makeText(
-                                context,
-                                "SyncPlay Party started for ${itemFileRef.name}",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        leadingIcon = {
-                            Icon(
-                                androidx.compose.material.icons.Icons.Default.Sync,
-                                null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    )
-                }
-                if (itemFileRef != null && com.troikoss.continuum_explorer.ui.converter.ConversionFormatMatrix.isSupportedFile(itemFileRef)) {
-                    DropdownMenuItem(
-                        text = { Text("Convert with File Converter") },
-                        onClick = {
-                            onDismiss()
-                            appState.openInFileConverter(listOf(itemFileRef))
-                        },
-                        leadingIcon = {
-                            Icon(
-                                androidx.compose.material.icons.Icons.Default.Transform,
-                                null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    )
-                }
-
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.menu_open_with)) },
                     onClick = {
                         onDismiss()
-                        openWith(context, appState.scope, selectedItems.first())
+                        openWith(context, appState.scope, item)
                     },
                     leadingIcon = { Icon(Icons.Default.FolderOpen, null) }
                 )
-
-                DropdownMenuItem(
-                    text = { Text("View Information") },
-                    onClick = {
-                        onDismiss()
-                        appState.showProperties()
-                    },
-                    leadingIcon = { Icon(Icons.Default.Info, null) }
-                )
-            }
-
-            HorizontalDivider()
-        } else if (!hasDirectories) {
-            val convertibleRefs = selectedItems.mapNotNull { it.fileRef }
-                .filter { com.troikoss.continuum_explorer.ui.converter.ConversionFormatMatrix.isSupportedFile(it) }
-            if (convertibleRefs.isNotEmpty()) {
-                DropdownMenuItem(
-                    text = { Text("Batch Convert (${convertibleRefs.size}) in File Converter") },
-                    onClick = {
-                        onDismiss()
-                        appState.openInFileConverter(convertibleRefs)
-                    },
-                    leadingIcon = {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Default.Transform,
-                            null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                )
-                HorizontalDivider()
             }
         }
 
@@ -311,59 +242,111 @@ fun ItemContextMenu(
                     }
                 }
             )
-            HorizontalDivider()
         }
 
-        if (onlyOneSelected && selectedItems.first().isDirectory && selectedItems.first().fileRef != null) {
-            val path = selectedItems.first().fileRef!!.absolutePath
-            val isFav = appState.appConfigs.isFavorite(path)
+        HorizontalDivider()
 
-            DropdownMenuItem(
-                text = { Text(if (isFav) stringResource(R.string.menu_remove_favorites) else stringResource(R.string.menu_add_favorites)) },
-                onClick = {
-                    if (isFav) appState.appConfigs.removeFavorite(path)
-                    else appState.appConfigs.addFavorite(path)
-                    onDismiss()
-                },
-                leadingIcon = { Icon(if (isFav) Icons.Default.StarOutline else Icons.Default.Star, null) }
-            )
-        }
-
-        if (onlyOneSelected) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.menu_add_home)) },
-                onClick = {
-                    onDismiss()
-                    appState.pinSelectionToHome()
-                },
-                leadingIcon = { Icon(Icons.Default.PushPin, null) }
-            )
-            HorizontalDivider()
-        }
-
-        if (!isInVirtualStorage || (appState.libraryItem == LibraryItem.Gallery && appState.currentPath != null)) {
-            if (hasArchive) {
+        // =====================================================================
+        // GROUP 2: SUITE & CAST (Convert, Cast to OmniOS, SyncPlay Party)
+        // =====================================================================
+        if (onlyOneSelected && !hasDirectories) {
+            val item = selectedItems.first()
+            val itemFileRef = item.fileRef
+            if (itemFileRef != null) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.menu_extract)) },
+                    text = { Text("Cast to OmniOS") },
                     onClick = {
                         onDismiss()
-                        appState.extractSelection()
+                        com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine.castFileFromHostExplorer(itemFileRef)
+                        android.widget.Toast.makeText(
+                            context,
+                            "Cast ${itemFileRef.name} to OmniOS Desktop",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                     },
-                    leadingIcon = { Icon(Icons.Default.Unarchive, null) }
+                    leadingIcon = {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Default.Cast,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 )
             }
 
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.menu_compress)) },
-                onClick = {
-                    appState.compressSelection()
-                    onDismiss()
-                },
-                leadingIcon = { Icon(Icons.Default.Archive, null) }
-            )
-        HorizontalDivider()
+            if (itemFileRef != null && com.troikoss.continuum_explorer.server.SyncPlayManager.isSupportedMedia(itemFileRef)) {
+                DropdownMenuItem(
+                    text = { Text("SyncPlay Party (Group Watch/Listen)") },
+                    onClick = {
+                        onDismiss()
+                        com.troikoss.continuum_explorer.server.SyncPlayManager.loadMediaFile(
+                            context = context,
+                            file = itemFileRef,
+                            autoStartServer = true
+                        )
+                        appState.navigateTo(
+                            null,
+                            null,
+                            libraryItem = LibraryItem.FtpServer
+                        )
+                        android.widget.Toast.makeText(
+                            context,
+                            "SyncPlay Party started for ${itemFileRef.name}",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    leadingIcon = {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Default.Sync,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                )
+            }
+
+            if (itemFileRef != null && com.troikoss.continuum_explorer.ui.converter.ConversionFormatMatrix.isSupportedFile(itemFileRef)) {
+                DropdownMenuItem(
+                    text = { Text("Convert with File Converter") },
+                    onClick = {
+                        onDismiss()
+                        appState.openInFileConverter(listOf(itemFileRef))
+                    },
+                    leadingIcon = {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Default.Transform,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                )
+            }
+            HorizontalDivider()
+        } else if (!hasDirectories) {
+            val convertibleRefs = selectedItems.mapNotNull { it.fileRef }
+                .filter { com.troikoss.continuum_explorer.ui.converter.ConversionFormatMatrix.isSupportedFile(it) }
+            if (convertibleRefs.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text("Batch Convert (${convertibleRefs.size}) in File Converter") },
+                    onClick = {
+                        onDismiss()
+                        appState.openInFileConverter(convertibleRefs)
+                    },
+                    leadingIcon = {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Default.Transform,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                )
+                HorizontalDivider()
+            }
         }
 
+        // =====================================================================
+        // GROUP 3: FILE OPS (Copy, Move, Paste, Duplicate, Rename, Compress/Extract, Delete)
+        // =====================================================================
         if (!isInRecycleBin) {
             DropdownMenuItem(
                 text = { Text("Move") },
@@ -398,7 +381,36 @@ fun ItemContextMenu(
             )
         }
 
-        HorizontalDivider()
+        if (onlyOneSelected && !isInRecycleBin && selectedItems.first().fileRef != null && !selectedItems.first().isDirectory) {
+            val srcFile = selectedItems.first().fileRef!!
+            DropdownMenuItem(
+                text = { Text("Duplicate") },
+                onClick = {
+                    onDismiss()
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            val parent = srcFile.parentFile ?: srcFile
+                            val base = srcFile.nameWithoutExtension
+                            val ext = if (srcFile.extension.isNotEmpty()) ".${srcFile.extension}" else ""
+                            var counter = 1
+                            var target = java.io.File(parent, "${base}_copy$ext")
+                            while (target.exists()) {
+                                counter++
+                                target = java.io.File(parent, "${base}_copy_$counter$ext")
+                            }
+                            srcFile.copyTo(target, overwrite = false)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                appState.refresh()
+                                GlobalEvents.triggerRefresh()
+                                android.widget.Toast.makeText(context, "Duplicated to ${target.name}", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+                leadingIcon = { Icon(Icons.Default.FileCopy, null) },
+                trailingIcon = { CtrlShortcut("D") }
+            )
+        }
 
         if (!isInRecycleBin) {
             if (SettingsManager.isBatchRenameEnabled.value && selectedItems.size > 1) {
@@ -422,14 +434,26 @@ fun ItemContextMenu(
                 )
             }
         }
-        if (!hasDirectories) {
+
+        if (!isInVirtualStorage || (appState.libraryItem == LibraryItem.Gallery && appState.currentPath != null)) {
+            if (hasArchive) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.menu_extract)) },
+                    onClick = {
+                        onDismiss()
+                        appState.extractSelection()
+                    },
+                    leadingIcon = { Icon(Icons.Default.Unarchive, null) }
+                )
+            }
+
             DropdownMenuItem(
-                text = { Text(stringResource(R.string.menu_share)) },
+                text = { Text(stringResource(R.string.menu_compress)) },
                 onClick = {
-                    shareFiles(context, appState.scope, selectedItems)
+                    appState.compressSelection()
                     onDismiss()
                 },
-                leadingIcon = { Icon(Icons.Default.Share, null) }
+                leadingIcon = { Icon(Icons.Default.Archive, null) }
             )
         }
 
@@ -463,8 +487,62 @@ fun ItemContextMenu(
             )
         }
 
+        HorizontalDivider()
+
+        // =====================================================================
+        // GROUP 4: ORGANIZE & INFO (Share, Favorite, Pin, Copy Path, Properties & Checksum)
+        // =====================================================================
+        if (!hasDirectories) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.menu_share)) },
+                onClick = {
+                    shareFiles(context, appState.scope, selectedItems)
+                    onDismiss()
+                },
+                leadingIcon = { Icon(Icons.Default.Share, null) }
+            )
+        }
+
+        if (onlyOneSelected && selectedItems.first().isDirectory && selectedItems.first().fileRef != null) {
+            val path = selectedItems.first().fileRef!!.absolutePath
+            val isFav = appState.appConfigs.isFavorite(path)
+
+            DropdownMenuItem(
+                text = { Text(if (isFav) stringResource(R.string.menu_remove_favorites) else stringResource(R.string.menu_add_favorites)) },
+                onClick = {
+                    if (isFav) appState.appConfigs.removeFavorite(path)
+                    else appState.appConfigs.addFavorite(path)
+                    onDismiss()
+                },
+                leadingIcon = { Icon(if (isFav) Icons.Default.StarOutline else Icons.Default.Star, null) }
+            )
+        }
+
+        if (onlyOneSelected) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.menu_add_home)) },
+                onClick = {
+                    onDismiss()
+                    appState.pinSelectionToHome()
+                },
+                leadingIcon = { Icon(Icons.Default.PushPin, null) }
+            )
+
+            val singlePath = selectedItems.first().absolutePath
+            DropdownMenuItem(
+                text = { Text("Copy Path") },
+                onClick = {
+                    onDismiss()
+                    val clip = android.content.ClipData.newPlainText("File Path", singlePath)
+                    clipboard.setPrimaryClip(clip)
+                    android.widget.Toast.makeText(context, "Path copied: $singlePath", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                leadingIcon = { Icon(Icons.Default.Link, null) }
+            )
+        }
+
         DropdownMenuItem(
-            text = { Text("View Information") },
+            text = { Text("Properties & Checksum") },
             onClick = {
                 onDismiss()
                 appState.showProperties()

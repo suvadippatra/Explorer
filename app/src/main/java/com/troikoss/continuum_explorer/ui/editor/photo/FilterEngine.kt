@@ -34,12 +34,13 @@ data class ColorAdjustments(
     val brightness: Float = 0f,      // -100f to +100f
     val contrast: Float = 1.0f,      // 0.5f to 2.0f
     val saturation: Float = 1.0f,    // 0f to 2.0f
+    val warmth: Float = 0f,          // -50f to +50f
     val hueRotation: Float = 0f,     // -180f to +180f
     val vignetteIntensity: Float = 0f // 0f to 1.0f
 ) {
     fun isDefault(): Boolean {
         return brightness == 0f && contrast == 1.0f && saturation == 1.0f &&
-                hueRotation == 0f && vignetteIntensity == 0f
+                warmth == 0f && hueRotation == 0f && vignetteIntensity == 0f
     }
 }
 
@@ -224,9 +225,27 @@ object FilterEngine {
             )
         }
 
+        // 5. Warmth (Color Temperature Shift: Red/Yellow boost vs Cool Blue shift)
+        val warmthMatrix = ColorMatrix()
+        if (adjustments.warmth != 0f) {
+            val wNorm = (adjustments.warmth / 100f).coerceIn(-0.5f, 0.5f)
+            val rScale = (1f + wNorm * 0.45f).coerceIn(0.6f, 1.4f)
+            val gScale = (1f + wNorm * 0.12f).coerceIn(0.8f, 1.2f)
+            val bScale = (1f - wNorm * 0.45f).coerceIn(0.6f, 1.4f)
+            warmthMatrix.set(
+                floatArrayOf(
+                    rScale, 0f, 0f, 0f, adjustments.warmth * 0.4f,
+                    0f, gScale, 0f, 0f, adjustments.warmth * 0.12f,
+                    0f, 0f, bScale, 0f, -adjustments.warmth * 0.4f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        }
+
         // Concatenate all adjustment matrices
         result.setConcat(contrastMatrix, brightnessMatrix)
         result.setConcat(saturationMatrix, result)
+        result.setConcat(warmthMatrix, result)
         result.setConcat(hueMatrix, result)
 
         return result

@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -110,6 +111,8 @@ object AudioPlayerManager {
         private set
     var loopPointBMs by mutableStateOf<Long?>(null)
         private set
+    var lastPlaybackError by mutableStateOf<String?>(null)
+        private set
 
     private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma", "amr")
 
@@ -134,11 +137,18 @@ object AudioPlayerManager {
                     val d = duration
                     if (d > 0) durationMs = d
                     if (playbackState == Player.STATE_READY) {
+                        lastPlaybackError = null
                         applyAudioEffects(audioSessionId, eqPreset)
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         handleTrackEnded(context.applicationContext)
                     }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    this@AudioPlayerManager.isPlaying = false
+                    stopProgressPolling()
+                    lastPlaybackError = error.localizedMessage ?: "Unable to play audio track"
                 }
             })
         }
@@ -288,6 +298,7 @@ object AudioPlayerManager {
         durationMs = 0L
         loopPointAMs = null
         loopPointBMs = null
+        lastPlaybackError = null
 
         val player = ensurePlayer(context)
         val uri: Uri? = track.fileRef?.let { Uri.fromFile(it) } ?: track.documentFileRef?.uri
@@ -374,8 +385,9 @@ object AudioPlayerManager {
     }
 
     private fun sampleDominantColor(bitmap: Bitmap): Color {
+        var scaled: Bitmap? = null
         return try {
-            val scaled = Bitmap.createScaledBitmap(bitmap, 8, 8, false)
+            scaled = Bitmap.createScaledBitmap(bitmap, 8, 8, false)
             var r = 0L
             var g = 0L
             var b = 0L
@@ -397,6 +409,10 @@ object AudioPlayerManager {
             )
         } catch (_: Exception) {
             Color(0xFF1E3A5F)
+        } finally {
+            if (scaled != null && scaled !== bitmap && !scaled.isRecycled) {
+                scaled.recycle()
+            }
         }
     }
 

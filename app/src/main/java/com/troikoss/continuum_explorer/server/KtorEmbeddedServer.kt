@@ -476,6 +476,41 @@ class KtorEmbeddedServer(
                     }
                 }
 
+                post("/api/miniapp/save-photo") {
+                    val clientIp = call.request.origin.remoteHost
+                    if (!SettingsManager.ftpAllowMiniApps.value) {
+                        val err = JSONObject().put("success", false).put("message", "Remote Mini-Apps are disabled by host admin.")
+                        call.respondText(err.toString(), ContentType.Application.Json, HttpStatusCode.Forbidden)
+                        return@post
+                    }
+                    try {
+                        val body = JSONObject(call.receiveText())
+                        val rawName = body.optString("fileName", "Edited_Photo.jpg").trim()
+                        val dataUrl = body.optString("dataUrl", "")
+                        val commaIdx = dataUrl.indexOf(',')
+                        val base64Part = if (commaIdx >= 0) dataUrl.substring(commaIdx + 1) else dataUrl
+                        val bytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
+                        if (bytes.size > 15 * 1024 * 1024) {
+                            val err = JSONObject().put("success", false).put("message", "Photo exceeds 15 MB limit.")
+                            call.respondText(err.toString(), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val sanitizedName = sanitizeUploadedFileName(File(rawName).name.ifBlank { "Edited_Photo.jpg" })
+                        val sandboxDir = getMiniAppsSandboxDirectory()
+                        val outFile = File(sandboxDir, sanitizedName)
+                        withContext(Dispatchers.IO) { outFile.writeBytes(bytes) }
+                        ContinuumHubService.recordLog(clientIp, "HTTP", "SANDBOX_PHOTO_SAVE", outFile.name, outFile.length())
+                        val res = JSONObject()
+                            .put("success", true)
+                            .put("path", outFile.absolutePath)
+                            .put("message", "Saved edited photo to MiniAppsSandbox: ${outFile.name}")
+                        call.respondText(res.toString(), ContentType.Application.Json)
+                    } catch (e: Exception) {
+                        val err = JSONObject().put("success", false).put("message", "Photo save error: ${e.message}")
+                        call.respondText(err.toString(), ContentType.Application.Json, HttpStatusCode.InternalServerError)
+                    }
+                }
+
                 post("/api/miniapp/convert") {
                     val clientIp = call.request.origin.remoteHost
                     if (!SettingsManager.ftpAllowMiniApps.value) {
@@ -1474,6 +1509,14 @@ class KtorEmbeddedServer(
                                     placeholder = "Search files..."
                                     onInput = "filterPortalFiles(this.value)"
                                 }
+                                select(classes = "select-input") {
+                                    id = "sortSelect"
+                                    style = "width: 132px; border-radius: 999px; padding: 7px 12px;"
+                                    onChange = "sortPortalFiles(this.value)"
+                                    option { value = "name"; +"Sort: Name" }
+                                    option { value = "size"; +"Sort: Size" }
+                                    option { value = "date"; +"Sort: Date" }
+                                }
                                 button(classes = "btn btn-sm active") {
                                     id = "btnViewGrid"
                                     onClick = "setViewMode('grid')"
@@ -1487,6 +1530,21 @@ class KtorEmbeddedServer(
                             }
                         }
 
+                        if (allowWebUpload) {
+                            div {
+                                id = "portalDropzoneBar"
+                                style = "margin: 12px 16px 0; padding: 12px 16px; border: 1.5px dashed rgba(168,199,250,0.35); border-radius: 16px; background: rgba(168,199,250,0.05); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;"
+                                span {
+                                    style = "font-size: 0.8rem; color: var(--text-muted);"
+                                    +"📥 Drag & drop files anywhere on this page to upload directly to Host ($uploadFolder)"
+                                }
+                                button(classes = "btn btn-sm btn-primary") {
+                                    onClick = "openUploadModal()"
+                                    +"Select Files"
+                                }
+                            }
+                        }
+
                         if (itemsToDisplay.isEmpty()) {
                             div {
                                 style = "padding: 40px 20px; text-align: center; color: var(--text-muted);"
@@ -1494,6 +1552,7 @@ class KtorEmbeddedServer(
                             }
                         } else {
                             div("file-grid") {
+                                id = "portalFileGrid"
                                 for (item in itemsToDisplay) {
                                     val encPath = URLEncoder.encode(item.absolutePath, "UTF-8")
                                     val ext = item.extension.lowercase(Locale.ROOT)
@@ -1506,9 +1565,13 @@ class KtorEmbeddedServer(
                                     )
                                     val safeJsPath = item.absolutePath.replace("\\", "\\\\").replace("'", "\\'")
                                     val safeJsName = item.name.replace("'", "\\'")
+                                    val itemSize = if (item.isDirectory) -1L else item.length()
 
                                     div("file-card file-item-entry") {
                                         attributes["data-name"] = item.name.lowercase(Locale.ROOT)
+                                        attributes["data-size"] = itemSize.toString()
+                                        attributes["data-date"] = item.lastModified().toString()
+                                        attributes["data-dir"] = if (item.isDirectory) "1" else "0"
                                         div {
                                             val icon = when {
                                                 item.isDirectory -> "📁 "
@@ -1530,10 +1593,9 @@ class KtorEmbeddedServer(
                                             div("file-meta") {
                                                 val dateStr = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date(item.lastModified()))
                                                 if (item.isDirectory) {
-                                                    val count = item.listFiles()?.size ?: 0
-                                                    +"$count items • $dateStr"
+                                                    +"Folder • $dateStr"
                                                 } else {
-                                                    +"${formatSize(item.length())} • $dateStr"
+                                                    +"${formatSize(itemSize)} • $dateStr"
                                                 }
                                             }
                                         }
@@ -1687,9 +1749,20 @@ class KtorEmbeddedServer(
                                     }
                                 }
 
-                                // Video / Audio Stage
+                                // Video / Audio Stage with Join Gate Overlay for Autoplay Unlock
                                 div("sync-stage") {
                                     id = "syncMediaStage"
+                                    div {
+                                        id = "syncJoinGateOverlay"
+                                        style = "position: absolute; inset: 0; z-index: 15; background: rgba(10,14,24,0.88); backdrop-filter: blur(10px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; border-radius: 18px;"
+                                        div { style = "font-size: 2.2rem;"; +"🔊" }
+                                        div { style = "font-weight: 700; font-size: 1.05rem;"; +"Join Synchronized Watch & Listen Party" }
+                                        div { style = "font-size: 0.8rem; color: var(--text-muted); max-width: 380px;"; +"Tap below to unlock browser audio & video playback and synchronize your player clock with the Host." }
+                                        button(classes = "btn btn-primary") {
+                                            onClick = "unlockSyncPlayJoinGate()"
+                                            +"▶ Tap to Join & Enable Audio"
+                                        }
+                                    }
                                     video {
                                         id = "syncVideoPlayer"
                                         attributes["playsinline"] = "true"
@@ -1882,12 +1955,23 @@ class KtorEmbeddedServer(
                         id = "sectionScreen"
                         div("panel") {
                             div("panel-header") {
-                                div("panel-title") { +"🖥️ Live Screen Stream (MJPEG)" }
+                                div("panel-title") {
+                                    +"🖥️ Live Screen Stream (MJPEG)"
+                                    span("sync-badge") {
+                                        id = "screenHudStatusBadge"
+                                        +(if (hasScreencast) "🟢 LIVE STREAM" else "⏸ Standby")
+                                    }
+                                }
                                 div("toolbar") {
+                                    button(classes = "btn btn-sm") {
+                                        id = "btnScreenFitMode"
+                                        onClick = "cycleScreenFitMode()"
+                                        +"📐 Fit: Screen"
+                                    }
                                     button(classes = "btn btn-sm") {
                                         id = "btnPauseStream"
                                         onClick = "togglePauseScreenStream()"
-                                        +"⏸ Pause"
+                                        +"⏸ Freeze"
                                     }
                                     button(classes = "btn btn-sm") {
                                         onClick = "reloadScreenStream()"
@@ -2272,6 +2356,21 @@ class KtorEmbeddedServer(
                                             }
                                         }
                                         div {
+                                            style = "display: flex; flex-wrap: wrap; gap: 6px; align-items: center;"
+                                            button(classes = "btn btn-sm") {
+                                                onClick = "rotatePortalPhoto()"
+                                                +"↻ Rotate 90°"
+                                            }
+                                            button(classes = "btn btn-sm") {
+                                                onClick = "flipPortalPhoto()"
+                                                +"⇄ Flip H"
+                                            }
+                                            button(classes = "btn btn-sm") {
+                                                onClick = "resetPortalPhoto()"
+                                                +"↺ Reset"
+                                            }
+                                        }
+                                        div {
                                             style = "background: #070a12; border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 180px;"
                                             canvas {
                                                 id = "photoPreviewCanvas"
@@ -2285,9 +2384,15 @@ class KtorEmbeddedServer(
                                                 style = "font-size: 0.8rem; color: var(--accent);"
                                                 +"Choose an image above to preview & compress."
                                             }
-                                            button(classes = "btn btn-primary") {
-                                                onClick = "runBrowserPhotoResizer()"
-                                                +"⚡ Compress & Download Exact-KB JPEG"
+                                            div("toolbar") {
+                                                button(classes = "btn") {
+                                                    onClick = "savePortalPhotoToHost()"
+                                                    +"💾 Save to Host"
+                                                }
+                                                button(classes = "btn btn-primary") {
+                                                    onClick = "runBrowserPhotoResizer()"
+                                                    +"⚡ Download JPEG"
+                                                }
                                             }
                                         }
                                     }
@@ -2481,25 +2586,54 @@ class KtorEmbeddedServer(
                         }
 
                         // --- SCREEN MIRRORING CONTROLS ---
+                        let screenFitMode = 'contain';
+                        function cycleScreenFitMode() {
+                            const img = document.getElementById('mjpegStreamImg');
+                            const btn = document.getElementById('btnScreenFitMode');
+                            if (!img) return;
+                            if (screenFitMode === 'contain') {
+                                screenFitMode = 'cover';
+                                img.style.objectFit = 'cover';
+                                img.style.width = '100%';
+                                img.style.maxHeight = '76vh';
+                                if (btn) btn.innerText = '📐 Fit: Fill';
+                            } else if (screenFitMode === 'cover') {
+                                screenFitMode = 'none';
+                                img.style.objectFit = 'none';
+                                img.style.maxWidth = 'none';
+                                img.style.maxHeight = 'none';
+                                if (btn) btn.innerText = '📐 Fit: 1:1';
+                            } else {
+                                screenFitMode = 'contain';
+                                img.style.objectFit = 'contain';
+                                img.style.maxWidth = '100%';
+                                img.style.maxHeight = '76vh';
+                                if (btn) btn.innerText = '📐 Fit: Screen';
+                            }
+                        }
+
                         function reloadScreenStream() {
                             const img = document.getElementById('mjpegStreamImg');
                             streamPaused = false;
                             const btn = document.getElementById('btnPauseStream');
-                            if (btn) btn.innerText = '⏸ Pause';
+                            if (btn) btn.innerText = '⏸ Freeze';
                             if (img) img.src = '/screencast.mjpeg?t=' + Date.now();
                         }
 
                         function togglePauseScreenStream() {
                             const img = document.getElementById('mjpegStreamImg');
                             const btn = document.getElementById('btnPauseStream');
+                            const badge = document.getElementById('screenHudStatusBadge');
                             if (!img) return;
                             streamPaused = !streamPaused;
                             if (streamPaused) {
                                 img.src = '/screencast-frame?t=' + Date.now();
                                 if (btn) btn.innerText = '▶ Resume';
+                                if (badge) badge.innerText = '❄ FROZEN';
                             } else {
                                 img.src = '/screencast.mjpeg?t=' + Date.now();
-                                if (btn) btn.innerText = '⏸ Pause';
+                                if (btn) btn.innerText = '⏸ Freeze';
+                                if (badge) badge.innerText = '🟢 LIVE STREAM';
                             }
                         }
 
@@ -2528,6 +2662,54 @@ class KtorEmbeddedServer(
                                 el.style.display = (!q || name.includes(q)) ? '' : 'none';
                             });
                         }
+
+                        function sortPortalFiles(mode) {
+                            const grid = document.getElementById('portalFileGrid');
+                            if (!grid) return;
+                            const cards = Array.from(grid.querySelectorAll('.file-card.file-item-entry'));
+                            cards.sort((a, b) => {
+                                const dirA = a.getAttribute('data-dir') === '1' ? 0 : 1;
+                                const dirB = b.getAttribute('data-dir') === '1' ? 0 : 1;
+                                if (dirA !== dirB) return dirA - dirB;
+                                if (mode === 'size') {
+                                    return (parseInt(b.getAttribute('data-size') || '0', 10)) - (parseInt(a.getAttribute('data-size') || '0', 10));
+                                }
+                                if (mode === 'date') {
+                                    return (parseInt(b.getAttribute('data-date') || '0', 10)) - (parseInt(a.getAttribute('data-date') || '0', 10));
+                                }
+                                return (a.getAttribute('data-name') || '').localeCompare(b.getAttribute('data-name') || '');
+                            });
+                            cards.forEach(c => grid.appendChild(c));
+                        }
+
+                        function unlockSyncPlayJoinGate() {
+                            const gate = document.getElementById('syncJoinGateOverlay');
+                            if (gate) gate.style.display = 'none';
+                            const vid = document.getElementById('syncVideoPlayer');
+                            const aud = document.getElementById('syncAudioPlayer');
+                            [vid, aud].forEach(m => {
+                                if (m) {
+                                    m.muted = false;
+                                    if (m.src) m.play().catch(() => {});
+                                }
+                            });
+                            forceResyncPlayback();
+                        }
+
+                        window.addEventListener('dragover', (e) => {
+                            e.preventDefault();
+                        });
+                        window.addEventListener('drop', (e) => {
+                            e.preventDefault();
+                            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                                const filesInput = document.getElementById('uploadFilesInput');
+                                if (filesInput) {
+                                    filesInput.files = e.dataTransfer.files;
+                                    openUploadModal();
+                                    submitFileUpload();
+                                }
+                            }
+                        });
 
                         // --- QUICK PREVIEW MODAL ---
                         async function openPreviewModal(name, url, ext) {
@@ -2968,6 +3150,38 @@ class KtorEmbeddedServer(
                             ctx.putImageData(imgData, 0, 0);
                         }
 
+                        let portalPhotoRotateDeg = 0;
+                        let portalPhotoFlipH = false;
+
+                        function rotatePortalPhoto() {
+                            portalPhotoRotateDeg = (portalPhotoRotateDeg + 90) % 360;
+                            previewSelectedPhotoInCanvas();
+                        }
+                        function flipPortalPhoto() {
+                            portalPhotoFlipH = !portalPhotoFlipH;
+                            previewSelectedPhotoInCanvas();
+                        }
+                        function resetPortalPhoto() {
+                            portalPhotoRotateDeg = 0;
+                            portalPhotoFlipH = false;
+                            document.getElementById('convFilterMode').value = 'none';
+                            previewSelectedPhotoInCanvas();
+                        }
+
+                        function drawPortalPhotoWithTransforms(ctx, img, targetW, targetH) {
+                            ctx.fillStyle = '#FFFFFF';
+                            ctx.fillRect(0, 0, targetW, targetH);
+                            ctx.save();
+                            ctx.translate(targetW / 2, targetH / 2);
+                            if (portalPhotoFlipH) ctx.scale(-1, 1);
+                            if (portalPhotoRotateDeg) ctx.rotate((portalPhotoRotateDeg * Math.PI) / 180);
+                            const swapped = portalPhotoRotateDeg === 90 || portalPhotoRotateDeg === 270;
+                            const drawW = swapped ? targetH : targetW;
+                            const drawH = swapped ? targetW : targetH;
+                            ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+                            ctx.restore();
+                        }
+
                         function previewSelectedPhotoInCanvas() {
                             const input = document.getElementById('remoteConvInput');
                             const canvas = document.getElementById('photoPreviewCanvas');
@@ -2980,12 +3194,36 @@ class KtorEmbeddedServer(
                                 canvas.width = targetW;
                                 canvas.height = targetH;
                                 const ctx = canvas.getContext('2d');
-                                ctx.fillStyle = '#FFFFFF';
-                                ctx.fillRect(0, 0, targetW, targetH);
-                                ctx.drawImage(img, 0, 0, targetW, targetH);
+                                drawPortalPhotoWithTransforms(ctx, img, targetW, targetH);
                                 applyCanvasPixelFilter(ctx, targetW, targetH, filterMode);
                             };
                             img.src = URL.createObjectURL(input.files[0]);
+                        }
+
+                        async function savePortalPhotoToHost() {
+                            const canvas = document.getElementById('photoPreviewCanvas');
+                            const status = document.getElementById('remoteConvStatus');
+                            const input = document.getElementById('remoteConvInput');
+                            if (!canvas || canvas.width === 0) {
+                                alert('Please select a photo first.');
+                                return;
+                            }
+                            const baseName = (input && input.files && input.files[0])
+                                ? input.files[0].name.replace(/\.[^/.]+$/, "")
+                                : 'Edited_Photo';
+                            const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+                            status.innerText = 'Saving to Host device...';
+                            try {
+                                const res = await fetch('/api/miniapp/save-photo', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ fileName: 'Edited_' + baseName + '.jpg', dataUrl })
+                                });
+                                const json = await res.json();
+                                status.innerText = json.message || (json.success ? 'Saved to Host' : 'Save failed');
+                            } catch (e) {
+                                status.innerText = 'Save error: ' + e.message;
+                            }
                         }
 
                         async function runBrowserPhotoResizer() {
@@ -3007,9 +3245,7 @@ class KtorEmbeddedServer(
                                 canvas.width = targetW;
                                 canvas.height = targetH;
                                 const ctx = canvas.getContext('2d');
-                                ctx.fillStyle = '#FFFFFF';
-                                ctx.fillRect(0, 0, targetW, targetH);
-                                ctx.drawImage(img, 0, 0, targetW, targetH);
+                                drawPortalPhotoWithTransforms(ctx, img, targetW, targetH);
                                 applyCanvasPixelFilter(ctx, targetW, targetH, filterMode);
 
                                 let low = 0.08, high = 0.96, bestBlob = null;
@@ -3299,9 +3535,10 @@ class KtorEmbeddedServer(
                                     }
                                 }, waitMs);
                             } else if (state.type === 'HEARTBEAT') {
-                                // Zero-freeze continuous drift correction:
-                                // Use gentle playbackRate micro-nudging (±3%) for small drift instead of media.currentTime hard-seeking,
-                                // which avoids flushing the browser's video decode buffer and prevents periodic playback freezes.
+                                // 3-Tier Continuous Drift Correction (Plan A §A6.4):
+                                // Tier 1 (|drift| < 45ms): In Sync — keep 1.0x targetSpeed
+                                // Tier 2 (45ms <= |drift| <= 600ms): Soft playbackRate micro-nudge (±3%)
+                                // Tier 3 (|drift| > 600ms): Hard seek to expectedMs / 1000
                                 if (state.isPlaying && state.streamUrl) {
                                     if (media.paused && media.readyState >= 2) {
                                         media.play().catch(() => {});
@@ -3312,12 +3549,18 @@ class KtorEmbeddedServer(
                                     const driftMs = actualMs - expectedMs;
                                     const absDrift = Math.abs(driftMs);
 
-                                    if (absDrift > 2800) {
-                                        // Only hard-seek when drift exceeds 2.8 seconds
+                                    const badge = document.getElementById('syncClockBadge');
+                                    if (badge) {
+                                        const sign = driftMs >= 0 ? '+' : '';
+                                        badge.innerText = absDrift < 45
+                                            ? ('🟢 Synced (' + sign + Math.round(driftMs) + 'ms)')
+                                            : ('⚡ Adjusting (' + sign + Math.round(driftMs) + 'ms)');
+                                    }
+
+                                    if (absDrift > 600) {
                                         media.playbackRate = targetSpeed;
                                         try { media.currentTime = expectedMs / 1000.0; } catch (e) {}
-                                    } else if (absDrift > 320) {
-                                        // Smoothly nudge playback rate by ±3% without re-buffering
+                                    } else if (absDrift >= 45) {
                                         const nudgeFactor = driftMs > 0 ? 0.97 : 1.03;
                                         const nudgedRate = Math.max(0.25, Math.min(3.0, +(targetSpeed * nudgeFactor).toFixed(3)));
                                         if (Math.abs(media.playbackRate - nudgedRate) > 0.005) {
