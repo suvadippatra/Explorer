@@ -20,6 +20,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,13 +54,41 @@ object OmniOSDisplayProjectionManager {
     @Volatile
     private var activePresentation: OmniOSExternalPresentation? = null
 
+    @Volatile
+    private var appContextRef: WeakReference<Context>? = null
+
+    @Volatile
+    private var armedPresentationContextRef: WeakReference<Context>? = null
+
+    @Volatile
+    private var armedPresentationPort: Int = OmniOSHostServer.activePort
+
+    @Volatile
+    private var autoAttachOnNextDisplay: Boolean = false
+
     private val _externalDisplays = MutableStateFlow<List<ExternalDisplayInfo>>(emptyList())
     val externalDisplays: StateFlow<List<ExternalDisplayInfo>> = _externalDisplays.asStateFlow()
 
     private val _activeProjectedDisplayId = MutableStateFlow<Int?>(null)
     val activeProjectedDisplayId: StateFlow<Int?> = _activeProjectedDisplayId.asStateFlow()
 
+    /**
+     * Arms instant Presentation takeover so the millisecond a Wireless TV (Miracast / Smart View)
+     * or Virtual ADB Display connects, OmniOS claims it directly with the clean Stage 1 waiting screen
+     * without showing mirrored phone UI on the TV.
+     */
+    fun armAutoAttachForExternalDisplay(context: Context, port: Int) {
+        armedPresentationContextRef = WeakReference(context)
+        armedPresentationPort = port
+        autoAttachOnNextDisplay = true
+    }
+
+    fun disarmAutoAttach() {
+        autoAttachOnNextDisplay = false
+    }
+
     fun init(context: Context) {
+        appContextRef = WeakReference(context.applicationContext)
         if (displayManager != null) {
             refreshExternalDisplays()
             return
@@ -70,8 +99,22 @@ object OmniOSDisplayProjectionManager {
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) {
                 refreshExternalDisplays()
-                if (displayId != Display.DEFAULT_DISPLAY && OmniOSHostServer.isRunning) {
-                    OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = false)
+                if (displayId != Display.DEFAULT_DISPLAY) {
+                    val activeMethod = OmniOSAdminConfigStore.settings.value.activeCastMethod
+                    val shouldAutoAttach = autoAttachOnNextDisplay ||
+                        (OmniOSHostServer.isRunning && (activeMethod == "wireless" || activeMethod == "wired"))
+                    if (shouldAutoAttach && _activeProjectedDisplayId.value == null) {
+                        val ctx = armedPresentationContextRef?.get() ?: appContextRef?.get()
+                        if (ctx != null) {
+                            val targetPort = if (OmniOSHostServer.isRunning) OmniOSHostServer.activePort else armedPresentationPort
+                            startWiredProjection(ctx, displayId, targetPort)
+                            autoAttachOnNextDisplay = false
+                            return
+                        }
+                    }
+                    if (OmniOSHostServer.isRunning) {
+                        OmniOSStateEngine.notifyRemoteDisplayConnected(isBuiltInPreview = false)
+                    }
                 }
             }
 

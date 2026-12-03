@@ -67,16 +67,113 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+enum class KtorServingMode {
+    FTP_PORTAL,
+    CUSTOM_WEBSITE
+}
+
+data class ResolvedWebsiteEntry(
+    val siteRootDir: File,
+    val entryHtml: File,
+    val relativeEntryPath: String
+)
+
 /**
- * Dedicated Ktor Netty HTTP & WebSocket Server.
- * Keeps HTTP routing, Byte-Range media streaming, SyncPlay WebSockets, Screencast MJPEG,
- * and the Remote Web Portal / DeX-style Mini-Apps Studio self-contained while exposing
- * lifecycle hooks for [ServerManager].
+ * Dedicated Ktor CIO HTTP & WebSocket Server.
+ * Strictly separates:
+ * - [KtorServingMode.FTP_PORTAL]: Upgraded FTP Companion Web Portal (Scoped Files, Screen Share, SyncPlay, Mini-Apps)
+ * - [KtorServingMode.CUSTOM_WEBSITE]: Isolated Static Website Hosting for unzipped website folders or HTML files
+ *   with zero fallback to FTP file browsing or internal device storage.
  */
 class KtorEmbeddedServer(
     private val appContext: Context,
-    val port: Int = 8080
+    val port: Int = 8080,
+    val servingMode: KtorServingMode = KtorServingMode.FTP_PORTAL
 ) {
+    companion object {
+        private val PREFERRED_BUILD_DIRS = listOf("dist", "build", "public", "out", "www", "web", "site")
+
+        /**
+         * Resolves the entry HTML file and effective static asset root directory for a selected
+         * website file or unzipped website folder (including 1–2 level nested archive wrapper folders
+         * and standard build output subfolders like `dist/`, `build/`, `public/`).
+         */
+        fun resolveCustomWebsiteEntry(selectedTarget: File): ResolvedWebsiteEntry? {
+            if (!selectedTarget.exists()) return null
+            if (selectedTarget.isFile) {
+                val lower = selectedTarget.name.lowercase(Locale.ROOT)
+                if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+                    val parent = selectedTarget.parentFile ?: return null
+                    return ResolvedWebsiteEntry(parent, selectedTarget, selectedTarget.name)
+                }
+                return null
+            }
+            if (!selectedTarget.isDirectory) return null
+
+            fun findDirectHtml(dir: File): File? {
+                File(dir, "index.html").takeIf { it.exists() && it.isFile }?.let { return it }
+                File(dir, "index.htm").takeIf { it.exists() && it.isFile }?.let { return it }
+                return dir.listFiles()?.firstOrNull {
+                    it.isFile && (it.name.endsWith(".html", true) || it.name.endsWith(".htm", true))
+                }
+            }
+
+            fun makeRelative(base: File, file: File): String {
+                return try {
+                    file.canonicalPath.removePrefix(base.canonicalPath).trimStart(File.separatorChar)
+                        .replace(File.separatorChar, '/')
+                } catch (_: Exception) {
+                    file.name
+                }
+            }
+
+            // 1. Direct index.html / index.htm / *.html in selected folder
+            findDirectHtml(selectedTarget)?.let { html ->
+                return ResolvedWebsiteEntry(selectedTarget, html, makeRelative(selectedTarget, html))
+            }
+
+            // 2. Standard build output subdirectories (dist/, build/, public/, www/, etc.)
+            for (subName in PREFERRED_BUILD_DIRS) {
+                val sub = File(selectedTarget, subName)
+                if (sub.exists() && sub.isDirectory) {
+                    findDirectHtml(sub)?.let { html ->
+                        return ResolvedWebsiteEntry(sub, html, makeRelative(selectedTarget, html))
+                    }
+                }
+            }
+
+            // 3. Unzipped archive wrapper folder (up to depth 2, ignoring hidden/meta folders like __MACOSX)
+            val childDirs = selectedTarget.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") && !it.name.equals("__MACOSX", true) }
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                ?: emptyList()
+
+            for (child in childDirs) {
+                findDirectHtml(child)?.let { html ->
+                    return ResolvedWebsiteEntry(child, html, makeRelative(selectedTarget, html))
+                }
+                for (subName in PREFERRED_BUILD_DIRS) {
+                    val nestedBuild = File(child, subName)
+                    if (nestedBuild.exists() && nestedBuild.isDirectory) {
+                        findDirectHtml(nestedBuild)?.let { html ->
+                            return ResolvedWebsiteEntry(nestedBuild, html, makeRelative(selectedTarget, html))
+                        }
+                    }
+                }
+                val grandChildDirs = child.listFiles()
+                    ?.filter { it.isDirectory && !it.name.startsWith(".") && !it.name.equals("__MACOSX", true) }
+                    ?: emptyList()
+                for (gc in grandChildDirs) {
+                    findDirectHtml(gc)?.let { html ->
+                        return ResolvedWebsiteEntry(gc, html, makeRelative(selectedTarget, html))
+                    }
+                }
+            }
+
+            return null
+        }
+    }
+
     private var server: ApplicationEngine? = null
     private val activeRequests = AtomicInteger(0)
 
@@ -257,13 +354,7 @@ class KtorEmbeddedServer(
                 // --- 1. ROOT PORTAL OR SELF-HOSTED WEBSITE ENTRY ---
                 get("/") {
                     val clientIp = call.request.origin.remoteHost
-                    val websitePath = SettingsManager.httpWebsitePath.value.ifBlank {
-                        if (SettingsManager.ftpHostedMode.value == FtpHostedMode.CUSTOM_FOLDER) {
-                            SettingsManager.ftpHostedPath.value
-                        } else ""
-                    }
                     val subPath = call.request.queryParameters["path"] ?: ""
-                    val forcePortal = call.request.queryParameters["portal"] == "1"
                     val isLiveScreenShare = ContinuumHubService.isScreenCasting
                     val isLiveSyncPlay = SyncPlayManager.roomState.value.isActive
                     val initialTab = call.request.queryParameters["tab"] ?: when {
@@ -288,12 +379,12 @@ class KtorEmbeddedServer(
                                 """
                                 <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
                                 <title>Secure Network Access Gate</title>
-                                <style>body{background:#0f1117;color:#f1f5f9;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-                                .card{background:#181b24;border:1px solid #2e3446;border-radius:18px;padding:28px;max-width:360px;width:90%;text-align:center;box-shadow:0 16px 40px rgba(0,0,0,0.45)}
-                                input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:10px;border:1px solid #3b4258;background:#0f1117;color:#fff;font-size:16px;margin:14px 0;text-align:center;letter-spacing:3px}
-                                button{width:100%;padding:12px;border-radius:10px;border:none;background:#6366f1;color:#fff;font-weight:700;font-size:15px;cursor:pointer}</style>
-                                </head><body><div class="card"><h2>🔒 Protected Host</h2><p style="color:#94a3b8;font-size:13px">Untrusted Wi-Fi protection is active. Enter the Host Access PIN to continue.</p>
-                                <form method="GET" action="/"><input type="password" name="pin" placeholder="Enter Host PIN" required autofocus><button type="submit">Unlock Secure Session</button></form></div></body></html>
+                                <style>body{background:#090d16;color:#f1f5f9;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+                                .card{background:rgba(21,28,44,0.92);border:1px solid rgba(148,163,184,0.18);border-radius:22px;padding:28px;max-width:360px;width:90%;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.55)}
+                                input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:12px;border:1px solid rgba(148,163,184,0.28);background:#090d16;color:#fff;font-size:16px;margin:14px 0;text-align:center;letter-spacing:3px}
+                                button{width:100%;padding:12px;border-radius:999px;border:none;background:linear-gradient(135deg,#38bdf8,#6366f1);color:#fff;font-weight:700;font-size:15px;cursor:pointer}</style>
+                                </head><body><div class="card"><h2>Protected Host</h2><p style="color:#94a3b8;font-size:13px">Enter the Host Access PIN to continue.</p>
+                                <form method="GET" action="/"><input type="password" name="pin" placeholder="Enter Host PIN" required autofocus><button type="submit">Unlock Session</button></form></div></body></html>
                                 """.trimIndent(),
                                 ContentType.Text.Html,
                                 HttpStatusCode.Unauthorized
@@ -302,36 +393,79 @@ class KtorEmbeddedServer(
                         }
                     }
 
-                    ContinuumHubService.recordLog(clientIp, "HTTP", "GET /", if (subPath.isEmpty()) "Root" else subPath)
+                    ContinuumHubService.recordLog(clientIp, "HTTP", "GET /", if (servingMode == KtorServingMode.CUSTOM_WEBSITE) "Custom Website" else if (subPath.isEmpty()) "FTP Portal Root" else subPath)
 
-                    if (websitePath.isNotBlank() && !isLiveScreenShare && !isLiveSyncPlay && !forcePortal && subPath.isEmpty() && !call.request.queryParameters.contains("tab")) {
-                        val selectedTarget = File(websitePath)
-                        if (selectedTarget.exists() && !isBlockedSystemPath(selectedTarget)) {
-                            val htmlFile: File? = when {
-                                selectedTarget.isFile && (selectedTarget.name.endsWith(".html", true) || selectedTarget.name.endsWith(".htm", true)) -> selectedTarget
-                                selectedTarget.isDirectory -> {
-                                    File(selectedTarget, "index.html").takeIf { it.exists() && it.isFile }
-                                        ?: File(selectedTarget, "index.htm").takeIf { it.exists() && it.isFile }
-                                        ?: selectedTarget.listFiles()?.firstOrNull {
-                                            it.isFile && (it.name.endsWith(".html", true) || it.name.endsWith(".htm", true))
-                                        }
-                                }
-                                else -> null
-                            }
-                            if (htmlFile != null && htmlFile.exists()) {
-                                call.respondFile(htmlFile)
-                                return@get
-                            }
+                    // STRICT ISOLATION: Custom Web Server NEVER falls back to FTP Portal or internal storage
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        val websitePath = SettingsManager.httpWebsitePath.value.trim()
+                        if (websitePath.isBlank()) {
+                            call.respondText(
+                                buildCustomWebsiteStatusHtml(
+                                    title = "Custom Web Server Ready",
+                                    heading = "No Website Folder Selected",
+                                    body = "Select an unzipped website folder (containing index.html) or an HTML file in the Web Server tab to preview and broadcast your site.",
+                                    folderPath = null,
+                                    discoveredHtmlFiles = emptyList()
+                                ),
+                                ContentType.Text.Html,
+                                HttpStatusCode.OK
+                            )
+                            return@get
                         }
+                        val selectedTarget = File(websitePath)
+                        if (!selectedTarget.exists() || isBlockedSystemPath(selectedTarget)) {
+                            call.respondText(
+                                buildCustomWebsiteStatusHtml(
+                                    title = "Website Folder Unavailable",
+                                    heading = "Selected Website Path Not Found",
+                                    body = "The selected path no longer exists or is restricted. Choose a valid unzipped website folder.",
+                                    folderPath = websitePath,
+                                    discoveredHtmlFiles = emptyList()
+                                ),
+                                ContentType.Text.Html,
+                                HttpStatusCode.NotFound
+                            )
+                            return@get
+                        }
+                        val resolved = resolveCustomWebsiteEntry(selectedTarget)
+                        if (resolved != null && resolved.entryHtml.exists()) {
+                            call.response.header(HttpHeaders.CacheControl, "no-cache, no-store, must-revalidate")
+                            call.respondFile(resolved.entryHtml)
+                            return@get
+                        }
+                        val nearbyHtml = if (selectedTarget.isDirectory) {
+                            selectedTarget.walkTopDown().maxDepth(3)
+                                .filter { it.isFile && (it.name.endsWith(".html", true) || it.name.endsWith(".htm", true)) }
+                                .map { it.relativeTo(selectedTarget).path.replace(File.separatorChar, '/') }
+                                .take(12)
+                                .toList()
+                        } else emptyList()
+                        call.respondText(
+                            buildCustomWebsiteStatusHtml(
+                                title = "No index.html Found",
+                                heading = "No index.html Detected in Selected Folder",
+                                body = "This folder does not contain an index.html file at root or in dist/build/public subfolders. To protect your device, internal storage is never exposed in Custom Web Server mode.",
+                                folderPath = selectedTarget.name,
+                                discoveredHtmlFiles = nearbyHtml
+                            ),
+                            ContentType.Text.Html,
+                            HttpStatusCode.NotFound
+                        )
+                        return@get
                     }
 
+                    // FTP_PORTAL Mode: Always render the Upgraded FTP Hosted Custom Web Portal
                     call.respondHtml(HttpStatusCode.OK) {
                         renderPortalHtml(subPath, initialTab)
                     }
                 }
 
-                // --- 1B. DIRECT ROUTE SHORTCUTS FOR SYNCPLAY, SCREEN SHARE & MINI-APPS STUDIO ---
+                // --- 1B. DIRECT ROUTE SHORTCUTS FOR SYNCPLAY, SCREEN SHARE & MINI-APPS STUDIO (FTP PORTAL ONLY) ---
                 get("/syncplay") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("SyncPlay is hosted inside FTP Portal mode.", status = HttpStatusCode.Forbidden)
+                        return@get
+                    }
                     val pin = call.request.queryParameters["pin"] ?: ""
                     val redirectUrl = if (pin.isNotBlank()) {
                         "/?portal=1&tab=syncplay&pin=${URLEncoder.encode(pin, "UTF-8")}"
@@ -342,10 +476,26 @@ class KtorEmbeddedServer(
                 }
 
                 get("/screen") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("Screen Share is hosted inside FTP Portal mode.", status = HttpStatusCode.Forbidden)
+                        return@get
+                    }
+                    call.respondRedirect("/?portal=1&tab=screen")
+                }
+
+                get("/screenshare") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("Screen Share is hosted inside FTP Portal mode.", status = HttpStatusCode.Forbidden)
+                        return@get
+                    }
                     call.respondRedirect("/?portal=1&tab=screen")
                 }
 
                 get("/miniapps") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("Mini-Apps Studio is hosted inside FTP Portal mode.", status = HttpStatusCode.Forbidden)
+                        return@get
+                    }
                     call.respondRedirect("/?portal=1&tab=miniapps")
                 }
 
@@ -378,6 +528,10 @@ class KtorEmbeddedServer(
 
                 // --- 2B. REMOTE BROWSER MINI-APPS API ENDPOINTS ---
                 get("/api/miniapp/list-files") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("""{"success":false,"message":"Disabled in Custom Website mode."}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                        return@get
+                    }
                     if (!SettingsManager.ftpAllowMiniApps.value && !SyncPlayManager.roomState.value.isActive) {
                         val err = JSONObject().put("success", false).put("message", "Remote Mini-Apps disabled by host.")
                         call.respondText(err.toString(), ContentType.Application.Json, HttpStatusCode.Forbidden)
@@ -612,6 +766,10 @@ class KtorEmbeddedServer(
 
                 // --- 4. SINGLE FILE DOWNLOAD / INLINE PREVIEW WITH HTTP 206 BYTE-RANGE SUPPORT ---
                 get("/download") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("Disabled in Custom Website mode.", status = HttpStatusCode.Forbidden)
+                        return@get
+                    }
                     val clientIp = call.request.origin.remoteHost
                     val filePath = call.request.queryParameters["path"] ?: ""
                     val inline = call.request.queryParameters["inline"] == "true"
@@ -640,6 +798,10 @@ class KtorEmbeddedServer(
 
                 // --- 5. STREAMING ZIP ARCHIVE DOWNLOAD (FOLDER OR ALL SHARED ITEMS) ---
                 get("/download-zip") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("Disabled in Custom Website mode.", status = HttpStatusCode.Forbidden)
+                        return@get
+                    }
                     val clientIp = call.request.origin.remoteHost
                     val folderPath = call.request.queryParameters["path"] ?: ""
 
@@ -686,6 +848,10 @@ class KtorEmbeddedServer(
 
                 // --- 6. PASSWORD-PROTECTED MULTIPART FILE UPLOAD ---
                 post("/upload") {
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        call.respondText("""{"success":false,"message":"Uploads disabled in Custom Website mode."}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                        return@post
+                    }
                     val clientIp = call.request.origin.remoteHost
                     if (!SettingsManager.ftpAllowUpload.value) {
                         val err = JSONObject().put("success", false).put("message", "Uploads are disabled on the host device.")
@@ -802,31 +968,26 @@ class KtorEmbeddedServer(
                 get("/{path...}") {
                     val segments = call.parameters.getAll("path") ?: emptyList()
                     val relPath = segments.joinToString("/")
-                    val websitePath = SettingsManager.httpWebsitePath.value.ifBlank {
-                        if (SettingsManager.ftpHostedMode.value == FtpHostedMode.CUSTOM_FOLDER) {
-                            SettingsManager.ftpHostedPath.value
-                        } else ""
-                    }
 
                     call.response.header("X-Content-Type-Options", "nosniff")
                     call.response.header("X-Frame-Options", "SAMEORIGIN")
 
-                    if (websitePath.isNotBlank()) {
-                        val selectedTarget = File(websitePath)
-                        val rootDir = when {
-                            !selectedTarget.exists() -> null
-                            selectedTarget.isDirectory -> selectedTarget
-                            selectedTarget.isFile -> selectedTarget.parentFile
-                            else -> null
+                    if (servingMode == KtorServingMode.CUSTOM_WEBSITE) {
+                        val websitePath = SettingsManager.httpWebsitePath.value.trim()
+                        val selectedTarget = if (websitePath.isNotBlank()) File(websitePath) else null
+                        val resolved = selectedTarget?.let { resolveCustomWebsiteEntry(it) }
+                        val rootDir = resolved?.siteRootDir ?: selectedTarget?.let {
+                            if (it.isDirectory) it else it.parentFile
                         }
+
                         if (rootDir != null && rootDir.exists() && !isBlockedSystemPath(rootDir)) {
                             val requested = File(rootDir, relPath)
                             val rootCanonical = rootDir.canonicalPath
                             val reqCanonical = requested.canonicalPath
                             if (reqCanonical.startsWith(rootCanonical) && requested.exists() && !isBlockedSystemPath(requested)) {
                                 if (requested.isDirectory) {
-                                    val idx = File(requested, "index.html").takeIf { it.exists() }
-                                        ?: File(requested, "index.htm").takeIf { it.exists() }
+                                    val idx = File(requested, "index.html").takeIf { it.exists() && it.isFile }
+                                        ?: File(requested, "index.htm").takeIf { it.exists() && it.isFile }
                                     if (idx != null) {
                                         call.respondFile(idx)
                                         return@get
@@ -836,9 +997,19 @@ class KtorEmbeddedServer(
                                     return@get
                                 }
                             }
+                            // SPA route fallback (paths without a file extension serve entryHtml, e.g. /about, /dashboard)
+                            val lastSeg = segments.lastOrNull().orEmpty()
+                            if (resolved != null && !lastSeg.contains('.') && resolved.entryHtml.exists()) {
+                                call.respondFile(resolved.entryHtml)
+                                return@get
+                            }
                         }
+
+                        call.respondText("404 Not Found: /$relPath", status = HttpStatusCode.NotFound)
+                        return@get
                     }
 
+                    // FTP_PORTAL fallback redirects unknown paths back to FTP Portal
                     call.respondRedirect("/?portal=1")
                 }
             }
@@ -1109,6 +1280,94 @@ class KtorEmbeddedServer(
         return String.format(Locale.US, "%.2f GB", gb)
     }
 
+    private fun buildCustomWebsiteStatusHtml(
+        title: String,
+        heading: String,
+        body: String,
+        folderPath: String?,
+        discoveredHtmlFiles: List<String>
+    ): String {
+        fun esc(s: String) = s
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+        val linksHtml = if (discoveredHtmlFiles.isNotEmpty()) {
+            val items = discoveredHtmlFiles.joinToString("") { rel ->
+                """<a class="file-link" href="/${esc(rel)}"><span>📄</span><code>${esc(rel)}</code></a>"""
+            }
+            """<div class="list-wrap"><div class="list-title">HTML Files Found Inside Folder</div>$items</div>"""
+        } else ""
+        val badgeHtml = if (!folderPath.isNullOrBlank()) {
+            """<div class="badge">Selected: <code>${esc(folderPath)}</code></div>"""
+        } else ""
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width,initial-scale=1.0">
+              <title>${esc(title)}</title>
+              <style>
+                * { box-sizing: border-box; margin: 0; padding: 0; }
+                body {
+                  min-height: 100vh;
+                  display: flex; align-items: center; justify-content: center;
+                  background: radial-gradient(circle at 20% 20%, #172554 0%, #090d16 55%, #05070d 100%);
+                  color: #e2e8f0;
+                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+                  padding: 24px;
+                }
+                .card {
+                  width: 100%; max-width: 560px;
+                  background: rgba(17, 24, 39, 0.84);
+                  backdrop-filter: blur(22px);
+                  border: 1px solid rgba(148, 163, 184, 0.18);
+                  border-radius: 26px;
+                  padding: 32px;
+                  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.55);
+                }
+                .pill {
+                  display: inline-flex; align-items: center; gap: 8px;
+                  padding: 5px 12px; border-radius: 999px;
+                  background: rgba(56, 189, 248, 0.14);
+                  border: 1px solid rgba(56, 189, 248, 0.35);
+                  color: #7dd3fc; font-size: 12px; font-weight: 700;
+                  margin-bottom: 16px;
+                }
+                h1 { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; color: #f8fafc; }
+                p { font-size: 14px; line-height: 1.6; color: #94a3b8; }
+                .badge {
+                  margin-top: 16px; padding: 10px 14px; border-radius: 14px;
+                  background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
+                  font-size: 13px; color: #cbd5e1; word-break: break-all;
+                }
+                .badge code { color: #38bdf8; font-weight: 600; }
+                .list-wrap { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
+                .list-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; }
+                .file-link {
+                  display: flex; align-items: center; gap: 10px;
+                  padding: 10px 14px; border-radius: 14px;
+                  background: rgba(56, 189, 248, 0.1);
+                  border: 1px solid rgba(56, 189, 248, 0.25);
+                  color: #e0f2fe; text-decoration: none; font-size: 13px;
+                }
+                .file-link:hover { background: rgba(56, 189, 248, 0.2); }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="pill">Isolated Custom Web Server</div>
+                <h1>${esc(heading)}</h1>
+                <p>${esc(body)}</p>
+                $badgeHtml
+                $linksHtml
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
     private fun HTML.renderPortalHtml(currentSubPath: String, initialTab: String) {
         val currentDir: File? = if (currentSubPath.isNotBlank()) {
             val candidate = File(currentSubPath)
@@ -1130,41 +1389,69 @@ class KtorEmbeddedServer(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
         }
         val syncState = SyncPlayManager.roomState.value
+        val stSnapshot = ServerManager.state.value
+        val ftpAddressText = "ftp://${stSnapshot.ipAddress}:${stSnapshot.ftp.port}"
+        val scopeLabel = when (SettingsManager.ftpHostedMode.value) {
+            FtpHostedMode.FULL_STORAGE -> "Full Internal Storage"
+            FtpHostedMode.CUSTOM_FOLDER -> File(SettingsManager.ftpHostedPath.value).name.ifBlank { "Custom Folder" }
+            FtpHostedMode.BATCH_FILES -> "Selected Files (${FtpBucketManager.bucketItems.size})"
+        }
 
         head {
             meta(charset = "UTF-8")
             meta(name = "viewport", content = "width=device-width, initial-scale=1.0")
-            title("Continuum Workspace Hub")
+            title("FTP Portal Hub — Continuum")
             style {
                 unsafe {
                     raw("""
                         :root {
-                            --bg: #0e131f;
-                            --surface: #171e2e;
-                            --surface-hover: #222b3f;
-                            --surface-high: #1f283c;
-                            --border: rgba(255,255,255,0.08);
-                            --primary: #a8c7fa;
-                            --on-primary: #062e6f;
-                            --primary-hover: #c2d7fc;
+                            --bg: #070b14;
+                            --bg-grad: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.16), transparent 42%), radial-gradient(circle at 88% 8%, rgba(129, 140, 248, 0.14), transparent 44%), #070b14;
+                            --surface: rgba(15, 22, 38, 0.82);
+                            --surface-hover: rgba(30, 41, 66, 0.92);
+                            --surface-high: rgba(22, 31, 52, 0.88);
+                            --border: rgba(148, 163, 184, 0.15);
+                            --primary: #38bdf8;
+                            --primary-grad: linear-gradient(135deg, #38bdf8 0%, #6366f1 100%);
+                            --on-primary: #041322;
+                            --primary-hover: #7dd3fc;
                             --accent: #34d399;
                             --warn: #fbbf24;
                             --danger: #f87171;
-                            --text: #e2e8f0;
+                            --text: #f1f5f9;
                             --text-muted: #94a3b8;
+                            --shadow: 0 20px 50px rgba(0, 0, 0, 0.42);
+                        }
+                        body[data-theme="light"] {
+                            --bg: #f1f5f9;
+                            --bg-grad: radial-gradient(circle at 12% 0%, rgba(56, 189, 248, 0.15), transparent 45%), radial-gradient(circle at 88% 8%, rgba(99, 102, 241, 0.12), transparent 45%), #f1f5f9;
+                            --surface: rgba(255, 255, 255, 0.88);
+                            --surface-hover: #f8fafc;
+                            --surface-high: #eef2f7;
+                            --border: rgba(15, 23, 42, 0.10);
+                            --primary: #0284c7;
+                            --primary-grad: linear-gradient(135deg, #0284c7 0%, #4f46e5 100%);
+                            --on-primary: #ffffff;
+                            --primary-hover: #0369a1;
+                            --text: #0f172a;
+                            --text-muted: #475569;
+                            --shadow: 0 14px 36px rgba(15, 23, 42, 0.08);
                         }
                         * { box-sizing: border-box; margin: 0; padding: 0; }
                         body {
-                            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-                            background: var(--bg);
+                            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Inter, sans-serif;
+                            background: var(--bg-grad);
+                            background-attachment: fixed;
                             color: var(--text);
                             min-height: 100vh;
-                            padding-bottom: 60px;
+                            padding-bottom: 64px;
+                            transition: background 0.25s ease, color 0.25s ease;
                         }
                         .topbar {
                             position: sticky; top: 0; z-index: 40;
-                            background: rgba(23, 30, 46, 0.94);
-                            backdrop-filter: blur(18px);
+                            background: var(--surface);
+                            backdrop-filter: blur(24px) saturate(160%);
+                            -webkit-backdrop-filter: blur(24px) saturate(160%);
                             border-bottom: 1px solid var(--border);
                             padding: 12px 22px;
                             display: flex; flex-wrap: wrap; gap: 12px;
@@ -1172,17 +1459,36 @@ class KtorEmbeddedServer(
                         }
                         .brand { display: flex; align-items: center; gap: 12px; }
                         .brand-badge {
-                            width: 38px; height: 38px; border-radius: 14px;
-                            background: var(--primary);
-                            color: var(--on-primary);
+                            width: 40px; height: 40px; border-radius: 14px;
+                            background: var(--primary-grad);
+                            color: #fff;
                             display: flex; align-items: center; justify-content: center;
-                            font-weight: 800; font-size: 17px;
+                            font-weight: 800; font-size: 16px;
+                            box-shadow: 0 8px 22px rgba(56, 189, 248, 0.32);
                         }
-                        .brand-title { font-size: 1.04rem; font-weight: 700; letter-spacing: -0.01em; }
-                        .brand-sub { font-size: 0.75rem; color: var(--text-muted); }
+                        .brand-title { font-size: 1.06rem; font-weight: 800; letter-spacing: -0.02em; }
+                        .brand-sub { font-size: 0.74rem; color: var(--text-muted); margin-top: 1px; }
+                        .ftp-banner {
+                            max-width: 1320px; margin: 14px auto 0; padding: 0 18px;
+                            display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+                        }
+                        .ftp-chip-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+                        .status-chip {
+                            display: inline-flex; align-items: center; gap: 7px;
+                            padding: 6px 12px; border-radius: 999px;
+                            background: var(--surface); border: 1px solid var(--border);
+                            font-size: 0.76rem; font-weight: 600; color: var(--text);
+                            backdrop-filter: blur(12px);
+                        }
+                        .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+                        .ftp-addr-btn {
+                            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                            color: var(--primary); cursor: pointer;
+                        }
+                        .ftp-addr-btn:hover { border-color: var(--primary); }
                         .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
                         .subpage-tabs {
-                            display: flex; gap: 6px; background: var(--surface-high);
+                            display: flex; gap: 5px; background: var(--surface-high);
                             padding: 4px; border-radius: 999px; border: 1px solid var(--border);
                             flex-wrap: wrap;
                         }
@@ -1191,45 +1497,49 @@ class KtorEmbeddedServer(
                             background: transparent; color: var(--text-muted);
                             font-size: 0.82rem; font-weight: 600; cursor: pointer;
                             display: inline-flex; align-items: center; gap: 6px;
-                            transition: all 0.16s ease;
+                            transition: all 0.18s cubic-bezier(.2,.8,.2,1);
                         }
+                        .tab-btn:hover { color: var(--text); }
                         .tab-btn.active {
-                            background: var(--primary); color: var(--on-primary);
-                            font-weight: 700;
+                            background: var(--primary-grad); color: #fff;
+                            font-weight: 700; box-shadow: 0 6px 18px rgba(56, 189, 248, 0.28);
                         }
                         .btn {
                             display: inline-flex; align-items: center; gap: 6px;
                             padding: 8px 15px; border-radius: 999px;
-                            font-size: 0.81rem; font-weight: 600;
+                            font-size: 0.80rem; font-weight: 600;
                             border: 1px solid var(--border);
                             background: var(--surface-high); color: var(--text);
-                            text-decoration: none; cursor: pointer; transition: 0.16s;
+                            text-decoration: none; cursor: pointer; transition: all 0.16s ease;
                         }
-                        .btn:hover { background: var(--surface-hover); }
-                        .btn-primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 700; }
-                        .btn-primary:hover { background: var(--primary-hover); }
+                        .btn:hover { background: var(--surface-hover); transform: translateY(-1px); }
+                        .btn-primary { background: var(--primary-grad); border-color: transparent; color: #fff; font-weight: 700; box-shadow: 0 6px 18px rgba(56, 189, 248, 0.24); }
+                        .btn-primary:hover { filter: brightness(1.08); }
                         .btn-accent { background: rgba(52,211,153,0.16); border-color: rgba(52,211,153,0.38); color: #34d399; }
                         .btn-sm { padding: 6px 12px; font-size: 0.75rem; border-radius: 999px; }
-                        .container { max-width: 1320px; margin: 18px auto; padding: 0 18px; display: flex; flex-direction: column; gap: 16px; }
+                        .container { max-width: 1320px; margin: 14px auto; padding: 0 18px; display: flex; flex-direction: column; gap: 16px; }
                         .panel {
                             background: var(--surface);
+                            backdrop-filter: blur(18px);
                             border: 1px solid var(--border);
-                            border-radius: 22px;
+                            border-radius: 24px;
+                            box-shadow: var(--shadow);
                             overflow: hidden;
                         }
                         .panel-header {
-                            padding: 14px 20px;
+                            padding: 15px 20px;
                             border-bottom: 1px solid var(--border);
                             display: flex; align-items: center; justify-content: space-between;
                             flex-wrap: wrap; gap: 10px;
                         }
-                        .panel-title { font-weight: 700; font-size: 0.95rem; display: flex; align-items: center; gap: 8px; }
-                        .tab-section { display: none; }
+                        .panel-title { font-weight: 750; font-size: 0.96rem; display: flex; align-items: center; gap: 8px; }
+                        .tab-section { display: none; animation: fadeInTab 0.2s ease; }
                         .tab-section.active { display: block; }
+                        @keyframes fadeInTab { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
                         .cast-stage {
-                            background: #060911; position: relative;
+                            background: #04070e; position: relative;
                             display: flex; align-items: center; justify-content: center;
-                            min-height: 360px; max-height: 78vh; overflow: hidden;
+                            min-height: 380px; max-height: 78vh; overflow: hidden;
                         }
                         .cast-stage img {
                             max-width: 100%; max-height: 76vh; object-fit: contain;
@@ -1255,38 +1565,39 @@ class KtorEmbeddedServer(
                         .editor-textarea:focus { border-color: var(--primary); }
                         .file-grid {
                             display: grid;
-                            grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
-                            gap: 12px; padding: 16px;
+                            grid-template-columns: repeat(auto-fill, minmax(242px, 1fr));
+                            gap: 13px; padding: 18px;
                         }
                         .file-card {
                             background: var(--surface-high);
                             border: 1px solid var(--border);
-                            border-radius: 18px; padding: 14px;
+                            border-radius: 20px; padding: 15px;
                             display: flex; flex-direction: column; justify-content: space-between;
-                            gap: 10px; transition: 0.15s;
+                            gap: 11px; transition: all 0.18s cubic-bezier(.2,.8,.2,1);
                         }
-                        .file-card:hover { background: var(--surface-hover); transform: translateY(-1px); }
-                        .file-name { font-weight: 600; font-size: 0.87rem; word-break: break-word; color: var(--text); text-decoration: none; }
-                        .file-meta { font-size: 0.74rem; color: var(--text-muted); }
+                        .file-card:hover { background: var(--surface-hover); border-color: rgba(56,189,248,0.35); transform: translateY(-2px); }
+                        .file-name { font-weight: 650; font-size: 0.88rem; word-break: break-word; color: var(--text); text-decoration: none; }
+                        .file-meta { font-size: 0.74rem; color: var(--text-muted); margin-top: 3px; }
                         .file-actions { display: flex; gap: 6px; flex-wrap: wrap; }
                         .file-table { width: 100%; border-collapse: collapse; }
                         .file-table th, .file-table td {
-                            padding: 10px 14px; text-align: left;
+                            padding: 11px 16px; text-align: left;
                             border-bottom: 1px solid var(--border); font-size: 0.84rem;
                         }
-                        .file-table th { color: var(--text-muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; background: rgba(0,0,0,0.2); }
+                        .file-table th { color: var(--text-muted); font-weight: 700; font-size: 0.73rem; text-transform: uppercase; letter-spacing: 0.04em; background: rgba(0,0,0,0.14); }
                         body[data-view="grid"] .table-wrapper { display: none; }
                         body[data-view="table"] .file-grid { display: none; }
                         .modal-backdrop {
-                            position: fixed; inset: 0; background: rgba(0,0,0,0.76);
+                            position: fixed; inset: 0; background: rgba(0,0,0,0.74);
+                            backdrop-filter: blur(8px);
                             display: none; align-items: center; justify-content: center;
                             z-index: 100; padding: 16px;
                         }
                         .modal {
                             background: var(--surface); border: 1px solid var(--border);
-                            border-radius: 24px; max-width: 680px; width: 100%;
-                            padding: 22px; display: flex; flex-direction: column; gap: 14px;
-                            max-height: 90vh; overflow-y: auto;
+                            border-radius: 26px; max-width: 680px; width: 100%;
+                            padding: 24px; display: flex; flex-direction: column; gap: 14px;
+                            max-height: 90vh; overflow-y: auto; box-shadow: var(--shadow);
                         }
                         .modal-preview { max-width: 920px; }
                         .preview-body {
@@ -1295,7 +1606,6 @@ class KtorEmbeddedServer(
                             align-items: center; justify-content: center;
                         }
                         .preview-body img, .preview-body video { max-width: 100%; max-height: 62vh; border-radius: 12px; }
-                        /* DeX-Style Mini-Apps Studio Dock & Workspace */
                         .studio-shell {
                             display: grid;
                             grid-template-columns: 260px 1fr;
@@ -1312,24 +1622,17 @@ class KtorEmbeddedServer(
                             gap: 8px;
                         }
                         .dock-app-btn {
-                            width: 100%;
-                            text-align: left;
-                            padding: 11px 13px;
-                            border-radius: 16px;
-                            border: 1px solid transparent;
-                            background: var(--surface-high);
-                            color: var(--text);
-                            cursor: pointer;
-                            display: flex;
-                            align-items: center;
-                            gap: 11px;
+                            width: 100%; text-align: left; padding: 11px 13px;
+                            border-radius: 16px; border: 1px solid transparent;
+                            background: var(--surface-high); color: var(--text);
+                            cursor: pointer; display: flex; align-items: center; gap: 11px;
                             transition: all 0.15s ease;
                         }
                         .dock-app-btn:hover { background: var(--surface-hover); }
                         .dock-app-btn.active {
-                            background: rgba(168,199,250,0.18);
+                            background: rgba(56,189,248,0.18);
                             border-color: var(--primary);
-                            color: #fff;
+                            color: var(--text);
                         }
                         .dock-icon {
                             width: 36px; height: 36px; border-radius: 12px;
@@ -1339,83 +1642,42 @@ class KtorEmbeddedServer(
                         }
                         .studio-window { display: none; }
                         .studio-window.active { display: block; }
-                        .md-split {
-                            display: grid;
-                            grid-template-columns: 1fr 1fr;
-                            gap: 12px;
-                        }
+                        .md-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
                         .md-preview-box {
-                            background: #0b101b;
-                            border: 1px solid var(--border);
-                            border-radius: 16px;
-                            padding: 14px;
-                            min-height: 290px;
-                            max-height: 460px;
-                            overflow-y: auto;
-                            font-size: 0.87rem;
-                            line-height: 1.6;
+                            background: #0b101b; border: 1px solid var(--border);
+                            border-radius: 16px; padding: 14px;
+                            min-height: 290px; max-height: 460px; overflow-y: auto;
+                            font-size: 0.87rem; line-height: 1.6; color: #e2e8f0;
                         }
                         .md-preview-box h1, .md-preview-box h2, .md-preview-box h3 { margin: 8px 0 6px; color: #fff; }
                         .md-preview-box code { background: rgba(255,255,255,0.1); padding: 2px 5px; border-radius: 4px; font-family: monospace; }
-                        .csv-grid-wrap {
-                            overflow-x: auto;
-                            border: 1px solid var(--border);
-                            border-radius: 16px;
-                            max-height: 360px;
-                        }
+                        .csv-grid-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 16px; max-height: 360px; }
                         .csv-table { width: 100%; border-collapse: collapse; }
-                        .csv-table th, .csv-table td {
-                            border: 1px solid var(--border);
-                            padding: 0;
-                            min-width: 110px;
-                        }
-                        .csv-cell-input {
-                            width: 100%; border: none; background: transparent;
-                            color: var(--text); padding: 8px 10px; font-size: 0.82rem; outline: none;
-                        }
-                        .csv-cell-input:focus { background: rgba(168,199,250,0.18); }
-                        /* SyncPlay Watch Party Layout */
-                        .syncplay-grid {
-                            display: grid;
-                            grid-template-columns: 1fr 340px;
-                            gap: 16px;
-                            align-items: start;
-                        }
+                        .csv-table th, .csv-table td { border: 1px solid var(--border); padding: 0; min-width: 110px; }
+                        .csv-cell-input { width: 100%; border: none; background: transparent; color: var(--text); padding: 8px 10px; font-size: 0.82rem; outline: none; }
+                        .csv-cell-input:focus { background: rgba(56,189,248,0.18); }
+                        .syncplay-grid { display: grid; grid-template-columns: 1fr 340px; gap: 16px; align-items: start; }
                         .sync-stage {
-                            background: #060911;
-                            border-radius: 18px;
-                            border: 1px solid var(--border);
-                            min-height: 340px;
-                            display: flex;
-                            flex-direction: column;
-                            align-items: center;
-                            justify-content: center;
-                            padding: 14px;
-                            position: relative;
+                            background: #04070e; border-radius: 18px; border: 1px solid var(--border);
+                            min-height: 340px; display: flex; flex-direction: column;
+                            align-items: center; justify-content: center; padding: 14px; position: relative;
                         }
                         .sync-stage video { width: 100%; max-height: 64vh; border-radius: 14px; background: #000; }
                         .sync-stage audio { width: 100%; max-width: 520px; margin-top: 14px; }
                         .sync-badge {
                             display: inline-flex; align-items: center; gap: 6px;
-                            padding: 4px 11px; border-radius: 999px;
-                            font-size: 0.74rem; font-weight: 700;
-                            background: rgba(52,211,153,0.15); color: #34d399;
-                            border: 1px solid rgba(52,211,153,0.35);
+                            padding: 4px 11px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
+                            background: rgba(52,211,153,0.15); color: #34d399; border: 1px solid rgba(52,211,153,0.35);
                         }
                         .peer-item {
-                            padding: 10px 13px;
-                            border-radius: 14px;
-                            background: var(--surface-high);
-                            border: 1px solid var(--border);
-                            display: flex;
-                            align-items: center;
-                            justify-content: space-between;
-                            font-size: 0.8rem;
+                            padding: 10px 13px; border-radius: 14px; background: var(--surface-high);
+                            border: 1px solid var(--border); display: flex; align-items: center;
+                            justify-content: space-between; font-size: 0.8rem;
                         }
                         @media (max-width: 900px) {
-                            .studio-shell, .syncplay-grid, .md-split {
-                                grid-template-columns: 1fr;
-                            }
+                            .studio-shell, .syncplay-grid, .md-split { grid-template-columns: 1fr; }
+                            .topbar { padding: 10px 14px; }
+                            .search-input { width: 100%; }
                         }
                     """)
                 }
@@ -1424,20 +1686,21 @@ class KtorEmbeddedServer(
 
         body {
             attributes["data-view"] = "grid"
+            attributes["data-theme"] = "dark"
 
             div("topbar") {
                 div("brand") {
-                    div("brand-badge") { +"C" }
+                    div("brand-badge") { +"FP" }
                     div {
-                        div("brand-title") { +"Continuum Workspace Hub" }
+                        div("brand-title") { +"FTP Portal Hub" }
                         div("brand-sub") {
                             id = "telemetrySubtitle"
-                            +"${Build.MANUFACTURER} ${Build.MODEL} • Unified HTTP/FTP & SyncPlay"
+                            +"${Build.MANUFACTURER} ${Build.MODEL} • Scope: $scopeLabel"
                         }
                     }
                 }
 
-                // 4-Tab Workspace Navigation Bar
+                // 4-Tab FTP Portal Navigation Bar (Files, SyncPlay, Screen Share, Mini-Apps)
                 div("subpage-tabs") {
                     button(classes = "tab-btn active") {
                         id = "tabBtnFiles"
@@ -1447,40 +1710,64 @@ class KtorEmbeddedServer(
                     button(classes = "tab-btn") {
                         id = "tabBtnSyncPlay"
                         onClick = "switchPortalTab('syncplay')"
-                        +"🎬 SyncPlay Party"
+                        +"🎬 SyncPlay"
                     }
-                    if (screenCastAllowed || hasScreencast) {
-                        button(classes = "tab-btn") {
-                            id = "tabBtnScreen"
-                            onClick = "switchPortalTab('screen')"
-                            +"🖥️ Screen Share"
-                        }
+                    button(classes = "tab-btn") {
+                        id = "tabBtnScreen"
+                        onClick = "switchPortalTab('screen')"
+                        +"🖥️ Screen Share"
                     }
                     if (allowMiniApps) {
                         button(classes = "tab-btn") {
                             id = "tabBtnMiniApps"
                             onClick = "switchPortalTab('miniapps')"
-                            +"✨ Mini-Apps Studio"
+                            +"✨ Mini-Apps"
                         }
                     }
                 }
 
                 div("toolbar") {
-                    button(classes = "btn") {
+                    button(classes = "btn btn-sm") {
+                        id = "themeToggleBtn"
+                        onClick = "const b=document.body;const next=b.getAttribute('data-theme')==='light'?'dark':'light';b.setAttribute('data-theme',next);this.textContent=next==='light'?'🌙 Dark':'☀ Light';"
+                        +"☀ Light"
+                    }
+                    button(classes = "btn btn-sm") {
                         onClick = "(async()=>{const t=prompt('Send text or URL to host phone clipboard:');if(t&&t.trim()){const r=await fetch('/api/portal/clipboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t.trim()})});const j=await r.json();alert(j.message||'Sent');}})()"
-                        +"📋 Send Text"
+                        +"📋 Clipboard"
                     }
                     if (allowWebUpload) {
-                        button(classes = "btn btn-primary") {
+                        button(classes = "btn btn-sm btn-primary") {
                             onClick = "openUploadModal()"
                             +"⬆ Upload"
                         }
                     }
                     a(
                         href = if (currentDir != null) "/download-zip?path=${URLEncoder.encode(currentDir.absolutePath, "UTF-8")}" else "/download-zip",
-                        classes = "btn"
+                        classes = "btn btn-sm"
                     ) {
-                        +"📦 Download ZIP"
+                        +"📦 ZIP"
+                    }
+                }
+            }
+
+            div("ftp-banner") {
+                div("ftp-chip-row") {
+                    span("status-chip") {
+                        span("status-dot") {}
+                        +"FTP Active • $scopeLabel"
+                    }
+                    button(classes = "status-chip ftp-addr-btn") {
+                        onClick = "navigator.clipboard?.writeText('$ftpAddressText');this.textContent='Copied: $ftpAddressText';setTimeout(()=>{this.textContent='$ftpAddressText'},1800);"
+                        +ftpAddressText
+                    }
+                }
+                div("ftp-chip-row") {
+                    span("status-chip") {
+                        +"Screen Share: ${if (hasScreencast) "Live" else "Standby"}"
+                    }
+                    span("status-chip") {
+                        +"SyncPlay: ${if (syncState.isActive) syncState.fileName.take(22) else "Ready"}"
                     }
                 }
             }

@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import com.troikoss.continuum_explorer.server.ContinuumHubService
 import com.troikoss.continuum_explorer.server.ServerManager
 import com.troikoss.continuum_explorer.server.SyncPlayManager
 import com.troikoss.continuum_explorer.server.SyncPlayRoomState
@@ -176,12 +177,19 @@ object OmniOSStateEngine {
     private val _clipboardTextFlow = MutableStateFlow("")
     val clipboardTextFlow: StateFlow<String> = _clipboardTextFlow.asStateFlow()
 
+    private var lastNotifiedWindowCount: Int = -1
+
     private fun refreshDesktopFlows() {
         val sorted = windows.values.sortedBy { it.zIndex }
         _openWindowsFlow.value = sorted
         val topActive = sorted.lastOrNull { !it.isMinimized }
         if (topActive != null) {
             _focusedAppIdFlow.value = topActive.appId
+        }
+        val activeWinCount = sorted.count { !it.isMinimized }
+        if (activeWinCount != lastNotifiedWindowCount) {
+            lastNotifiedWindowCount = activeWinCount
+            ContinuumHubService.refreshNotificationIfActive()
         }
     }
 
@@ -247,19 +255,33 @@ object OmniOSStateEngine {
         val wasConnected = _remoteDisplayConnected.value
         _remoteDisplayConnected.value = true
         _showFloatingPipBubble.value = true
-        if (!wasConnected || !_isRemoteBootActivated.value) {
+        if (!wasConnected) {
+            // Fresh cast connection always starts in Stage 1 waiting for Host touchpad click
+            _isRemoteBootActivated.value = false
             _touchpadFullScreenVisible.value = true
         }
+        ContinuumHubService.refreshNotificationIfActive()
+    }
+
+    fun notifyRemoteDisplayDisconnected() {
+        _remoteDisplayConnected.value = false
+        _isRemoteBootActivated.value = false
+        ContinuumHubService.refreshNotificationIfActive()
     }
 
     /**
-     * Triggered on the host's first touch of the Touchpad window.
-     * Fires the 4-dot Google Assistant bounce -> Samsung DeX light-sweep animation on the cast display.
+     * Triggered on the host's first touch of the Touchpad window AFTER a cast display is connected.
+     * Fires the 2-stage Center White Dot Expansion -> "booting DEX" reveal animation on the cast display.
      */
     fun activateRemoteBootSequence() {
+        val hasConnectedDisplay = _remoteDisplayConnected.value ||
+            OmniOSDisplayProjectionManager.activeProjectedDisplayId.value != null ||
+            OmniOSHostServer.getActiveConnectionsCount() > 0
+        if (!hasConnectedDisplay) return
         if (!_isRemoteBootActivated.value) {
             _isRemoteBootActivated.value = true
             onBootActivatedBroadcast?.invoke()
+            ContinuumHubService.refreshNotificationIfActive()
         }
     }
 
@@ -272,6 +294,45 @@ object OmniOSStateEngine {
 
     fun setFloatingPipBubbleVisible(visible: Boolean) {
         _showFloatingPipBubble.value = visible
+    }
+
+    fun cycleFocusedWindow(reverse: Boolean = false) {
+        val visible = windows.values.filter { !it.isMinimized }.sortedBy { it.zIndex }
+        if (visible.size < 2) return
+        val target = if (reverse) visible.last() else visible.first()
+        focusOrRestoreWindow(target.id)
+        refreshDesktopFlows()
+    }
+
+    fun toggleMinimizeAllWindows() {
+        val patches = JSONArray()
+        val anyVisible = windows.values.any { !it.isMinimized && it.minimizable }
+        windows.values.forEach { win ->
+            if (!win.minimizable) return@forEach
+            val updated = win.copy(isMinimized = anyVisible, isFocused = false)
+            windows[win.id] = updated
+            patches.put(windowPatch("update", updated, needsRefresh = false))
+        }
+        if (patches.length() > 0) {
+            onDeltaBroadcast?.invoke(patches)
+            refreshDesktopFlows()
+        }
+    }
+
+    fun closeFocusedWindow() {
+        val focused = windows.values.filter { !it.isMinimized }.maxByOrNull { it.zIndex } ?: return
+        if (!focused.closable) {
+            pushNotification("SyncPlay Active", "SyncPlay window can be minimized, but only the Host can end the session.")
+            return
+        }
+        windows.remove(focused.id)
+        val patches = JSONArray().put(JSONObject().apply {
+            put("type", "remove")
+            put("entity", "window")
+            put("id", focused.id)
+        })
+        onDeltaBroadcast?.invoke(patches)
+        refreshDesktopFlows()
     }
 
     /**
@@ -359,6 +420,7 @@ object OmniOSStateEngine {
         if (patches.length() > 0) {
             onDeltaBroadcast?.invoke(patches)
         }
+        ContinuumHubService.refreshNotificationIfActive()
         refreshDesktopFlows()
     }
 
@@ -457,15 +519,15 @@ object OmniOSStateEngine {
 
         val descriptor = OmniOSAppCatalog.findById(appId)
         val title = customTitle ?: descriptor?.name ?: appId.replaceFirstChar { it.uppercase() }
-        val offset = ((winCounter.getAndIncrement() - 1) % 6) * 28
+        val offset = ((winCounter.getAndIncrement() - 1) % 5) * 24
         val (defaultW, defaultH) = when (appId) {
-            "browser" -> 980 to 620
-            "office_viewer" -> 920 to 600
-            "host_connect", "files", "markdown_studio", "code_studio", "table_studio", "photo_studio" -> 860 to 560
-            "file_converter", "video", "pdf" -> 840 to 560
-            "syncplay" -> 960 to 620
-            "settings", "sysmon" -> 740 to 520
-            else -> 720 to 480
+            "browser" -> 960 to 600
+            "office_viewer" -> 900 to 580
+            "host_connect", "files", "markdown_studio", "code_studio", "table_studio", "photo_studio" -> 840 to 540
+            "file_converter", "video", "pdf" -> 840 to 550
+            "syncplay" -> 920 to 580
+            "settings", "sysmon" -> 740 to 510
+            else -> 700 to 460
         }
 
         val patches = JSONArray()
@@ -476,8 +538,8 @@ object OmniOSStateEngine {
             id = winId,
             appId = appId,
             title = title,
-            x = 70 + offset,
-            y = 48 + offset,
+            x = 56 + offset,
+            y = 32 + offset,
             width = defaultW,
             height = defaultH,
             zIndex = zCounter.incrementAndGet(),

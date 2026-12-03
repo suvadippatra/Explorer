@@ -93,6 +93,14 @@ window.OmniOS = window.OmniOS || {};
     detectEnvironment() {
       const params = new URLSearchParams(window.location.search);
       const modeParam = (params.get('mode') || '').toLowerCase();
+      this.isMiniAppHostMode = modeParam === 'miniapp_host';
+      this.miniAppHostTarget = params.get('app') || '';
+      this.miniAppHostData = {};
+      if (params.get('filePath')) this.miniAppHostData.filePath = params.get('filePath');
+      if (params.get('fileName')) this.miniAppHostData.fileName = params.get('fileName');
+      if (params.get('dir')) this.miniAppHostData.dir = params.get('dir');
+      if (params.get('url')) this.miniAppHostData.url = params.get('url');
+
       const isReceiver = ['receiver', 'app_receiver', 'builtin_screen', 'wired_display'].includes(modeParam) ||
                          params.get('receiver') === 'true' ||
                          params.get('cast') === 'true' ||
@@ -101,6 +109,10 @@ window.OmniOS = window.OmniOS || {};
 
       if (isReceiver) {
         document.body.classList.add('receiver-mode');
+      }
+
+      if (this.isMiniAppHostMode) {
+        document.body.classList.add('miniapp-host-mode');
       }
 
       document.addEventListener('fullscreenchange', () => {
@@ -290,6 +302,107 @@ window.OmniOS = window.OmniOS || {};
       });
 
       this.dom.desktop?.addEventListener('click', () => this.closePopups());
+
+      // Global Physical / Remote Keyboard Shortcuts (Escape, F11, Alt+Tab, Alt+F4, Ctrl+L/T/W/R)
+      window.addEventListener('keydown', (e) => {
+        if (this.isMiniAppHostMode) return;
+        const hfs = OmniOS.HostFullScreenStage;
+        if (hfs && hfs.isOpen()) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            hfs.close();
+            return;
+          }
+          const activeTag = document.activeElement?.tagName;
+          if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+            e.preventDefault();
+            hfs.sendKey(e.key, e.ctrlKey, e.altKey, e.shiftKey, e.metaKey);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          this.closePopups();
+          OmniOS.DesktopExtras?.hideContextMenu?.();
+          return;
+        }
+        if (e.key === 'F11') {
+          e.preventDefault();
+          const focusedId = this.activeWinId;
+          if (focusedId) this.launchWindowHostFullScreen(focusedId);
+          return;
+        }
+        if (e.altKey && e.key === 'Tab') {
+          e.preventDefault();
+          this.cycleFocusedWindow(e.shiftKey);
+          return;
+        }
+        if (e.altKey && e.key === 'F4') {
+          e.preventDefault();
+          const focusedId = this.activeWinId;
+          if (focusedId && this.serverState.windows[focusedId]?.closable !== false) {
+            this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'close', winId: focusedId });
+          }
+        }
+      });
+    }
+
+    cycleFocusedWindow(reverse = false) {
+      const visible = Object.entries(this.serverState.windows || {})
+        .filter(([, w]) => !w.isMinimized)
+        .sort((a, b) => (a[1].zIndex || 0) - (b[1].zIndex || 0));
+      if (visible.length < 2) return;
+      const targetId = reverse ? visible[visible.length - 1][0] : visible[0][0];
+      this.focusWindow(targetId);
+    }
+
+    launchWindowHostFullScreen(winId) {
+      const win = this.serverState.windows[winId];
+      if (!win || !OmniOS.HostFullScreenStage) {
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
+        return;
+      }
+      const winEl = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
+      if (win.appId === 'browser') {
+        const activeUrl = winEl?.dataset?.activeBrowserUrl || win.appData?.url || 'https://www.google.com';
+        const activeTitle = winEl?.dataset?.activeBrowserTitle || win.title || 'Web Browser';
+        const liveUrl = (!activeUrl || activeUrl === 'about:home') ? 'https://www.google.com' : activeUrl;
+        OmniOS.HostFullScreenStage.open(this, {
+          mode: 'web',
+          url: liveUrl,
+          title: activeTitle,
+          winId
+        });
+        return;
+      }
+      if (win.appId === 'pdf') {
+        const filePath = win.appData?.filePath || winEl?.dataset?.pdfPath || '';
+        if (filePath) {
+          OmniOS.HostFullScreenStage.open(this, {
+            mode: 'pdf',
+            path: filePath,
+            title: win.appData?.fileName || win.title || 'PDF Reader',
+            winId
+          });
+          return;
+        }
+      }
+      // Mini-App Full-Screen on Android Host (100vw x 100vh background WebView streaming)
+      const port = window.location.port || '8080';
+      const qs = new URLSearchParams();
+      qs.set('mode', 'miniapp_host');
+      qs.set('app', win.appId);
+      const token = new URLSearchParams(window.location.search).get('token');
+      if (token) qs.set('token', token);
+      if (win.appData?.filePath) qs.set('filePath', win.appData.filePath);
+      if (win.appData?.fileName) qs.set('fileName', win.appData.fileName);
+      if (win.appData?.dir) qs.set('dir', win.appData.dir);
+      const hostMiniAppUrl = `http://127.0.0.1:${port}/?${qs.toString()}`;
+      OmniOS.HostFullScreenStage.open(this, {
+        mode: 'miniapp',
+        url: hostMiniAppUrl,
+        title: win.title || win.appId,
+        winId
+      });
     }
 
     startClock() {
@@ -577,6 +690,16 @@ window.OmniOS = window.OmniOS || {};
       if (state.bootActivated !== undefined) {
         OmniOS.BootController?.syncBootState?.(Boolean(state.bootActivated));
       }
+      if (this.isMiniAppHostMode && this.miniAppHostTarget) {
+        let hostRoot = document.getElementById('miniapp-host-root');
+        if (!hostRoot) {
+          hostRoot = document.createElement('div');
+          hostRoot.id = 'miniapp-host-root';
+          document.body.appendChild(hostRoot);
+          this.renderAppContent(this.miniAppHostTarget, 'host-mini-1', hostRoot, this.miniAppHostData || {});
+        }
+        return;
+      }
       this.renderDock();
       this.renderLauncher();
       this.renderWindows();
@@ -725,10 +848,18 @@ window.OmniOS = window.OmniOS || {};
       const isGeometryLocked = isActivelyDragging || Date.now() < lockExpiry;
 
       if (!isGeometryLocked) {
-        winEl.style.left = `${win.x}px`;
-        winEl.style.top = `${win.y}px`;
-        winEl.style.width = `${win.width}px`;
-        winEl.style.height = `${win.height}px`;
+        const vw = Math.max(360, window.innerWidth || 1280);
+        const vh = Math.max(320, window.innerHeight || 720);
+        const maxW = Math.max(300, vw - 24);
+        const maxH = Math.max(240, vh - 76);
+        const clampedW = Math.min(Math.max(300, Number(win.width) || 820), maxW);
+        const clampedH = Math.min(Math.max(220, Number(win.height) || 560), maxH);
+        const clampedX = Math.max(8, Math.min(Number(win.x) || 40, Math.max(8, vw - clampedW - 8)));
+        const clampedY = Math.max(8, Math.min(Number(win.y) || 28, Math.max(8, vh - clampedH - 68)));
+        winEl.style.left = `${clampedX}px`;
+        winEl.style.top = `${clampedY}px`;
+        winEl.style.width = `${clampedW}px`;
+        winEl.style.height = `${clampedH}px`;
       }
       winEl.style.zIndex = win.zIndex || 10;
 
@@ -780,12 +911,12 @@ window.OmniOS = window.OmniOS || {};
             <span class="win-app-icon">${this.getAppIconSvg(win.appId, 16)}</span>
             <span class="win-title">${this.escapeHtml(win.title || win.appId)}</span>
           </div>
-          <div class="win-controls">
+          <div class="win-controls macos-traffic-lights">
             ${isClosable ? '' : '<span class="win-lock-pill">Host Locked</span>'}
-            <button class="win-ctrl ctrl-pin" title="Pin Always on Top" style="font-size:11px;opacity:0.75;">📌</button>
-            <button class="win-ctrl ctrl-min" title="Minimize">&#x2212;</button>
-            <button class="win-ctrl ctrl-max" title="Maximize / Restore">&#x25A1;</button>
-            <button class="win-ctrl ctrl-close" title="Close" ${isClosable ? '' : 'style="display:none" disabled'}>&#x2715;</button>
+            <button class="win-ctrl ctrl-pin" title="Pin Always on Top" style="font-size:11px;">📌</button>
+            <button class="win-ctrl tl-dot ctrl-min" title="Minimize">&#x2212;</button>
+            <button class="win-ctrl tl-dot ctrl-max" title="Android Host Full-Screen (Shift+Click: Maximize)">&#x2922;</button>
+            <button class="win-ctrl tl-dot ctrl-close" title="Close" ${isClosable ? '' : 'style="display:none" disabled'}>&#x2715;</button>
           </div>
         </div>
         <div class="win-body"></div>
@@ -825,7 +956,11 @@ window.OmniOS = window.OmniOS || {};
 
       el.querySelector('.ctrl-max')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
+        if (e.shiftKey) {
+          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
+        } else {
+          this.launchWindowHostFullScreen(winId);
+        }
       });
 
       const titlebar = el.querySelector('.win-header');
@@ -3358,6 +3493,7 @@ window.OmniOS = window.OmniOS || {};
       if (!this.dom.quickPanel) return;
       const qp = this.serverState.quickPanel || {};
       const cfg = this.serverState.adminConfig || {};
+      const stats = this.serverState.systemStats || {};
       const audioRoute = cfg.audioRoute || 'receiver';
       const netEnabled = qp.networkServicesEnabled !== false;
       const nightLight = Boolean(qp.nightLightEnabled || cfg.nightLightEnabled);
@@ -3367,63 +3503,80 @@ window.OmniOS = window.OmniOS || {};
       const uiDensity = cfg.uiDensityPercent || 100;
 
       this.dom.quickPanel.innerHTML = `
-        <div class="quick-panel-card glass-panel p-5" style="min-width:300px;">
-          <div class="grid grid-cols-2 gap-2.5 mb-4">
-            <button class="qp-tile ${netEnabled ? 'active' : ''}" data-feature="networkServices" title="Toggle OmniOS Network File/Suite Access">
-              <span>🌐</span>
-              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
-                <span class="text-xs font-semibold">Network Gate</span>
-                <span style="font-size:10px;opacity:0.75;">${this.escapeHtml(qp.hostConnectivityLabel || (netEnabled ? 'Online' : 'Offline Gate'))}</span>
-              </div>
+        <div class="cc-bento-card">
+          <div class="cc-bento-grid">
+            <button class="cc-pod-btn qp-tile ${netEnabled ? 'active' : ''}" data-feature="networkServices" title="Toggle OmniOS Network Access">
+              <span class="cc-pod-icon">🌐</span>
+              <span class="cc-pod-meta">
+                <span class="cc-pod-title">Network</span>
+                <span class="cc-pod-state">${this.escapeHtml(qp.hostConnectivityLabel || (netEnabled ? 'Online' : 'Offline'))}</span>
+              </span>
             </button>
-            <button class="qp-tile ${qp.darkMode ? 'active' : ''}" data-feature="darkMode">
-              <span>🌙</span>
-              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
-                <span class="text-xs font-semibold">Appearance</span>
-                <span style="font-size:10px;opacity:0.75;">${qp.darkMode ? 'Dark' : 'Light'}</span>
-              </div>
+            <button class="cc-pod-btn qp-tile ${qp.darkMode ? 'active' : ''}" data-feature="darkMode">
+              <span class="cc-pod-icon">${qp.darkMode ? '🌙' : '☀️'}</span>
+              <span class="cc-pod-meta">
+                <span class="cc-pod-title">Appearance</span>
+                <span class="cc-pod-state">${qp.darkMode ? 'Dark Glass' : 'Light Glass'}</span>
+              </span>
             </button>
-            <button class="qp-tile ${nightLight ? 'active' : ''}" data-feature="nightLight">
-              <span>🔆</span>
-              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
-                <span class="text-xs font-semibold">Night Light</span>
-                <span style="font-size:10px;opacity:0.75;">${nightLight ? 'Warm Filter' : 'Off'}</span>
-              </div>
+            <button class="cc-pod-btn qp-tile ${nightLight ? 'active' : ''}" data-feature="nightLight">
+              <span class="cc-pod-icon">🔆</span>
+              <span class="cc-pod-meta">
+                <span class="cc-pod-title">Night Shift</span>
+                <span class="cc-pod-state">${nightLight ? 'Warm On' : 'Off'}</span>
+              </span>
             </button>
-            <button class="qp-tile ${dnd ? 'active' : ''}" data-feature="dnd">
-              <span>🔕</span>
-              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
-                <span class="text-xs font-semibold">Do Not Disturb</span>
-                <span style="font-size:10px;opacity:0.75;">${dnd ? 'Silent Toasts' : 'Alerts On'}</span>
-              </div>
+            <button class="cc-pod-btn qp-tile ${presentation ? 'active' : ''}" data-feature="presentationMode">
+              <span class="cc-pod-icon">📽️</span>
+              <span class="cc-pod-meta">
+                <span class="cc-pod-title">Cinema</span>
+                <span class="cc-pod-state">${presentation ? 'Clean Stage' : 'Standard'}</span>
+              </span>
             </button>
-            <button class="qp-tile ${presentation ? 'active' : ''}" data-feature="presentationMode">
-              <span>📽️</span>
-              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
-                <span class="text-xs font-semibold">Cinema Mode</span>
-                <span style="font-size:10px;opacity:0.75;">${presentation ? 'Clean Stage' : 'Standard'}</span>
-              </div>
+            <button class="cc-pod-btn qp-tile ${dnd ? 'active' : ''}" data-feature="dnd">
+              <span class="cc-pod-icon">🔕</span>
+              <span class="cc-pod-meta">
+                <span class="cc-pod-title">Focus DND</span>
+                <span class="cc-pod-state">${dnd ? 'Silent' : 'Alerts On'}</span>
+              </span>
             </button>
-            <button class="qp-tile ${fullStorage ? 'active' : ''}" data-feature="fullStorage">
-              <span>💾</span>
-              <div style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.15;">
-                <span class="text-xs font-semibold">Storage Scope</span>
-                <span style="font-size:10px;opacity:0.75;">${fullStorage ? 'Full Storage' : 'Sandbox'}</span>
-              </div>
+            <button class="cc-pod-btn qp-tile ${fullStorage ? 'active' : ''}" data-feature="fullStorage">
+              <span class="cc-pod-icon">💾</span>
+              <span class="cc-pod-meta">
+                <span class="cc-pod-title">Storage</span>
+                <span class="cc-pod-state">${fullStorage ? 'Full Host' : 'Sandbox'}</span>
+              </span>
             </button>
           </div>
 
-          <div class="mb-3" style="display:flex;align-items:center;justify-content:space-between;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,0.05);">
-            <span class="text-xs font-semibold">👆 Direct Touch Gate</span>
-            <span class="text-2xs font-bold ${cfg.touchInputEnabled ? 'text-green-400' : 'text-amber-400'}">
-              ${cfg.touchInputEnabled ? 'Touch Enabled' : 'Locked by Host'}
-            </span>
+          <div class="cc-slider-pod">
+            <div class="cc-slider-head">
+              <span>☀️ Display Brightness</span>
+              <span class="font-mono qp-brightness-val">${qp.brightness || 100}%</span>
+            </div>
+            <input type="range" min="15" max="100" value="${qp.brightness || 100}" class="cc-pill-range qp-slider" data-param="brightness" />
           </div>
 
-          <div class="mb-3">
-            <div class="flex justify-between items-center mb-1.5">
-              <label class="text-xs font-semibold text-muted">Audio Output Route</label>
-              <span class="text-2xs text-muted">${this.escapeHtml(qp.audioOutputLabel || 'Host Speaker')}</span>
+          <div class="cc-slider-pod">
+            <div class="cc-slider-head">
+              <span>🔊 Master Volume</span>
+              <span class="font-mono qp-volume-val">${qp.volume ?? 80}%</span>
+            </div>
+            <input type="range" min="0" max="100" value="${qp.volume ?? 80}" class="cc-pill-range qp-slider" data-param="volume" />
+          </div>
+
+          <div class="cc-slider-pod">
+            <div class="cc-slider-head">
+              <span>📐 UI Scale</span>
+              <span class="font-mono qp-density-val">${uiDensity}%</span>
+            </div>
+            <input type="range" min="85" max="135" step="5" value="${uiDensity}" class="cc-pill-range qp-slider" data-param="uiDensity" />
+          </div>
+
+          <div class="cc-slider-pod">
+            <div class="cc-slider-head">
+              <span>🎧 Audio Output</span>
+              <span style="opacity:0.75;">${this.escapeHtml(qp.audioOutputLabel || 'Receiver')}</span>
             </div>
             <div class="audio-route-group">
               <button class="audio-route-btn ${audioRoute === 'receiver' ? 'active' : ''}" data-audio="receiver">Receiver</button>
@@ -3432,28 +3585,11 @@ window.OmniOS = window.OmniOS || {};
             </div>
           </div>
 
-          <div class="slider-group mb-3">
-            <div class="flex justify-between items-center mb-1">
-              <label class="text-xs font-semibold text-muted">Master Volume</label>
-              <span class="text-2xs font-mono text-muted qp-volume-val">${qp.volume ?? 80}%</span>
-            </div>
-            <input type="range" min="0" max="100" value="${qp.volume ?? 80}" class="qp-slider" data-param="volume" />
-          </div>
-
-          <div class="slider-group mb-3">
-            <div class="flex justify-between items-center mb-1">
-              <label class="text-xs font-semibold text-muted">Display Brightness</label>
-              <span class="text-2xs font-mono text-muted qp-brightness-val">${qp.brightness || 100}%</span>
-            </div>
-            <input type="range" min="15" max="100" value="${qp.brightness || 100}" class="qp-slider" data-param="brightness" />
-          </div>
-
-          <div class="slider-group">
-            <div class="flex justify-between items-center mb-1">
-              <label class="text-xs font-semibold text-muted">UI Density Scale</label>
-              <span class="text-2xs font-mono text-muted qp-density-val">${uiDensity}%</span>
-            </div>
-            <input type="range" min="85" max="135" step="5" value="${uiDensity}" class="qp-slider" data-param="uiDensity" />
+          <div class="cc-telemetry-footer">
+            <span>🔋 ${stats.battery ?? 95}%</span>
+            <span>🌡️ ${stats.temp ?? 35}°C</span>
+            <span>⚡ ${this.lastRtt}ms</span>
+            <span style="color:${cfg.touchInputEnabled ? '#34d399' : '#fbbf24'};">${cfg.touchInputEnabled ? '👆 Touch On' : '🔒 Locked'}</span>
           </div>
         </div>
       `;

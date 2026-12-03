@@ -101,6 +101,12 @@ data class UnifiedServerState(
     val isFtpRunning: Boolean
         get() = activeHostingMode == ActiveHostingMode.FTP && ftp.isRunning
 
+    /**
+     * When FTP Portal is active, Custom Web Server and OmniOS Casting are locked until FTP is stopped.
+     */
+    val isFtpExclusiveLockActive: Boolean
+        get() = activeHostingMode == ActiveHostingMode.FTP && (ftp.isRunning || ftp.isTransitioning)
+
     val isCastingRunning: Boolean
         get() = activeHostingMode == ActiveHostingMode.CASTING && casting.isRunning
 
@@ -116,12 +122,11 @@ data class UnifiedServerState(
 
 /**
  * Central ServerManager responsible for strictly mutually exclusive orchestration of:
- * - [ActiveHostingMode.FTP]: [ApacheFtpServerDaemon] (with optional internal SyncPlay companion transport)
- * - [ActiveHostingMode.HTTP]: [KtorEmbeddedServer] (Static Website Hosting)
+ * - [ActiveHostingMode.FTP]: [ApacheFtpServerDaemon] + [KtorEmbeddedServer] in [KtorServingMode.FTP_PORTAL] (with Screen Share & SyncPlay)
+ * - [ActiveHostingMode.HTTP]: [KtorEmbeddedServer] in [KtorServingMode.CUSTOM_WEBSITE] (Strict Static Website Hosting, zero FTP/internal storage fallback)
  * - [ActiveHostingMode.CASTING]: OmniOS Host Engine via [OmniOSCastingBridge]
  *
- * Starting any hosting mode automatically drains and stops any previously active mode under
- * [coordinationMutex] to guarantee clean port ownership and predictable power/thermal behavior.
+ * When FTP is active, starting HTTP or CASTING is blocked until FTP is explicitly stopped.
  */
 object ServerManager {
     private const val TAG = "ServerManager"
@@ -171,16 +176,15 @@ object ServerManager {
 
     /**
      * Strictly activates a single [ActiveHostingMode], shutting down any other active mode first.
-     *
-     * When [mode] is [ActiveHostingMode.FTP] and [withSyncPlayCompanion] is true (e.g., when
-     * SyncPlay is launched from File Manager or FTP Hosting), the internal SyncPlay HTTP/WS
-     * media transport is started alongside FTP without activating HTTP Website Hosting mode.
+     * If [ActiveHostingMode.FTP] is currently running, requests to start [ActiveHostingMode.HTTP]
+     * or [ActiveHostingMode.CASTING] are blocked unless [forceStopFtp] is true.
      */
     fun activateExclusiveMode(
         context: Context,
         mode: ActiveHostingMode,
-        withSyncPlayCompanion: Boolean = false,
-        castingPort: Int = DEFAULT_CASTING_PORT
+        withSyncPlayCompanion: Boolean = true,
+        castingPort: Int = DEFAULT_CASTING_PORT,
+        forceStopFtp: Boolean = false
     ) {
         val appContext = context.applicationContext
         if (mode != ActiveHostingMode.NONE) {
@@ -189,6 +193,18 @@ object ServerManager {
         managerScope.launch {
             coordinationMutex.withLock {
                 refreshIpAddress()
+                val current = _state.value
+                if (!forceStopFtp &&
+                    current.isFtpExclusiveLockActive &&
+                    (mode == ActiveHostingMode.HTTP || mode == ActiveHostingMode.CASTING)
+                ) {
+                    val blockedLabel = if (mode == ActiveHostingMode.HTTP) "Web Server" else "OmniOS Cast"
+                    _state.update {
+                        it.copy(lastGlobalError = "FTP Portal is active. Stop FTP Portal first before starting $blockedLabel.")
+                    }
+                    return@withLock
+                }
+
                 when (mode) {
                     ActiveHostingMode.NONE -> {
                         stopCastingInternal(graceful = true)
@@ -203,24 +219,22 @@ object ServerManager {
                     }
 
                     ActiveHostingMode.FTP -> {
-                        val needsClearSync = !withSyncPlayCompanion && _state.value.activeHostingMode != ActiveHostingMode.FTP
                         if (_state.value.casting.isRunning || _state.value.activeHostingMode == ActiveHostingMode.CASTING) {
                             stopCastingInternal(graceful = true)
                         }
-                        if (!withSyncPlayCompanion && _state.value.http.isRunning) {
-                            stopHttpInternal(graceful = true, clearSyncPlay = needsClearSync)
+                        if (_state.value.http.isRunning && ktorServerInstance?.servingMode != KtorServingMode.FTP_PORTAL) {
+                            stopHttpInternal(graceful = true, clearSyncPlay = false)
                         }
                         _state.update {
                             it.copy(
                                 activeHostingMode = ActiveHostingMode.FTP,
-                                isSyncPlayCompanionActive = withSyncPlayCompanion
+                                isSyncPlayCompanionActive = true,
+                                lastGlobalError = null
                             )
                         }
                         startFtpInternal(appContext)
-                        if (withSyncPlayCompanion) {
-                            startHttpInternal(appContext)
-                        }
-                        if (!_state.value.ftp.isRunning && (!withSyncPlayCompanion || !_state.value.http.isRunning)) {
+                        startHttpInternal(appContext, servingMode = KtorServingMode.FTP_PORTAL)
+                        if (!_state.value.ftp.isRunning && !_state.value.http.isRunning) {
                             _state.update {
                                 it.copy(
                                     activeHostingMode = ActiveHostingMode.NONE,
@@ -237,13 +251,17 @@ object ServerManager {
                         if (_state.value.ftp.isRunning || _state.value.activeHostingMode == ActiveHostingMode.FTP) {
                             stopFtpInternal(graceful = true, clearSyncPlay = true)
                         }
+                        if (_state.value.http.isRunning && ktorServerInstance?.servingMode != KtorServingMode.CUSTOM_WEBSITE) {
+                            stopHttpInternal(graceful = true, clearSyncPlay = true)
+                        }
                         _state.update {
                             it.copy(
                                 activeHostingMode = ActiveHostingMode.HTTP,
-                                isSyncPlayCompanionActive = false
+                                isSyncPlayCompanionActive = false,
+                                lastGlobalError = null
                             )
                         }
-                        startHttpInternal(appContext)
+                        startHttpInternal(appContext, servingMode = KtorServingMode.CUSTOM_WEBSITE)
                         if (!_state.value.http.isRunning) {
                             _state.update { it.copy(activeHostingMode = ActiveHostingMode.NONE) }
                         }
@@ -260,7 +278,8 @@ object ServerManager {
                         _state.update {
                             it.copy(
                                 activeHostingMode = ActiveHostingMode.CASTING,
-                                isSyncPlayCompanionActive = false
+                                isSyncPlayCompanionActive = false,
+                                lastGlobalError = null
                             )
                         }
                         startCastingInternal(appContext, castingPort)
@@ -356,9 +375,9 @@ object ServerManager {
                 when (targetMode) {
                     ActiveHostingMode.FTP -> {
                         startFtpInternal(appContext)
-                        if (preserveCompanion) startHttpInternal(appContext)
+                        startHttpInternal(appContext, servingMode = KtorServingMode.FTP_PORTAL)
                     }
-                    ActiveHostingMode.HTTP -> startHttpInternal(appContext)
+                    ActiveHostingMode.HTTP -> startHttpInternal(appContext, servingMode = KtorServingMode.CUSTOM_WEBSITE)
                     ActiveHostingMode.CASTING -> startCastingInternal(appContext, castingPort)
                     ActiveHostingMode.NONE -> Unit
                 }
@@ -396,6 +415,12 @@ object ServerManager {
         ContinuumHubService.ensureForegroundServiceRunning(appContext)
         managerScope.launch {
             coordinationMutex.withLock {
+                if (_state.value.isFtpExclusiveLockActive) {
+                    _state.update {
+                        it.copy(lastGlobalError = "FTP Portal is active. Stop FTP Portal before starting Web Server.")
+                    }
+                    return@withLock
+                }
                 stopCastingInternal(graceful = true)
                 stopFtpInternal(graceful = true, clearSyncPlay = true)
                 stopHttpInternal(graceful = true, clearSyncPlay = true)
@@ -407,7 +432,7 @@ object ServerManager {
                         isSyncPlayCompanionActive = false
                     )
                 }
-                startHttpInternal(appContext)
+                startHttpInternal(appContext, servingMode = KtorServingMode.CUSTOM_WEBSITE)
                 if (!_state.value.http.isRunning) {
                     _state.update { it.copy(activeHostingMode = ActiveHostingMode.NONE) }
                 }
@@ -421,7 +446,7 @@ object ServerManager {
 
     // --- EXCLUSIVE FTP HOSTING CONTROLS ---
 
-    fun startFtpServer(context: Context, withSyncPlayCompanion: Boolean = false) {
+    fun startFtpServer(context: Context, withSyncPlayCompanion: Boolean = true) {
         activateExclusiveMode(context, ActiveHostingMode.FTP, withSyncPlayCompanion = withSyncPlayCompanion)
     }
 
@@ -429,11 +454,8 @@ object ServerManager {
         val appContext = context?.applicationContext
         managerScope.launch {
             coordinationMutex.withLock {
-                val hadCompanion = _state.value.isSyncPlayCompanionActive
                 stopFtpInternal(graceful = graceful, clearSyncPlay = true)
-                if (hadCompanion) {
-                    stopHttpInternal(graceful = graceful, clearSyncPlay = true)
-                }
+                stopHttpInternal(graceful = graceful, clearSyncPlay = true)
                 if (_state.value.activeHostingMode == ActiveHostingMode.FTP) {
                     _state.update {
                         it.copy(
@@ -452,25 +474,20 @@ object ServerManager {
         ContinuumHubService.ensureForegroundServiceRunning(appContext)
         managerScope.launch {
             coordinationMutex.withLock {
-                val keepCompanion = _state.value.isSyncPlayCompanionActive
                 stopCastingInternal(graceful = true)
-                stopFtpInternal(graceful = true, clearSyncPlay = !keepCompanion)
-                if (!keepCompanion && _state.value.http.isRunning) {
-                    stopHttpInternal(graceful = true, clearSyncPlay = true)
-                }
+                stopFtpInternal(graceful = true, clearSyncPlay = false)
+                stopHttpInternal(graceful = true, clearSyncPlay = false)
                 delay(100L)
                 refreshIpAddress()
                 _state.update {
                     it.copy(
                         activeHostingMode = ActiveHostingMode.FTP,
-                        isSyncPlayCompanionActive = keepCompanion
+                        isSyncPlayCompanionActive = true
                     )
                 }
                 startFtpInternal(appContext)
-                if (keepCompanion && !_state.value.http.isRunning) {
-                    startHttpInternal(appContext)
-                }
-                if (!_state.value.ftp.isRunning) {
+                startHttpInternal(appContext, servingMode = KtorServingMode.FTP_PORTAL)
+                if (!_state.value.ftp.isRunning && !_state.value.http.isRunning) {
                     _state.update {
                         it.copy(
                             activeHostingMode = ActiveHostingMode.NONE,
@@ -510,6 +527,12 @@ object ServerManager {
         ContinuumHubService.ensureForegroundServiceRunning(appContext)
         managerScope.launch {
             coordinationMutex.withLock {
+                if (_state.value.isFtpExclusiveLockActive) {
+                    _state.update {
+                        it.copy(lastGlobalError = "FTP Portal is active. Stop FTP Portal before starting OmniOS Cast.")
+                    }
+                    return@withLock
+                }
                 stopHttpInternal(graceful = true, clearSyncPlay = false)
                 stopFtpInternal(graceful = true, clearSyncPlay = false)
                 stopCastingInternal(graceful = true)
@@ -539,10 +562,13 @@ object ServerManager {
 
     // --- INTERNAL MUTEX-GUARDED LIFECYCLE IMPLEMENTATIONS ---
 
-    private suspend fun startHttpInternal(appContext: Context) {
+    private suspend fun startHttpInternal(
+        appContext: Context,
+        servingMode: KtorServingMode = KtorServingMode.FTP_PORTAL
+    ) {
         httpMutex.withLock {
             val existing = ktorServerInstance
-            if (existing != null && existing.isRunning) {
+            if (existing != null && existing.isRunning && existing.servingMode == servingMode) {
                 return
             }
 
@@ -561,7 +587,7 @@ object ServerManager {
                 existing?.stop(gracePeriodMillis = 200L, timeoutMillis = 500L)
                 ktorServerInstance = null
 
-                val server = KtorEmbeddedServer(appContext, targetHttpPort)
+                val server = KtorEmbeddedServer(appContext, targetHttpPort, servingMode)
                 server.startOrThrow()
                 ktorServerInstance = server
                 val now = System.currentTimeMillis()

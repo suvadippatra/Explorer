@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -929,8 +930,13 @@ private fun OmniOSMediaRemoteDeck(
                 }
                 Slider(
                     value = masterVolumePercent,
-                    onValueChange = {
-                        masterVolumePercent = it
+                    onValueChange = { nextVal ->
+                        masterVolumePercent = nextVal
+                        OmniOSStateEngine.dispatchHostRemoteInput(JSONObject().apply {
+                            put("type", "media_control")
+                            put("command", "set_volume")
+                            put("value", nextVal.roundToInt())
+                        })
                     },
                     valueRange = 0f..100f
                 )
@@ -1191,6 +1197,8 @@ private fun OmniOSOledTrackpadDeck(
     var lastTouchPoint by remember { mutableStateOf<Offset?>(null) }
     var activeEdgeGlow by remember { mutableStateOf("") } // "left", "right", "top", "bottom"
     var isLeftDragLocked by remember { mutableStateOf(false) }
+    var isDoubleTapDragging by remember { mutableStateOf(false) }
+    var lastSingleTapUpTime by remember { mutableLongStateOf(0L) }
     val speedMult = (cursorSpeedPercent / 100f).coerceIn(0.5f, 2.5f)
 
     Column(
@@ -1211,8 +1219,12 @@ private fun OmniOSOledTrackpadDeck(
                     .clip(RoundedCornerShape(20.dp))
                     .background(OledPureBlack)
                     .border(
-                        width = 1.2.dp,
-                        color = if (!isBootActivated) OledAccentCyan.copy(alpha = 0.7f) else OledKeycapBorder,
+                        width = if (isDoubleTapDragging || isLeftDragLocked) 1.8.dp else 1.2.dp,
+                        color = when {
+                            isDoubleTapDragging || isLeftDragLocked -> Color(0xFFF59E0B)
+                            !isBootActivated -> OledAccentCyan.copy(alpha = 0.7f)
+                            else -> OledKeycapBorder
+                        },
                         shape = RoundedCornerShape(20.dp)
                     )
                     .pointerInput(speedMult) {
@@ -1220,38 +1232,60 @@ private fun OmniOSOledTrackpadDeck(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downTime = System.currentTimeMillis()
                             var prevPos = down.position
+                            var prevPointerCount = 1
+                            var primaryPointerId = down.id
                             var threeFingerAccumX = 0f
                             var threeFingerAccumY = 0f
                             var threeFingerTriggered = false
                             var totalDistance = 0f
                             var maxPointers = 1
                             var lastEdge = ""
+                            var engagedTapDrag = false
                             lastTouchPoint = down.position
 
                             if (!OmniOSStateEngine.isRemoteBootActivated.value) {
                                 OmniOSStateEngine.activateRemoteBootSequence()
                             }
 
+                            // Double-Tap-and-Drag detection: touching down within 270ms of a tap locks LMB while dragging
+                            val withinTapDragWindow = (downTime - lastSingleTapUpTime) in 1L..270L
+
                             do {
                                 val event = awaitPointerEvent()
                                 val activeChanges = event.changes.filter { it.pressed }
+                                if (activeChanges.isEmpty()) break
+
                                 if (activeChanges.size > maxPointers) {
                                     maxPointers = activeChanges.size
                                 }
+
+                                // Prevent violent cursor jump whenever finger count or primary pointer ID changes
+                                val primaryChange = activeChanges.firstOrNull { it.id == primaryPointerId } ?: activeChanges.first()
+                                if (activeChanges.size != prevPointerCount || primaryChange.id != primaryPointerId) {
+                                    prevPointerCount = activeChanges.size
+                                    primaryPointerId = primaryChange.id
+                                    prevPos = primaryChange.position
+                                    activeChanges.forEach { it.consume() }
+                                    continue
+                                }
+
                                 if (activeChanges.size >= 3) {
-                                    // 3-Finger Multi-Touch Gestures (Mission Control & Virtual Desktops)
-                                    val change = activeChanges.first()
-                                    val delta = change.position - prevPos
-                                    prevPos = change.position
+                                    // 3-Finger Multi-Touch Gestures (Mission Control, Full-Screen & Virtual Desktops)
+                                    val delta = primaryChange.position - prevPos
+                                    prevPos = primaryChange.position
                                     threeFingerAccumX += delta.x
                                     threeFingerAccumY += delta.y
                                     totalDistance += hypot(delta.x, delta.y)
                                     if (!threeFingerTriggered) {
-                                        if (threeFingerAccumY < -85f) {
+                                        if (threeFingerAccumY < -58f) {
                                             threeFingerTriggered = true
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             OmniOSStateEngine.dispatchMissionControlToggle()
-                                        } else if (abs(threeFingerAccumX) > 95f) {
+                                        } else if (threeFingerAccumY > 64f) {
+                                            threeFingerTriggered = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            ensureRemoteBootAndSendInput("type" to "toggle_host_fullscreen")
+                                        } else if (abs(threeFingerAccumX) > 68f) {
                                             threeFingerTriggered = true
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             OmniOSStateEngine.dispatchWorkspaceSwitch(
@@ -1261,37 +1295,43 @@ private fun OmniOSOledTrackpadDeck(
                                     }
                                     activeChanges.forEach { it.consume() }
                                 } else if (activeChanges.size == 2) {
-                                    // 2-Finger Smooth Scroll
-                                    val change = activeChanges.first()
-                                    val delta = change.position - prevPos
-                                    prevPos = change.position
+                                    // 2-Finger Smooth Natural Scroll (centroid delta for ultra-smooth scrolling)
+                                    val delta = primaryChange.position - prevPos
+                                    prevPos = primaryChange.position
                                     val dist = hypot(delta.x, delta.y)
                                     totalDistance += dist
-                                    if (abs(delta.x) > 0.4f || abs(delta.y) > 0.4f) {
+                                    if (abs(delta.x) > 0.35f || abs(delta.y) > 0.35f) {
                                         ensureRemoteBootAndSendInput(
                                             "type" to "scroll",
-                                            "dx" to (-delta.x * 1.8f).toDouble(),
-                                            "dy" to (-delta.y * 1.8f).toDouble()
+                                            "dx" to (-delta.x * 2.1f).toDouble(),
+                                            "dy" to (-delta.y * 2.1f).toDouble()
                                         )
                                     }
                                     activeChanges.forEach { it.consume() }
                                 } else if (activeChanges.size == 1) {
-                                    val change = activeChanges.first()
-                                    val delta = change.position - prevPos
-                                    prevPos = change.position
-                                    lastTouchPoint = change.position
+                                    val delta = primaryChange.position - prevPos
+                                    prevPos = primaryChange.position
+                                    lastTouchPoint = primaryChange.position
                                     val dist = hypot(delta.x, delta.y)
                                     totalDistance += dist
+
+                                    // Engage double-tap-and-drag once user starts moving on the 2nd touch
+                                    if (withinTapDragWindow && !engagedTapDrag && !isLeftDragLocked && maxPointers == 1 && totalDistance > 5f) {
+                                        engagedTapDrag = true
+                                        isDoubleTapDragging = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        ensureRemoteBootAndSendInput("type" to "down")
+                                    }
 
                                     // Edge Horizon Glow detection + Haptic Snap Tick
                                     val padW = size.width.toFloat().coerceAtLeast(1f)
                                     val padH = size.height.toFloat().coerceAtLeast(1f)
                                     val edgeMargin = 26f
                                     val newEdge = when {
-                                        change.position.x <= edgeMargin -> "left"
-                                        change.position.x >= padW - edgeMargin -> "right"
-                                        change.position.y <= edgeMargin -> "top"
-                                        change.position.y >= padH - 16f && delta.y > 4f -> "bottom"
+                                        primaryChange.position.x <= edgeMargin -> "left"
+                                        primaryChange.position.x >= padW - edgeMargin -> "right"
+                                        primaryChange.position.y <= edgeMargin -> "top"
+                                        primaryChange.position.y >= padH - 16f && delta.y > 4f -> "bottom"
                                         else -> ""
                                     }
                                     if (newEdge != lastEdge) {
@@ -1303,34 +1343,59 @@ private fun OmniOSOledTrackpadDeck(
                                     }
 
                                     // Universal Edge-Cross: sliding firmly past bottom edge minimizes deck to floating bar
-                                    if (newEdge == "bottom" && totalDistance > 120f && delta.y > 14f) {
+                                    if (!engagedTapDrag && !isLeftDragLocked && newEdge == "bottom" && totalDistance > 120f && delta.y > 14f) {
                                         activeEdgeGlow = ""
                                         lastTouchPoint = null
-                                        change.consume()
+                                        primaryChange.consume()
                                         onUniversalEdgeCrossMinimize()
                                         return@awaitEachGesture
                                     }
 
-                                    if (dist > 0.15f) {
-                                        val accel = (1.2f + (dist * 0.05f)).coerceAtMost(3.4f) * speedMult
+                                    if (dist > 0.12f) {
+                                        // Precision ballistic acceleration: fine micro-control at slow speed, rapid glide on flicks
+                                        val ballistic = when {
+                                            dist < 1.8f -> 0.88f
+                                            dist < 6f -> 1.05f + (dist - 1.8f) * 0.14f
+                                            else -> (1.64f + (dist - 6f) * 0.085f).coerceAtMost(3.6f)
+                                        }
+                                        val accel = ballistic * speedMult
                                         ensureRemoteBootAndSendInput(
                                             "type" to "move",
                                             "dx" to (delta.x * accel).toDouble(),
-                                            "dy" to (delta.y * accel).toDouble()
+                                            "dy" to (delta.y * accel).toDouble(),
+                                            "scaled" to true
                                         )
                                     }
-                                    change.consume()
+                                    primaryChange.consume()
                                 }
                             } while (event.changes.any { it.pressed })
 
                             lastTouchPoint = null
                             activeEdgeGlow = ""
-                            val elapsed = System.currentTimeMillis() - downTime
-                            if (totalDistance < 16f && elapsed < 260L && !threeFingerTriggered) {
-                                if (maxPointers >= 2) {
-                                    ensureRemoteBootAndSendInput("type" to "right_click")
+
+                            if (engagedTapDrag) {
+                                isDoubleTapDragging = false
+                                lastSingleTapUpTime = 0L
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                ensureRemoteBootAndSendInput("type" to "up")
+                            } else {
+                                val elapsed = System.currentTimeMillis() - downTime
+                                if (maxPointers >= 3 && totalDistance < 28f && elapsed < 340L && !threeFingerTriggered) {
+                                    lastSingleTapUpTime = 0L
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    ensureRemoteBootAndSendInput("type" to "toggle_host_fullscreen")
+                                } else if (totalDistance < 18f && elapsed < 270L && !threeFingerTriggered) {
+                                    if (maxPointers == 2) {
+                                        lastSingleTapUpTime = 0L
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        ensureRemoteBootAndSendInput("type" to "right_click")
+                                    } else {
+                                        lastSingleTapUpTime = System.currentTimeMillis()
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        ensureRemoteBootAndSendInput("type" to "click")
+                                    }
                                 } else {
-                                    ensureRemoteBootAndSendInput("type" to "click")
+                                    lastSingleTapUpTime = 0L
                                 }
                             }
                         }
@@ -1597,20 +1662,23 @@ private fun OmniOSPhysicalKeyboardDeck(
     var isShiftActive by remember { mutableStateOf(false) }
     var isCapsLocked by remember { mutableStateOf(false) }
     var isCtrlActive by remember { mutableStateOf(false) }
+    var isAltActive by remember { mutableStateOf(false) }
 
     val effectiveUpper = isShiftActive xor isCapsLocked
 
     val row0 = remember {
         listOf(
-            PhysicalKeySpec("Esc", weight = 1.1f, specialKey = "ESCAPE"),
-            PhysicalKeySpec("Tab", weight = 1.1f, specialKey = "TAB"),
-            PhysicalKeySpec("Home", weight = 1.1f, specialKey = "HOME"),
-            PhysicalKeySpec("End", weight = 1.1f, specialKey = "END"),
-            PhysicalKeySpec("PgUp", weight = 1.1f, specialKey = "PAGE_UP"),
-            PhysicalKeySpec("PgDn", weight = 1.1f, specialKey = "PAGE_DOWN"),
-            PhysicalKeySpec("Launcher", weight = 1.35f, specialKey = "DEX_LAUNCHER", isAccent = true),
-            PhysicalKeySpec("Gboard", weight = 1.35f, specialKey = "GBOARD_SUMMON", isAccent = true),
-            PhysicalKeySpec("Del", weight = 1.1f, specialKey = "DELETE")
+            PhysicalKeySpec("Esc", weight = 1.05f, specialKey = "ESCAPE"),
+            PhysicalKeySpec("Tab", weight = 1.0f, specialKey = "TAB"),
+            PhysicalKeySpec("F4", weight = 0.95f, specialKey = "F4"),
+            PhysicalKeySpec("F11", weight = 1.05f, specialKey = "F11", isAccent = true),
+            PhysicalKeySpec("Home", weight = 1.05f, specialKey = "HOME"),
+            PhysicalKeySpec("End", weight = 0.95f, specialKey = "END"),
+            PhysicalKeySpec("PgUp", weight = 1.05f, specialKey = "PAGE_UP"),
+            PhysicalKeySpec("PgDn", weight = 1.05f, specialKey = "PAGE_DOWN"),
+            PhysicalKeySpec("Apps", weight = 1.15f, specialKey = "DEX_LAUNCHER", isAccent = true),
+            PhysicalKeySpec("Gboard", weight = 1.25f, specialKey = "GBOARD_SUMMON", isAccent = true),
+            PhysicalKeySpec("Del", weight = 1.0f, specialKey = "DELETE")
         )
     }
 
@@ -1715,7 +1783,10 @@ private fun OmniOSPhysicalKeyboardDeck(
                 isCtrlActive = !isCtrlActive
                 return
             }
-            "ALT" -> return
+            "ALT" -> {
+                isAltActive = !isAltActive
+                return
+            }
             "GBOARD_SUMMON" -> {
                 onSummonGboard()
                 return
@@ -1725,13 +1796,47 @@ private fun OmniOSPhysicalKeyboardDeck(
                 return
             }
             "SPACE" -> {
-                ensureRemoteBootAndSendInput("type" to "key", "text" to " ", "key" to "")
+                ensureRemoteBootAndSendInput(
+                    "type" to "key",
+                    "text" to " ",
+                    "key" to "",
+                    "ctrl" to isCtrlActive,
+                    "alt" to isAltActive,
+                    "shift" to isShiftActive
+                )
+                isCtrlActive = false
+                isAltActive = false
+                isShiftActive = false
             }
             "UP", "DOWN", "LEFT", "RIGHT" -> {
-                ensureRemoteBootAndSendInput("type" to "dpad", "key" to spec.specialKey)
+                if (isCtrlActive || isAltActive || isShiftActive) {
+                    ensureRemoteBootAndSendInput(
+                        "type" to "key",
+                        "text" to "",
+                        "key" to spec.specialKey,
+                        "ctrl" to isCtrlActive,
+                        "alt" to isAltActive,
+                        "shift" to isShiftActive
+                    )
+                    isCtrlActive = false
+                    isAltActive = false
+                    isShiftActive = false
+                } else {
+                    ensureRemoteBootAndSendInput("type" to "dpad", "key" to spec.specialKey)
+                }
             }
-            "BACKSPACE", "ENTER", "ESCAPE", "TAB", "DELETE", "HOME", "END", "PAGE_UP", "PAGE_DOWN" -> {
-                ensureRemoteBootAndSendInput("type" to "key", "text" to "", "key" to spec.specialKey)
+            "BACKSPACE", "ENTER", "ESCAPE", "TAB", "DELETE", "HOME", "END", "PAGE_UP", "PAGE_DOWN", "F4", "F11" -> {
+                ensureRemoteBootAndSendInput(
+                    "type" to "key",
+                    "text" to "",
+                    "key" to spec.specialKey,
+                    "ctrl" to isCtrlActive,
+                    "alt" to isAltActive,
+                    "shift" to isShiftActive
+                )
+                isCtrlActive = false
+                isAltActive = false
+                isShiftActive = false
             }
             else -> {
                 val outText = if (spec.label.length == 1 && spec.label[0].isLetter()) {
@@ -1743,10 +1848,13 @@ private fun OmniOSPhysicalKeyboardDeck(
                     "type" to "key",
                     "text" to outText,
                     "key" to "",
-                    "ctrl" to isCtrlActive
+                    "ctrl" to isCtrlActive,
+                    "alt" to isAltActive,
+                    "shift" to isShiftActive
                 )
                 if (isShiftActive) isShiftActive = false
                 if (isCtrlActive) isCtrlActive = false
+                if (isAltActive) isAltActive = false
             }
         }
     }
@@ -1759,12 +1867,57 @@ private fun OmniOSPhysicalKeyboardDeck(
             .padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        // 1-Tap Desktop Shortcut Bar (Real Ctrl/Alt/F11 Shortcuts)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val quickShortcuts = listOf(
+                Triple("Ctrl+C", "c", "ctrl"),
+                Triple("Ctrl+V", "v", "ctrl"),
+                Triple("Ctrl+Z", "z", "ctrl"),
+                Triple("Ctrl+L", "l", "ctrl"),
+                Triple("Alt+Tab", "TAB", "alt"),
+                Triple("FullScr", "F11", "fn")
+            )
+            quickShortcuts.forEach { (label, code, kind) ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (kind == "fn") OledAccentCyan.copy(alpha = 0.16f) else OledKeycapSpecialBg)
+                        .border(1.dp, if (kind == "fn") OledAccentCyan.copy(alpha = 0.48f) else OledKeycapBorder, RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+                            when (kind) {
+                                "ctrl" -> ensureRemoteBootAndSendInput("type" to "key", "text" to code, "key" to "", "ctrl" to true)
+                                "alt" -> ensureRemoteBootAndSendInput("type" to "key", "text" to "", "key" to code, "alt" to true)
+                                else -> ensureRemoteBootAndSendInput("type" to "toggle_host_fullscreen")
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (kind == "fn") OledAccentCyan else Color(0xFFCBD5E1),
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         if (showMouseStrip) {
             // Quick Mouse & Scrollbar strip when in Fullscreen Keyboard Mode on Mobile
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp),
+                    .height(34.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
@@ -1823,7 +1976,8 @@ private fun OmniOSPhysicalKeyboardDeck(
                 for (spec in rowSpecs) {
                     val isModifierActive = (spec.specialKey == "SHIFT" && isShiftActive) ||
                         (spec.specialKey == "CAPS" && isCapsLocked) ||
-                        (spec.specialKey == "CTRL" && isCtrlActive)
+                        (spec.specialKey == "CTRL" && isCtrlActive) ||
+                        (spec.specialKey == "ALT" && isAltActive)
 
                     val displayLabel = when {
                         spec.specialKey != null -> spec.label

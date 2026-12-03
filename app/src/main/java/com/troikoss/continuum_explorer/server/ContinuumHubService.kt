@@ -30,7 +30,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.core.app.NotificationCompat
+import com.troikoss.continuum_explorer.R
 import com.troikoss.continuum_explorer.managers.SettingsManager
+import com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore
+import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
 import com.troikoss.continuum_explorer.ui.activities.MainActivity
 import java.io.ByteArrayOutputStream
 
@@ -575,10 +578,14 @@ class ContinuumHubService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Hosting",
+                "OmniOS & Continuum Hosting",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Runs FTP Hosting, HTTP Hosting, SyncPlay & OmniOS Casting"
+                description = "Live status and quick controls for OmniOS Desktop Casting, Touchpad, and File Hosting"
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
@@ -588,6 +595,9 @@ class ContinuumHubService : Service() {
     private fun buildNotification(): Notification {
         val st = ServerManager.state.value
         val isOmniOSActive = st.activeHostingMode == ActiveHostingMode.CASTING || st.casting.isRunning
+        val sessionWhen = st.hubStartedAtMillis.takeIf { it > 0L }
+            ?: startTimeMillis.takeIf { it > 0L }
+            ?: System.currentTimeMillis()
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -635,24 +645,101 @@ class ContinuumHubService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
 
+            val adminCfg = OmniOSAdminConfigStore.settings.value
+            val isDisplayConnected = OmniOSStateEngine.remoteDisplayConnected.value || st.casting.activeConnections > 0
+            val isBooted = OmniOSStateEngine.isRemoteBootActivated.value
+            val clientCount = st.casting.activeConnections.coerceAtLeast(if (isDisplayConnected) 1 else 0)
+            val openWindowCount = OmniOSStateEngine.openWindowsFlow.value.count { !it.isMinimized }
+
+            val castModeLabel = when (adminCfg.activeCastMethod.lowercase()) {
+                "wireless" -> "Wireless Display"
+                "wired" -> "Wired HDMI / USB-C"
+                "receiver" -> "LAN Receiver"
+                "builtin" -> "Built-in Preview"
+                else -> "Web Cast"
+            }
+            val themeLabel = when (adminCfg.theme.lowercase()) {
+                "macos" -> "macOS"
+                "windows" -> "Windows 11"
+                "linux" -> "Linux GNOME"
+                else -> "Samsung DeX"
+            }
+            val audioLabel = when (adminCfg.audioRoute.lowercase()) {
+                "host" -> "Host Phone Audio"
+                "both" -> "Dual Sync Audio"
+                else -> "Display Audio"
+            }
+            val endpoint = "${st.ipAddress}:${st.casting.port}"
+            val windowSummary = if (openWindowCount == 1) "1 active window" else "$openWindowCount active windows"
+
+            val subText: String
+            val title: String
+            val accentColor: Int
+            val statusLine: String
+            when {
+                isDisplayConnected && isBooted -> {
+                    subText = "OmniOS • Live"
+                    title = "OmniOS Live · $castModeLabel"
+                    accentColor = 0xFF10B981.toInt()
+                    statusLine = "Display: Connected ($clientCount ${if (clientCount == 1) "client" else "clients"}) • $windowSummary"
+                }
+                isDisplayConnected -> {
+                    subText = "OmniOS • Standby"
+                    title = "OmniOS Connected · Touch to Wake"
+                    accentColor = 0xFF0EA5E9.toInt()
+                    statusLine = "Display: Awaiting touchpad wake ($clientCount ${if (clientCount == 1) "client" else "clients"})"
+                }
+                else -> {
+                    subText = "OmniOS • Ready"
+                    title = "OmniOS Ready · $endpoint"
+                    accentColor = 0xFF0284C7.toInt()
+                    statusLine = "Display: Waiting for receiver on http://$endpoint"
+                }
+            }
+
+            val compactText = "$endpoint • $themeLabel • $windowSummary"
+            val expandedText = buildString {
+                append(statusLine)
+                append("\n")
+                append("Endpoint: http://$endpoint • $themeLabel")
+                append("\n")
+                append("Audio: $audioLabel • Touchpad: Ready")
+            }
+
             return NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("OmniOS Desktop Active (${st.ipAddress}:${st.casting.port})")
-                .setContentText("Tap Touchpad & Controls for trackpad, keyboard, scroll & D-Pad")
-                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+                .setSmallIcon(R.drawable.ic_notif_omnios)
+                .setColor(accentColor)
+                .setSubText(subText)
+                .setContentTitle(title)
+                .setContentText(compactText)
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(title)
+                        .bigText(expandedText)
+                        .setSummaryText(castModeLabel)
+                )
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(pendingOpen)
                 .setOngoing(true)
-                .addAction(android.R.drawable.ic_menu_compass, "Touchpad & Controls", pendingTouchpad)
-                .addAction(android.R.drawable.ic_menu_view, "Floating PiP", pendingPip)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", pendingStop)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setWhen(sessionWhen)
+                .addAction(R.drawable.ic_notif_touchpad, "Touchpad", pendingTouchpad)
+                .addAction(R.drawable.ic_notif_pip, "PiP Bar", pendingPip)
+                .addAction(R.drawable.ic_notif_stop, "Stop", pendingStop)
                 .build()
         }
 
         val activeProtocols = buildList {
             when (st.activeHostingMode) {
-                ActiveHostingMode.CASTING -> if (st.casting.isRunning) add("OmniOS Casting :${st.casting.port}")
-                ActiveHostingMode.HTTP -> if (st.http.isRunning) add("HTTP Hosting :${st.http.port}")
+                ActiveHostingMode.CASTING -> if (st.casting.isRunning) add("OmniOS :${st.casting.port}")
+                ActiveHostingMode.HTTP -> if (st.http.isRunning) add("HTTP :${st.http.port}")
                 ActiveHostingMode.FTP -> {
-                    if (st.ftp.isRunning) add("FTP Hosting :${st.ftp.port}")
+                    if (st.ftp.isRunning) add("FTP :${st.ftp.port}")
                     if (st.isSyncPlayCompanionActive && st.http.isRunning) add("SyncPlay :${st.http.port}")
                 }
                 ActiveHostingMode.NONE -> Unit
@@ -660,13 +747,31 @@ class ContinuumHubService : Service() {
             if (isScreenCasting) add("Screencast")
         }.joinToString(" • ").ifEmpty { "Ready" }
 
+        val activeClients = clientSessions.size
+        val expandedHosting = "$activeProtocols\nHost IP: ${st.ipAddress} • Active sessions: $activeClients"
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Hosting Active (${st.ipAddress})")
+            .setSmallIcon(R.drawable.ic_notif_omnios)
+            .setColor(0xFF0EA5E9.toInt())
+            .setSubText("Continuum Hub")
+            .setContentTitle("Hosting Active · ${st.ipAddress}")
             .setContentText(activeProtocols)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle("Hosting Active · ${st.ipAddress}")
+                    .bigText(expandedHosting)
+            )
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(pendingOpen)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop Hosting", pendingStop)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setWhen(sessionWhen)
+            .addAction(R.drawable.ic_notif_stop, "Stop Hosting", pendingStop)
             .build()
     }
 }

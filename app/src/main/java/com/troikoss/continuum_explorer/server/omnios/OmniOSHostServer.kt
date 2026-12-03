@@ -755,25 +755,45 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         return@get
                     }
                     val targetUrl = call.request.queryParameters["url"]?.trim().orEmpty()
+                    val readerMode = call.request.queryParameters["reader"] == "1"
                     try {
-                        val (html, _) = OmniOSDocumentPreviewEngine.fetchProxiedWebPage(targetUrl)
+                        val (html, _) = OmniOSDocumentPreviewEngine.fetchProxiedWebPage(targetUrl, readerMode)
                         call.respondText(html, ContentType.Text.Html)
                     } catch (e: Exception) {
+                        val safeUrl = targetUrl
+                            .replace("&", "&amp;")
+                            .replace("<", "&lt;")
+                            .replace(">", "&gt;")
+                            .replace("\"", "&quot;")
+                        val safeErr = (e.message ?: "Connection timed out or refused")
+                            .replace("&", "&amp;")
+                            .replace("<", "&lt;")
+                            .replace(">", "&gt;")
                         val fallbackHtml = """
                             <!DOCTYPE html>
                             <html>
-                            <head><meta charset="utf-8"><style>
-                              body { font-family: system-ui, sans-serif; background:#0d1322; color:#f1f5f9; padding:32px; }
-                              .card { background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12); border-radius:14px; padding:24px; max-width:640px; margin:24px auto; }
-                              h2 { margin-top:0; color:#60a5fa; }
-                              code { color:#93c5fd; word-break:break-all; }
+                            <head><meta charset="utf-8"><title>Connection Issue</title><style>
+                              body { font-family: system-ui, -apple-system, sans-serif; background:#0b1120; color:#f1f5f9; padding:32px; margin:0; }
+                              .card { background:rgba(15,23,42,0.92); border:1px solid rgba(255,255,255,0.12); border-radius:16px; padding:26px; max-width:600px; margin:28px auto; box-shadow:0 20px 50px rgba(0,0,0,0.5); }
+                              h2 { margin:0 0 10px; color:#38bdf8; font-size:19px; }
+                              p { color:#cbd5e1; font-size:13.5px; line-height:1.55; }
+                              code { color:#93c5fd; word-break:break-all; background:rgba(0,0,0,0.35); padding:2px 6px; border-radius:6px; }
+                              .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:18px; }
+                              button { padding:8px 14px; border-radius:9px; border:1px solid rgba(56,189,248,0.4); background:rgba(56,189,248,0.18); color:#e2e8f0; font-size:12.5px; font-weight:600; cursor:pointer; }
+                              button:hover { background:rgba(56,189,248,0.35); color:#fff; }
+                              .reader { border-color:rgba(245,158,11,0.45); background:rgba(245,158,11,0.18); color:#fcd34d; }
+                              .host { border-color:rgba(16,185,129,0.45); background:rgba(16,185,129,0.2); color:#6ee7b7; }
                             </style></head>
                             <body>
                               <div class="card">
-                                <h2>Unable to load in embedded frame</h2>
-                                <p>Target URL: <code>${targetUrl}</code></p>
-                                <p>Error: ${e.message ?: "Connection refused"}</p>
-                                <p>Use the <b>Open on Device Browser</b> button in the toolbar to view this site on the host device's default browser.</p>
+                                <h2>Unable to load page in OmniOS Browser</h2>
+                                <p>Target: <code>$safeUrl</code></p>
+                                <p>Reason: $safeErr</p>
+                                <div class="actions">
+                                  <button onclick="window.parent.postMessage({type:'omnios_browser_navigate',url:${JSONObject.quote(targetUrl)},readerMode:false},'*')">Retry</button>
+                                  <button class="reader" onclick="window.parent.postMessage({type:'omnios_browser_navigate',url:${JSONObject.quote(targetUrl)},readerMode:true},'*')">Try Reader View</button>
+                                  <button class="host" onclick="window.parent.postMessage({type:'omnios_browser_open_host',url:${JSONObject.quote(targetUrl)}},'*')">Open on Host Browser ↗</button>
+                                </div>
                               </div>
                             </body>
                             </html>
@@ -1134,7 +1154,147 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         activeSessions.remove(sessionId)
                         record.outbox.close()
                         record.writerJob?.cancel()
+                        if (activeSessions.isEmpty() && OmniOSDisplayProjectionManager.activeProjectedDisplayId.value == null) {
+                            OmniOSStateEngine.notifyRemoteDisplayDisconnected()
+                        }
                     }
+                }
+
+                // --- 8. ANDROID HOST BACKGROUND LIVE FRAME STREAM ENGINE (ZERO-IFRAME WEB, MINI-APPS & FULL-SCREEN PDF) ---
+                post("/api/omnios/live/open") {
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val sid = body.optString("sessionId", "").ifBlank { null }
+                        val mode = body.optString("mode", "web")
+                        val target = body.optString("url", body.optString("path", ""))
+                        val width = body.optInt("width", 1280)
+                        val height = body.optInt("height", 720)
+                        if (mode == "pdf" && target.isNotBlank()) {
+                            val pdfFile = File(target)
+                            if (!OmniOSAdminConfigStore.isFilePermittedForCasting(pdfFile)) {
+                                call.respond(HttpStatusCode.Forbidden, """{"error":"PDF outside shared scope"}""")
+                                return@post
+                            }
+                        }
+                        val status = OmniOSHostFrameStreamEngine.openOrUpdateSession(
+                            context = appContext,
+                            requestedSessionId = sid,
+                            mode = mode,
+                            urlOrPath = target,
+                            width = width,
+                            height = height
+                        )
+                        call.respondText(status.toJson().toString(), ContentType.Application.Json)
+                    } catch (e: Exception) {
+                        call.respond(HttpStatusCode.BadRequest, """{"error":${JSONObject.quote(e.message ?: "open failed")}}""")
+                    }
+                }
+
+                post("/api/omnios/live/navigate") {
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val sid = body.optString("sessionId", "")
+                        val url = body.optString("url", "")
+                        val status = OmniOSHostFrameStreamEngine.navigate(sid, url)
+                        if (status == null) {
+                            call.respond(HttpStatusCode.NotFound, """{"error":"session not found"}""")
+                        } else {
+                            call.respondText(status.toJson().toString(), ContentType.Application.Json)
+                        }
+                    } catch (e: Exception) {
+                        call.respond(HttpStatusCode.BadRequest, """{"error":${JSONObject.quote(e.message ?: "navigate failed")}}""")
+                    }
+                }
+
+                post("/api/omnios/live/action") {
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val sid = body.optString("sessionId", "")
+                        val action = body.optString("action", "")
+                        val status = OmniOSHostFrameStreamEngine.performAction(sid, action, body)
+                        if (status == null) {
+                            call.respond(HttpStatusCode.NotFound, """{"error":"session not found"}""")
+                        } else {
+                            call.respondText(status.toJson().toString(), ContentType.Application.Json)
+                        }
+                    } catch (e: Exception) {
+                        call.respond(HttpStatusCode.BadRequest, """{"error":${JSONObject.quote(e.message ?: "action failed")}}""")
+                    }
+                }
+
+                post("/api/omnios/live/input") {
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val sid = body.optString("sessionId", "")
+                        val ok = OmniOSHostFrameStreamEngine.dispatchInput(sid, body)
+                        if (!ok) {
+                            call.respond(HttpStatusCode.NotFound, """{"ok":false}""")
+                        } else {
+                            call.respondText("""{"ok":true}""", ContentType.Application.Json)
+                        }
+                    } catch (e: Exception) {
+                        call.respond(HttpStatusCode.BadRequest, """{"ok":false,"error":${JSONObject.quote(e.message ?: "input failed")}}""")
+                    }
+                }
+
+                get("/api/omnios/live/status") {
+                    val sid = call.request.queryParameters["sessionId"].orEmpty()
+                    val status = OmniOSHostFrameStreamEngine.getStatus(sid)
+                    if (status == null) {
+                        call.respond(HttpStatusCode.NotFound, """{"error":"session not found"}""")
+                    } else {
+                        call.respondText(status.toJson().toString(), ContentType.Application.Json)
+                    }
+                }
+
+                get("/api/omnios/live/frame") {
+                    val sid = call.request.queryParameters["sessionId"].orEmpty()
+                    val frame = OmniOSHostFrameStreamEngine.getLatestFrame(sid)
+                    if (frame == null) {
+                        call.respond(HttpStatusCode.NoContent)
+                    } else {
+                        call.response.header(HttpHeaders.CacheControl, "no-store, no-cache, must-revalidate")
+                        call.respondBytes(frame, ContentType.Image.JPEG)
+                    }
+                }
+
+                get("/api/omnios/live/stream") {
+                    val sid = call.request.queryParameters["sessionId"].orEmpty()
+                    if (OmniOSHostFrameStreamEngine.getStatus(sid) == null) {
+                        call.respond(HttpStatusCode.NotFound, "Live session not found")
+                        return@get
+                    }
+                    call.response.header(HttpHeaders.CacheControl, "no-store, no-cache, must-revalidate")
+                    call.response.header("Pragma", "no-cache")
+                    try {
+                        call.respondOutputStream(ContentType.parse("multipart/x-mixed-replace; boundary=omniosframe")) {
+                            var lastSeq = -1L
+                            while (isRunning) {
+                                val st = OmniOSHostFrameStreamEngine.getStatus(sid) ?: break
+                                val jpeg = OmniOSHostFrameStreamEngine.getLatestFrame(sid)
+                                if (jpeg != null && (st.frameSeq != lastSeq || lastSeq == -1L)) {
+                                    lastSeq = st.frameSeq
+                                    val header = "--omniosframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.size}\r\n\r\n"
+                                    write(header.toByteArray(Charsets.US_ASCII))
+                                    write(jpeg)
+                                    write("\r\n".toByteArray(Charsets.US_ASCII))
+                                    flush()
+                                }
+                                Thread.sleep(75L)
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Client closed live stream cleanly
+                    }
+                }
+
+                post("/api/omnios/live/close") {
+                    val body = try { JSONObject(call.receiveText().ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    val sid = body.optString("sessionId", call.request.queryParameters["sessionId"].orEmpty())
+                    if (sid.isNotBlank()) {
+                        OmniOSHostFrameStreamEngine.closeSession(sid)
+                    }
+                    call.respondText("""{"ok":true}""", ContentType.Application.Json)
                 }
             }
         }
@@ -1147,10 +1307,12 @@ object OmniOSHostServer : OmniOSCastingBridge {
     }
 
     override suspend fun stop(graceful: Boolean) {
+        OmniOSHostFrameStreamEngine.closeAllSessions()
         OmniOSDiscoveryManager.unregisterHostService()
         OmniOSDisplayProjectionManager.stopWiredProjection()
         OmniOSStateEngine.setTouchpadFullScreenVisible(false)
         OmniOSStateEngine.setFloatingPipBubbleVisible(false)
+        OmniOSStateEngine.notifyRemoteDisplayDisconnected()
         metricsJob?.cancel()
         metricsJob = null
         val current = engine

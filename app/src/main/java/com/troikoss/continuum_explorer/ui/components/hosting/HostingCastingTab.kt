@@ -98,6 +98,7 @@ import com.troikoss.continuum_explorer.server.omnios.OmniOSDisplayProjectionMana
 import com.troikoss.continuum_explorer.server.omnios.OmniOSPairingManager
 import com.troikoss.continuum_explorer.server.omnios.OmniOSQrRole
 import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
+import com.troikoss.continuum_explorer.server.omnios.OmniOSWirelessAdbDesktopManager
 import com.troikoss.continuum_explorer.server.omnios.OutboundInviteState
 import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
 import com.troikoss.continuum_explorer.ui.theme.scaled
@@ -269,15 +270,46 @@ fun HostingCastingTab(
                     val openWindows by OmniOSStateEngine.openWindowsFlow.collectAsState()
                     val activeWorkspace by OmniOSStateEngine.activeWorkspaceFlow.collectAsState()
                     val isBootActivated by OmniOSStateEngine.isRemoteBootActivated.collectAsState()
+                    val remoteDisplayConnected by OmniOSStateEngine.remoteDisplayConnected.collectAsState()
                     val activeCastMethod = adminSettings.activeCastMethod
                     var castPortDraft by remember(savedCastPort) { mutableStateOf(savedCastPort.toString()) }
                     var castAdvancedExpanded by remember { mutableStateOf(false) }
+                    var showWirelessAdbDialog by remember { mutableStateOf(false) }
+
+                    val isCastDisplayReady = isCastingRunning && (remoteDisplayConnected || projectedDisplayId != null)
+                    val openTouchpadIfReady: () -> Unit = {
+                        when {
+                            !isCastingRunning -> {
+                                Toast.makeText(context, "Choose and start a Casting Method first", Toast.LENGTH_SHORT).show()
+                            }
+                            !isCastDisplayReady -> {
+                                Toast.makeText(context, "Connect receiver or external display first", Toast.LENGTH_SHORT).show()
+                            }
+                            else -> {
+                                OmniOSStateEngine.setTouchpadFullScreenVisible(true)
+                            }
+                        }
+                    }
+
+                    if (showWirelessAdbDialog) {
+                        WirelessAdbDesktopDialog(
+                            localIp = deviceIp,
+                            castPort = castPort,
+                            isCastingRunning = isCastingRunning,
+                            onCopyCommand = { cmd, label ->
+                                clipboard.setText(AnnotatedString(cmd))
+                                Toast.makeText(context, "Copied $label", Toast.LENGTH_SHORT).show()
+                            },
+                            onDismiss = { showWirelessAdbDialog = false }
+                        )
+                    }
 
                     // PIXEL HARDWARE DECK: INTERACTIVE 16:9 MINI-MONITOR PREVIEW CARD
                     val statusHaloColor = when {
                         isCastingRunning && isBootActivated -> Color(0xFF22C55E) // Emerald = 60fps live
-                        isCastingRunning -> Color(0xFFF59E0B) // Amber = waiting for first touchpad wake
-                        else -> Color(0xFF38BDF8) // Cyan = ready
+                        isCastDisplayReady -> Color(0xFFF59E0B) // Amber = display connected, touch to boot
+                        isCastingRunning -> Color(0xFF38BDF8) // Cyan = waiting for display
+                        else -> Color(0xFF64748B) // Slate = standby
                     }
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -308,13 +340,7 @@ fun HostingCastingTab(
                                             }
                                         )
                                     )
-                                    .clickable {
-                                        if (!isCastingRunning) {
-                                            val parsedPort = castPortDraft.toIntOrNull()?.coerceIn(1024, 65535) ?: castPort
-                                            ServerManager.startCastingServer(context, parsedPort)
-                                        }
-                                        OmniOSStateEngine.setTouchpadFullScreenVisible(true)
-                                    }
+                                    .clickable { openTouchpadIfReady() }
                             ) {
                                 // Live Miniature OmniOS Desktop Canvas (Dynamic Island + Open Window Outlines + Dock)
                                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -397,7 +423,8 @@ fun HostingCastingTab(
                                             Text(
                                                 text = when {
                                                     isCastingRunning && isBootActivated -> "60fps Live"
-                                                    isCastingRunning -> "Touch to Wake"
+                                                    isCastDisplayReady -> "Touch to Boot"
+                                                    isCastingRunning -> "Waiting Display"
                                                     else -> "Standby"
                                                 },
                                                 color = Color.White,
@@ -428,16 +455,10 @@ fun HostingCastingTab(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = {
-                                        if (!isCastingRunning) {
-                                            val parsedPort = castPortDraft.toIntOrNull()?.coerceIn(1024, 65535) ?: castPort
-                                            ServerManager.startCastingServer(context, parsedPort)
-                                        }
-                                        OmniOSStateEngine.setTouchpadFullScreenVisible(true)
-                                    },
+                                    onClick = { openTouchpadIfReady() },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF38BDF8),
-                                        contentColor = Color(0xFF020617)
+                                        containerColor = if (isCastDisplayReady) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                                        contentColor = if (isCastDisplayReady) Color(0xFF020617) else Color(0xFF94A3B8)
                                     ),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -451,11 +472,11 @@ fun HostingCastingTab(
                                 FilledTonalButton(
                                     onClick = {
                                         if (!isCastingRunning) {
-                                            val parsedPort = castPortDraft.toIntOrNull()?.coerceIn(1024, 65535) ?: castPort
-                                            ServerManager.startCastingServer(context, parsedPort)
+                                            Toast.makeText(context, "Start a Casting Method first", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            OmniOSStateEngine.openAppWindow("host_connect")
+                                            Toast.makeText(context, "Opened Host Connect on OmniOS", Toast.LENGTH_SHORT).show()
                                         }
-                                        OmniOSStateEngine.openAppWindow("host_connect")
-                                        Toast.makeText(context, "Opened Host Connect on OmniOS", Toast.LENGTH_SHORT).show()
                                     },
                                     colors = ButtonDefaults.filledTonalButtonColors(
                                         containerColor = Color(0xFF131B2E),
@@ -559,18 +580,16 @@ fun HostingCastingTab(
 
                             // Prominent Full-Width OLED Touchpad & Physical Keyboard Deck Launcher
                             Button(
-                                onClick = {
-                                    if (!isCastingRunning) {
-                                        ServerManager.startCastingServer(context, savedCastPort)
-                                    }
-                                    OmniOSStateEngine.setTouchpadFullScreenVisible(true)
-                                },
+                                onClick = { openTouchpadIfReady() },
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF0A0E17),
-                                    contentColor = Color(0xFF38BDF8)
+                                    containerColor = if (isCastDisplayReady) Color(0xFF0A0E17) else cs.surfaceContainerHighest,
+                                    contentColor = if (isCastDisplayReady) Color(0xFF38BDF8) else cs.onSurfaceVariant
                                 ),
-                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCastDisplayReady) Color(0xFF38BDF8).copy(alpha = 0.55f) else cs.outlineVariant.copy(alpha = 0.3f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(46.dp.scaled(uiScale))
@@ -819,6 +838,7 @@ fun HostingCastingTab(
                                             isPrimary = true,
                                             onClick = {
                                                 if (!isCastingRunning) ServerManager.startCastingServer(context, castPort)
+                                                OmniOSDisplayProjectionManager.armAutoAttachForExternalDisplay(context, castPort)
                                                 OmniOSDisplayProjectionManager.refreshExternalDisplays()
                                                 val wirelessDisp = externalDisplays.firstOrNull()
                                                 if (wirelessDisp != null) {
@@ -827,22 +847,35 @@ fun HostingCastingTab(
                                                     val launched = OmniOSDisplayProjectionManager.openWirelessDisplaySettings(context)
                                                     if (!launched) {
                                                         Toast.makeText(context, "Wireless Display settings unavailable", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        Toast.makeText(context, "Auto-Projection armed for TV connect", Toast.LENGTH_SHORT).show()
                                                     }
                                                 }
                                             },
                                             modifier = Modifier
-                                                .weight(1.3f)
+                                                .weight(1.25f)
                                                 .height(40.dp.scaled(uiScale))
                                                 .testTag("cast_wireless_open_button")
                                         )
 
                                         ResponsiveAdaptiveActionButton(
+                                            icon = Icons.Default.Usb,
+                                            mediumLabel = "ADB DeX",
+                                            largeLabel = "Wireless ADB",
+                                            onClick = { showWirelessAdbDialog = true },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(40.dp.scaled(uiScale))
+                                                .testTag("cast_wireless_adb_desktop_button")
+                                        )
+
+                                        ResponsiveAdaptiveActionButton(
                                             icon = Icons.Default.Refresh,
-                                            mediumLabel = "Refresh",
+                                            mediumLabel = "Scan",
                                             largeLabel = "Refresh",
                                             onClick = { OmniOSDisplayProjectionManager.refreshExternalDisplays() },
                                             modifier = Modifier
-                                                .weight(0.9f)
+                                                .weight(0.8f)
                                                 .height(40.dp.scaled(uiScale))
                                         )
                                     }
@@ -955,11 +988,23 @@ fun HostingCastingTab(
                                         }
 
                                         FilledTonalButton(
-                                            onClick = { showAdbGuideDialog = true },
+                                            onClick = { showWirelessAdbDialog = true },
                                             shape = CircleShape,
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                             modifier = Modifier
                                                 .weight(0.95f)
+                                                .height(38.dp.scaled(uiScale))
+                                                .testTag("cast_wired_wireless_adb_button")
+                                        ) {
+                                            Text("Wireless ADB", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+
+                                        FilledTonalButton(
+                                            onClick = { showAdbGuideDialog = true },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .weight(0.9f)
                                                 .height(38.dp.scaled(uiScale))
                                                 .testTag("cast_adb_guide_button")
                                         ) {
@@ -1387,15 +1432,17 @@ fun HostingCastingTab(
                         }
                     }
 
-                    // CARD 3: SYNCPLAY IN CASTING
-                    SyncPlayControlCard(
-                        syncState = syncState,
-                        livePositionMs = liveSyncPosMs,
-                        syncPlayWebUrl = webCastUrl,
-                        isCastingContext = true,
-                        onPickMediaFile = onPickSyncPlayMedia,
-                        onShowSyncQr = { onShowQr("OmniOS Cast QR", webCastUrl, webCastUrl) }
-                    )
+                    // CARD 3: SYNCPLAY IN CASTING (hidden in Wireless Display mode to avoid browser/QR clutter)
+                    if (activeCastMethod != "wireless") {
+                        SyncPlayControlCard(
+                            syncState = syncState,
+                            livePositionMs = liveSyncPosMs,
+                            syncPlayWebUrl = webCastUrl,
+                            isCastingContext = true,
+                            onPickMediaFile = onPickSyncPlayMedia,
+                            onShowSyncQr = { onShowQr("OmniOS Cast QR", webCastUrl, webCastUrl) }
+                        )
+                    }
                 }
             }
 
@@ -1944,4 +1991,292 @@ private fun AdbSecondScreenGuideDialog(
         }
     )
 }
+
+@Composable
+private fun WirelessAdbDesktopDialog(
+    localIp: String,
+    castPort: Int,
+    isCastingRunning: Boolean,
+    onCopyCommand: (cmd: String, label: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val status by OmniOSWirelessAdbDesktopManager.status.collectAsState()
+
+    var pairPort by remember { mutableStateOf("") }
+    var pairCode by remember { mutableStateOf("") }
+    var connectPort by remember { mutableStateOf("") }
+    var selectedSpec by remember { mutableStateOf(OmniOSWirelessAdbDesktopManager.PRESET_FHD) }
+
+    LaunchedEffect(Unit) {
+        OmniOSWirelessAdbDesktopManager.refreshStatus(context)
+        OmniOSDisplayProjectionManager.refreshExternalDisplays()
+    }
+
+    val generatedCmd = remember(localIp, pairPort, pairCode, connectPort, selectedSpec) {
+        OmniOSWirelessAdbDesktopManager.buildWirelessAdbSetupCommand(
+            context = context,
+            ip = localIp.ifBlank { "127.0.0.1" },
+            pairPort = pairPort.trim(),
+            pairingCode = pairCode.trim(),
+            connectPort = connectPort.trim(),
+            resolutionSpec = selectedSpec
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Wireless ADB Desktop Mode",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Status Chips Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (status.hasWriteSecureSettings) Color(0xFF10B981).copy(alpha = 0.18f) else cs.surfaceContainerHighest,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (status.hasWriteSecureSettings) "ADB Grant OK" else "Grant Needed",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (status.hasWriteSecureSettings) Color(0xFF10B981) else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (status.forceDesktopModeEnabled) cs.primaryContainer else cs.surfaceContainerHighest,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (status.forceDesktopModeEnabled) "Desktop ON" else "Desktop OFF",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (status.forceDesktopModeEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (status.virtualDisplayDetected) Color(0xFF38BDF8).copy(alpha = 0.2f) else cs.surfaceContainerHighest,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (status.virtualDisplayDetected) "Display #${status.virtualDisplayId}" else "No Display",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (status.virtualDisplayDetected) Color(0xFF38BDF8) else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                // System Wireless Debugging & Status Refresh
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (!OmniOSWirelessAdbDesktopManager.openWirelessDebuggingSettings(context)) {
+                                Toast.makeText(context, "Developer Options unavailable", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(38.dp)
+                            .testTag("wadb_open_settings_btn")
+                    ) {
+                        Text("Wireless Debugging", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            OmniOSWirelessAdbDesktopManager.refreshStatus(context)
+                            OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(0.7f)
+                            .height(38.dp)
+                            .testTag("wadb_refresh_btn")
+                    ) {
+                        Text("Refresh", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+
+                // Direct 1-Tap Hidden Desktop + Virtual Display Presets
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            selectedSpec = OmniOSWirelessAdbDesktopManager.PRESET_FHD
+                            val (ok, msg) = OmniOSWirelessAdbDesktopManager.enableHiddenDesktopAndVirtualDisplay(context, selectedSpec)
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            if (ok) OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .testTag("wadb_enable_1080p")
+                    ) {
+                        Text("1080p DeX", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            selectedSpec = OmniOSWirelessAdbDesktopManager.PRESET_HD
+                            val (ok, msg) = OmniOSWirelessAdbDesktopManager.enableHiddenDesktopAndVirtualDisplay(context, selectedSpec)
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            if (ok) OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .testTag("wadb_enable_720p")
+                    ) {
+                        Text("720p DeX", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val (_, msg) = OmniOSWirelessAdbDesktopManager.disableVirtualDesktopDisplay(context)
+                            OmniOSDisplayProjectionManager.stopWiredProjection()
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .height(36.dp)
+                            .testTag("wadb_disable_btn")
+                    ) {
+                        Text("Disable", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+
+                // Cast Virtual Display directly when detected
+                if (status.virtualDisplayDetected && status.virtualDisplayId != null) {
+                    Button(
+                        onClick = {
+                            if (!isCastingRunning) ServerManager.startCastingServer(context, castPort)
+                            OmniOSDisplayProjectionManager.startWiredProjection(context, status.virtualDisplayId!!, castPort)
+                            Toast.makeText(context, "Projecting OmniOS to Display #${status.virtualDisplayId}", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .testTag("wadb_project_virtual_btn")
+                    ) {
+                        Text("Cast to Virtual Display #${status.virtualDisplayId}", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
+
+                // Zero-PC Wireless Debugging Pair / Connect Fields
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextField(
+                        value = pairPort,
+                        onValueChange = { if (it.length <= 5 && it.all { c -> c.isDigit() }) pairPort = it },
+                        label = { Text("Pair Port") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextField(
+                        value = pairCode,
+                        onValueChange = { if (it.length <= 8 && it.all { c -> c.isDigit() }) pairCode = it },
+                        label = { Text("Code") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextField(
+                        value = connectPort,
+                        onValueChange = { if (it.length <= 5 && it.all { c -> c.isDigit() }) connectPort = it },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cs.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = generatedCmd,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = { onCopyCommand(generatedCmd, "Wireless ADB Desktop Command") },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .testTag("wadb_copy_cmd_btn")
+                ) {
+                    Text("Copy Wireless ADB Command", fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                shape = CircleShape
+            ) {
+                Text("Done", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
 

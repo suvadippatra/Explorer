@@ -116,6 +116,13 @@ fun HostingFtpTab(
     onApplyAndRestartFtp: () -> Unit,
     onShowQr: (title: String, content: String, address: String) -> Unit,
     onShowLogs: () -> Unit,
+    portalWebUrl: String = "",
+    isScreenShareRunning: Boolean = false,
+    onStartScreenShare: () -> Unit = {},
+    onStopScreenShare: () -> Unit = {},
+    syncRoomState: com.troikoss.continuum_explorer.server.SyncPlayRoomState = com.troikoss.continuum_explorer.server.SyncPlayRoomState(),
+    liveSyncPosMs: Long = 0L,
+    onSelectSyncPlayMedia: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -189,10 +196,12 @@ fun HostingFtpTab(
                 context = context,
                 isFtpRunning = isFtpRunning,
                 ftpUrl = ftpUrl,
+                portalWebUrl = portalWebUrl,
                 onStartFtp = onStartFtp,
                 onStopFtp = onStopFtp,
                 onReloadFtp = onApplyAndRestartFtp,
                 onShowQr = { onShowQr("FTP Server QR", ftpUrl, ftpUrl) },
+                onShowPortalQr = { onShowQr("FTP Web Portal QR", portalWebUrl, portalWebUrl) },
                 onShowLogs = onShowLogs
             )
 
@@ -213,6 +222,29 @@ fun HostingFtpTab(
             modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            FtpCompanionScreenShareCard(
+                isScreenShareRunning = isScreenShareRunning,
+                portalWebUrl = portalWebUrl,
+                onStartScreenShare = onStartScreenShare,
+                onStopScreenShare = onStopScreenShare,
+                onShowQr = {
+                    val url = if (portalWebUrl.isNotBlank()) "$portalWebUrl/screenshare" else ftpUrl
+                    onShowQr("Screen Share QR", url, url)
+                }
+            )
+
+            SyncPlayControlCard(
+                syncState = syncRoomState,
+                livePositionMs = liveSyncPosMs,
+                syncPlayWebUrl = if (portalWebUrl.isNotBlank()) "$portalWebUrl/syncplay" else ftpUrl,
+                isCastingContext = false,
+                onPickMediaFile = onSelectSyncPlayMedia,
+                onShowSyncQr = {
+                    val url = if (portalWebUrl.isNotBlank()) "$portalWebUrl/syncplay" else ftpUrl
+                    onShowQr("SyncPlay QR", url, url)
+                }
+            )
+
             FtpAdvancedConfigCard(
                 isFtpRunning = isFtpRunning,
                 portInput = portInput,
@@ -264,10 +296,12 @@ private fun FtpServerControlCard(
     context: Context,
     isFtpRunning: Boolean,
     ftpUrl: String,
+    portalWebUrl: String,
     onStartFtp: () -> Unit,
     onStopFtp: () -> Unit,
     onReloadFtp: () -> Unit,
     onShowQr: () -> Unit,
+    onShowPortalQr: () -> Unit,
     onShowLogs: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
@@ -304,7 +338,7 @@ private fun FtpServerControlCard(
                             .background(if (isFtpRunning) Color(0xFF10B981) else cs.outlineVariant)
                     )
                     Text(
-                        text = "FTP Server",
+                        text = "FTP Portal",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = cs.onSurface,
@@ -366,6 +400,41 @@ private fun FtpServerControlCard(
                 )
             }
 
+            if (portalWebUrl.isNotBlank()) {
+                Surface(
+                    onClick = {
+                        copyToClipboard(context, "FTP Web Portal URL", portalWebUrl)
+                        Toast.makeText(context, "Web Portal URL copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("ftp_web_portal_url_pill"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.primaryContainer.copy(alpha = if (isFtpRunning) 0.55f else 0.25f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = portalWebUrl,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            fontWeight = FontWeight.Bold,
+                            color = if (isFtpRunning) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "WEB",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.primary
+                        )
+                    }
+                }
+            }
+
             // Clean Grouped Button Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -387,7 +456,7 @@ private fun FtpServerControlCard(
                 }
 
                 FilledTonalButton(
-                    onClick = onShowQr,
+                    onClick = if (portalWebUrl.isNotBlank() && isFtpRunning) onShowPortalQr else onShowQr,
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
@@ -407,6 +476,85 @@ private fun FtpServerControlCard(
                         .height(36.dp.scaled(uiScale))
                 ) {
                     Text("Activity", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FtpCompanionScreenShareCard(
+    isScreenShareRunning: Boolean,
+    portalWebUrl: String,
+    onStartScreenShare: () -> Unit,
+    onStopScreenShare: () -> Unit,
+    onShowQr: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val uiScale = LocalUiScale.current
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isScreenShareRunning) cs.primary.copy(alpha = 0.4f) else cs.outlineVariant.copy(alpha = 0.25f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isScreenShareRunning) Color(0xFF10B981) else cs.outlineVariant)
+                )
+                Text(
+                    text = "Screen Share",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (portalWebUrl.isNotBlank()) {
+                    FilledTonalButton(
+                        onClick = onShowQr,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp.scaled(uiScale))
+                    ) {
+                        Text("QR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Button(
+                    onClick = if (isScreenShareRunning) onStopScreenShare else onStartScreenShare,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isScreenShareRunning) cs.errorContainer else cs.primary,
+                        contentColor = if (isScreenShareRunning) cs.onErrorContainer else cs.onPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(34.dp.scaled(uiScale))
+                        .testTag("ftp_companion_screen_share_toggle")
+                ) {
+                    Text(
+                        text = if (isScreenShareRunning) "Stop" else "Start",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

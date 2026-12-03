@@ -8,33 +8,35 @@
 window.OmniOS = window.OmniOS || {};
 
 // ============================================================================
-// 1. TWO-STAGE BOOT CONTROLLER (3-Dot Assistant Bounce -> Samsung DeX Sweep)
+// 1. TWO-STAGE BOOT CONTROLLER (Minimal Black Spinner + Connected -> Dot Expand -> "booting DEX")
 // ============================================================================
 OmniOS.BootController = {
     isBuiltInPreview: false,
+    isMiniAppHost: false,
     bootCompleted: false,
     bootAnimating: false,
 
     init() {
         const params = new URLSearchParams(window.location.search);
-        this.isBuiltInPreview = params.get('mode') === 'builtin_screen';
+        const mode = params.get('mode') || '';
+        this.isBuiltInPreview = mode === 'builtin_screen';
+        this.isMiniAppHost = mode === 'miniapp_host';
         const stage = document.getElementById('omnios-boot-stage');
         if (!stage) return;
 
-        if (this.isBuiltInPreview) {
+        if (this.isBuiltInPreview || this.isMiniAppHost) {
             this.bootCompleted = true;
             stage.classList.add('hidden');
             stage.style.display = 'none';
             return;
         }
 
-        // Remove .hidden so CSS !important rules no longer block visibility
         stage.classList.remove('hidden', 'dissolving');
         stage.style.display = 'flex';
 
-        const p3 = document.getElementById('boot-phase-3dots');
+        const pWait = document.getElementById('boot-phase-waiting');
         const pDex = document.getElementById('boot-phase-dex');
-        if (p3) { p3.classList.remove('hidden'); p3.style.display = 'flex'; }
+        if (pWait) { pWait.classList.remove('hidden'); pWait.style.display = 'flex'; }
         if (pDex) { pDex.classList.add('hidden'); pDex.style.display = 'none'; }
 
         stage.addEventListener('pointerdown', () => {
@@ -45,7 +47,7 @@ OmniOS.BootController = {
     },
 
     syncBootState(serverBootActivated) {
-        if (this.isBuiltInPreview) return;
+        if (this.isBuiltInPreview || this.isMiniAppHost) return;
         if (serverBootActivated && !this.bootCompleted && !this.bootAnimating) {
             this.triggerBootActivation();
         }
@@ -60,20 +62,32 @@ OmniOS.BootController = {
         }
 
         this.bootAnimating = true;
-        const p3 = document.getElementById('boot-phase-3dots');
+        const pWait = document.getElementById('boot-phase-waiting');
         const pDex = document.getElementById('boot-phase-dex');
-        const dexStage = pDex ? pDex.querySelector('.dex-logo-stage') : null;
+        const dotEl = document.getElementById('boot-dot-expand');
+        const dexText = document.getElementById('boot-dex-text');
 
-        // Directly transition from Stage 1 (3-dot Assistant bounce) -> Stage 2 (DeX light sweep)
-        if (p3) { p3.classList.add('hidden'); p3.style.display = 'none'; }
+        if (pWait) { pWait.classList.add('hidden'); pWait.style.display = 'none'; }
         if (pDex) { pDex.classList.remove('hidden'); pDex.style.display = 'flex'; }
 
-        if (dexStage) {
-            dexStage.classList.remove('animate');
-            void dexStage.offsetWidth; // Force reflow for crisp animation replay
-            dexStage.classList.add('animate');
+        // Step A: Center white dot expands past screen bounds over 2.0s while opacity fades to 0
+        if (dotEl) {
+            dotEl.classList.remove('animate');
+            void dotEl.offsetWidth;
+            dotEl.classList.add('animate');
         }
 
+        // Step B: Bold gradient "booting DEX" fades in and fades out cleanly
+        if (dexText) {
+            dexText.classList.remove('animate');
+            setTimeout(() => {
+                if (!dexText) return;
+                void dexText.offsetWidth;
+                dexText.classList.add('animate');
+            }, 1300);
+        }
+
+        // Step C: Dissolve boot stage into OmniOS desktop
         setTimeout(() => {
             stage.classList.add('dissolving');
             setTimeout(() => {
@@ -82,7 +96,7 @@ OmniOS.BootController = {
                 this.bootCompleted = true;
                 this.bootAnimating = false;
             }, 620);
-        }, 1780);
+        }, 3550);
     }
 };
 
@@ -276,6 +290,15 @@ OmniOS.RemoteInputSynthesizer = {
     hideTimer: null,
     isPointerDown: false,
     activeFocusedInput: null,
+    lastHoveredEl: null,
+    lastCursorStyle: 'cursor-default',
+    _tiltTimer: null,
+    _shakeTimer: null,
+    _shakeFlips: 0,
+    _lastMoveSign: 0,
+    _shakeWindowStart: 0,
+    _lastVirtualHeader: null,
+    _lastVirtualControls: null,
 
     ensureCursorElement() {
         const el = document.getElementById('omnios-virtual-cursor');
@@ -297,12 +320,144 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     updateCursorPosition(dx, dy, speedMultiplier) {
-        const mult = speedMultiplier || 1.0;
-        this.cursorX = Math.max(0, Math.min(window.innerWidth - 2, this.cursorX + dx * mult));
-        this.cursorY = Math.max(0, Math.min(window.innerHeight - 2, this.cursorY + dy * mult));
+        const mult = (typeof speedMultiplier === 'number' && !Number.isNaN(speedMultiplier)) ? speedMultiplier : 1.0;
+        const scaledDx = dx * mult;
+        const scaledDy = dy * mult;
+        this.cursorX = Math.max(0, Math.min(window.innerWidth - 2, this.cursorX + scaledDx));
+        this.cursorY = Math.max(0, Math.min(window.innerHeight - 2, this.cursorY + scaledDy));
         const el = this.ensureCursorElement();
         if (el) {
             el.style.transform = `translate3d(${Math.round(this.cursorX)}px, ${Math.round(this.cursorY)}px, 0)`;
+
+            // macOS subtle velocity tilt & Shake-to-Locate magnification
+            const inner = document.getElementById('omnios-vcursor-inner');
+            if (inner && !el.classList.contains('shake-locate') && !el.classList.contains('clicking')) {
+                const tilt = Math.max(-10, Math.min(10, scaledDx * 0.45));
+                inner.style.transform = `rotate(${tilt.toFixed(1)}deg)`;
+                clearTimeout(this._tiltTimer);
+                this._tiltTimer = setTimeout(() => {
+                    if (!el.classList.contains('shake-locate') && !el.classList.contains('clicking')) {
+                        inner.style.transform = '';
+                    }
+                }, 90);
+            }
+
+            if (Math.abs(scaledDx) >= 14) {
+                const now = performance.now();
+                const sign = scaledDx > 0 ? 1 : -1;
+                if (now - this._shakeWindowStart > 440) {
+                    this._shakeWindowStart = now;
+                    this._shakeFlips = 0;
+                    this._lastMoveSign = sign;
+                } else if (sign !== this._lastMoveSign) {
+                    this._shakeFlips++;
+                    this._lastMoveSign = sign;
+                    if (this._shakeFlips >= 3) {
+                        this._shakeFlips = 0;
+                        if (inner) inner.style.transform = '';
+                        el.classList.add('shake-locate');
+                        clearTimeout(this._shakeTimer);
+                        this._shakeTimer = setTimeout(() => {
+                            el.classList.remove('shake-locate');
+                        }, 760);
+                    }
+                }
+            }
+        }
+
+        // Reveal full-screen top HUD when virtual cursor reaches top edge
+        if (OmniOS.HostFullScreenStage?.isOpen() && this.cursorY <= 28) {
+            OmniOS.HostFullScreenStage.revealHudTemporarily();
+        }
+    },
+
+    updateVirtualHeaderHover(rawTarget) {
+        const nextHeader = rawTarget?.closest ? rawTarget.closest('.win-header') : null;
+        const nextControls = rawTarget?.closest ? rawTarget.closest('.win-controls.macos-traffic-lights') : null;
+        if (this._lastVirtualHeader && this._lastVirtualHeader !== nextHeader) {
+            this._lastVirtualHeader.classList.remove('virtual-hovered');
+        }
+        if (this._lastVirtualControls && this._lastVirtualControls !== nextControls) {
+            this._lastVirtualControls.classList.remove('virtual-hovered');
+        }
+        if (nextHeader) nextHeader.classList.add('virtual-hovered');
+        if (nextControls) nextControls.classList.add('virtual-hovered');
+        this._lastVirtualHeader = nextHeader;
+        this._lastVirtualControls = nextControls;
+    },
+
+    getLiveSurfaceAtCursor(rawTarget) {
+        if (OmniOS.HostFullScreenStage?.isOpen()) {
+            const hud = rawTarget?.closest ? rawTarget.closest('#hfs-hud-bar') : null;
+            if (!hud) {
+                const viewport = document.getElementById('hfs-viewport');
+                if (viewport) {
+                    const rect = viewport.getBoundingClientRect();
+                    if (rect.width > 0 && rect.height > 0) {
+                        return {
+                            type: 'hfs',
+                            nx: Math.max(0, Math.min(1, (this.cursorX - rect.left) / rect.width)),
+                            ny: Math.max(0, Math.min(1, (this.cursorY - rect.top) / rect.height)),
+                            sendInput: (payload) => OmniOS.HostFullScreenStage.sendInput(payload)
+                        };
+                    }
+                }
+            }
+            return null;
+        }
+        const surface = rawTarget?.closest ? rawTarget.closest('.omni-browser-live-surface') : null;
+        if (surface && typeof surface.__omniLiveSendInput === 'function') {
+            const rect = surface.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                return {
+                    type: 'browser_surface',
+                    el: surface,
+                    nx: Math.max(0, Math.min(1, (this.cursorX - rect.left) / rect.width)),
+                    ny: Math.max(0, Math.min(1, (this.cursorY - rect.top) / rect.height)),
+                    sendInput: surface.__omniLiveSendInput
+                };
+            }
+        }
+        return null;
+    },
+
+    updateCursorVisualState(rawTarget, innerTarget, isDragging) {
+        const el = document.getElementById('omnios-virtual-cursor');
+        if (!el) return;
+        el.classList.toggle('dragging-active', Boolean(isDragging || this.isPointerDown));
+        this.updateVirtualHeaderHover(rawTarget);
+
+        let nextClass = 'cursor-default';
+        const resizeHandle = rawTarget?.closest ? rawTarget.closest('.resize-handle') : null;
+        if (resizeHandle) {
+            const dir = resizeHandle.getAttribute('data-dir') || 'se';
+            if (dir === 'n' || dir === 's') nextClass = 'cursor-resize cursor-resize-ns';
+            else if (dir === 'e' || dir === 'w') nextClass = 'cursor-resize';
+            else if (dir === 'nw' || dir === 'se') nextClass = 'cursor-resize cursor-resize-nwse';
+            else nextClass = 'cursor-resize cursor-resize-nesw';
+        } else {
+            const target = innerTarget || rawTarget;
+            if (target && target.matches && target.matches('input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, [contenteditable="true"]')) {
+                nextClass = 'cursor-text';
+            } else if (target && target.closest && target.closest('a, button, select, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn, .launcher-app-tile')) {
+                nextClass = 'cursor-pointer';
+            } else if (target && target.ownerDocument?.defaultView) {
+                try {
+                    const cs = target.ownerDocument.defaultView.getComputedStyle(target).cursor;
+                    if (cs === 'pointer') nextClass = 'cursor-pointer';
+                    else if (cs === 'text') nextClass = 'cursor-text';
+                    else if (cs === 'ns-resize') nextClass = 'cursor-resize cursor-resize-ns';
+                    else if (cs === 'ew-resize') nextClass = 'cursor-resize';
+                    else if (cs === 'nwse-resize') nextClass = 'cursor-resize cursor-resize-nwse';
+                    else if (cs === 'nesw-resize') nextClass = 'cursor-resize cursor-resize-nesw';
+                } catch (_) {}
+            }
+        }
+
+        if (nextClass !== this.lastCursorStyle) {
+            el.classList.remove('cursor-default', 'cursor-pointer', 'cursor-text', 'cursor-resize', 'cursor-resize-ns', 'cursor-resize-nwse', 'cursor-resize-nesw');
+            nextClass.split(' ').forEach(c => { if (c) el.classList.add(c); });
+            this.lastCursorStyle = nextClass;
         }
     },
 
@@ -310,12 +465,12 @@ OmniOS.RemoteInputSynthesizer = {
         const activeClient = client || window.omniClient;
         if (!input) return;
 
-        // Immediately wake up 3-dot boot screen on any remote host touchpad/keyboard packet
+        // Wake up Stage 1 waiting screen on remote host touchpad/keyboard packet
         if (OmniOS.BootController && !OmniOS.BootController.bootCompleted) {
             OmniOS.BootController.triggerBootActivation();
         }
 
-        const speedMult = ((activeClient?.adminConfig?.cursorSpeedPercent) || 120) / 100;
+        const speedMult = input.scaled ? 1.0 : (((activeClient?.adminConfig?.cursorSpeedPercent) || 120) / 100);
         const type = input.type;
 
         if (type === 'move') {
@@ -324,18 +479,20 @@ OmniOS.RemoteInputSynthesizer = {
         } else if (type === 'down') {
             this.isPointerDown = true;
             const el = this.ensureCursorElement();
-            if (el) el.classList.add('clicking');
+            if (el) el.classList.add('clicking', 'dragging-active');
             this.dispatchSyntheticPointerDown(activeClient);
         } else if (type === 'up') {
             this.isPointerDown = false;
             const el = this.ensureCursorElement();
-            if (el) el.classList.remove('clicking');
+            if (el) el.classList.remove('clicking', 'dragging-active');
             this.dispatchSyntheticPointerUp(activeClient);
         } else if (type === 'click') {
             const el = this.ensureCursorElement();
             if (el) {
+                el.classList.remove('clicking', 'right-clicking');
+                void el.offsetWidth;
                 el.classList.add('clicking');
-                setTimeout(() => el.classList.remove('clicking'), 140);
+                setTimeout(() => el.classList.remove('clicking'), 240);
             }
             if (activeClient && activeClient.dragContext) {
                 this.isPointerDown = false;
@@ -346,8 +503,10 @@ OmniOS.RemoteInputSynthesizer = {
         } else if (type === 'right_click') {
             const el = this.ensureCursorElement();
             if (el) {
-                el.classList.add('clicking');
-                setTimeout(() => el.classList.remove('clicking'), 140);
+                el.classList.remove('clicking', 'right-clicking');
+                void el.offsetWidth;
+                el.classList.add('right-clicking');
+                setTimeout(() => el.classList.remove('right-clicking'), 260);
             }
             this.performSyntheticClick(activeClient, true);
         } else if (type === 'scroll') {
@@ -356,7 +515,24 @@ OmniOS.RemoteInputSynthesizer = {
         } else if (type === 'dpad') {
             this.performDpadAction(activeClient, input.key || '');
         } else if (type === 'key') {
-            this.performKeyInput(activeClient, input.text || '', input.key || '', Boolean(input.ctrl));
+            this.performKeyInput(
+                activeClient,
+                input.text || '',
+                input.key || '',
+                Boolean(input.ctrl),
+                Boolean(input.alt),
+                Boolean(input.shift),
+                Boolean(input.meta)
+            );
+        } else if (type === 'toggle_host_fullscreen') {
+            if (OmniOS.HostFullScreenStage?.isOpen()) {
+                OmniOS.HostFullScreenStage.close();
+            } else {
+                const winId = activeClient?.activeWinId || this.resolveWinId(document.querySelector('.os-window.focused') || document.querySelector('.os-window'));
+                if (winId && activeClient?.launchWindowHostFullScreen) {
+                    activeClient.launchWindowHostFullScreen(winId);
+                }
+            }
         } else if (type === 'workspace_switch') {
             if (OmniOS.Workspaces) {
                 OmniOS.Workspaces.switchTo(Number(input.workspace || 1));
@@ -378,13 +554,13 @@ OmniOS.RemoteInputSynthesizer = {
                 }
                 const target = this.activeFocusedInput || document.activeElement;
                 if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-                    this.performKeyInput(activeClient, clipText, '', false);
+                    this.performKeyInput(activeClient, clipText, '', false, false, false, false);
                 }
                 const hcBox = document.getElementById('hc-clipboard-input');
                 if (hcBox) hcBox.value = clipText;
             }
         } else if (type === 'media_control') {
-            this.performMediaControl(String(input.command || ''));
+            this.performMediaControl(String(input.command || ''), input.value);
         }
     },
 
@@ -401,8 +577,9 @@ OmniOS.RemoteInputSynthesizer = {
         laserEl.style.transform = `translate3d(${Math.round(this.cursorX - 9)}px, ${Math.round(this.cursorY - 9)}px, 0)`;
     },
 
-    performMediaControl(command) {
-        const media = document.querySelector('video, audio');
+    performMediaControl(command, value) {
+        const allMedia = Array.from(document.querySelectorAll('video, audio'));
+        const media = allMedia.find(m => !m.paused) || allMedia[0];
         if (media) {
             if (command === 'play_pause') {
                 if (media.paused) media.play().catch(() => {}); else media.pause();
@@ -413,13 +590,25 @@ OmniOS.RemoteInputSynthesizer = {
             } else if (command === 'mute') {
                 media.muted = !media.muted;
             } else if (command === 'vol_up') {
-                media.volume = Math.min(1, (media.volume || 0.8) + 0.1);
+                media.muted = false;
+                media.volume = Math.min(1, (media.volume ?? 0.8) + 0.1);
             } else if (command === 'vol_down') {
-                media.volume = Math.max(0, (media.volume || 0.8) - 0.1);
+                media.volume = Math.max(0, (media.volume ?? 0.8) - 0.1);
+            } else if (command === 'set_volume' && typeof value === 'number') {
+                const clamped = Math.max(0, Math.min(1, value / 100));
+                allMedia.forEach(m => {
+                    m.muted = clamped <= 0.001;
+                    m.volume = clamped;
+                });
+                if (OmniOS.ContinuumIsland) {
+                    OmniOS.ContinuumIsland.showActivity(`Volume ${Math.round(clamped * 100)}%`, false, 1600);
+                }
             }
-            if (OmniOS.ContinuumIsland) {
+            if (OmniOS.ContinuumIsland && command !== 'set_volume') {
                 OmniOS.ContinuumIsland.setPlaying(!media.paused, media.paused ? 'Paused' : 'Playing Media');
             }
+        } else if (command === 'set_volume' && typeof value === 'number' && OmniOS.ContinuumIsland) {
+            OmniOS.ContinuumIsland.showActivity(`Volume ${Math.round(value)}%`, false, 1600);
         }
         const activeWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
         if (activeWin) {
@@ -439,19 +628,46 @@ OmniOS.RemoteInputSynthesizer = {
         ) || document.body;
     },
 
-    getTargetAtCursor() {
-        let el = this.getRawTopTargetAtCursor();
-        if (el && el.tagName === 'IFRAME') {
+    /**
+     * Resolves exact hit-target including same-origin iframe traversal with
+     * accurate local coordinates, document, and window references.
+     */
+    resolveCursorTargetInfo() {
+        const rawTarget = this.getRawTopTargetAtCursor();
+        let target = rawTarget;
+        let iframe = null;
+        let localX = this.cursorX;
+        let localY = this.cursorY;
+        let doc = document;
+        let win = window;
+
+        if (rawTarget && rawTarget.tagName === 'IFRAME') {
+            iframe = rawTarget;
             try {
-                const rect = el.getBoundingClientRect();
-                const innerDoc = el.contentDocument || el.contentWindow?.document;
-                if (innerDoc) {
-                    const innerTarget = innerDoc.elementFromPoint(this.cursorX - rect.left, this.cursorY - rect.top);
-                    if (innerTarget) return innerTarget;
+                const rect = rawTarget.getBoundingClientRect();
+                const zoomScale = Number(rawTarget.dataset?.zoomScale || 1) || 1;
+                const ix = (this.cursorX - rect.left) / zoomScale;
+                const iy = (this.cursorY - rect.top) / zoomScale;
+                const innerDoc = rawTarget.contentDocument || rawTarget.contentWindow?.document;
+                const innerWin = rawTarget.contentWindow;
+                if (innerDoc && innerWin) {
+                    const innerTarget = innerDoc.elementFromPoint(ix, iy);
+                    if (innerTarget) {
+                        target = innerTarget;
+                        localX = ix;
+                        localY = iy;
+                        doc = innerDoc;
+                        win = innerWin;
+                    }
                 }
             } catch (_) {}
         }
-        return el;
+
+        return { rawTarget, target, iframe, localX, localY, doc, win };
+    },
+
+    getTargetAtCursor() {
+        return this.resolveCursorTargetInfo().target;
     },
 
     resolveWindowFromElement(target) {
@@ -464,10 +680,31 @@ OmniOS.RemoteInputSynthesizer = {
         return winEl.getAttribute('data-win-id') || (winEl.id ? winEl.id.replace('win-', '') : '');
     },
 
+    createPointerEvent(win, type, opts) {
+        const PointerCtor = win?.PointerEvent || window.PointerEvent;
+        return new PointerCtor(type, opts);
+    },
+
+    createMouseEvent(win, type, opts) {
+        const MouseCtor = win?.MouseEvent || window.MouseEvent;
+        return new MouseCtor(type, opts);
+    },
+
     dispatchSyntheticPointerDown(client) {
-        const rawTarget = this.getRawTopTargetAtCursor();
-        const target = this.getTargetAtCursor();
+        const hit = this.resolveCursorTargetInfo();
+        const { rawTarget, target, localX, localY, win } = hit;
         if (!target) return;
+
+        const liveSurf = this.getLiveSurfaceAtCursor(rawTarget);
+        if (liveSurf) {
+            const winEl = this.resolveWindowFromElement(rawTarget);
+            if (winEl && client) {
+                const winId = this.resolveWinId(winEl);
+                if (winId) client.focusWindow(winId);
+            }
+            liveSurf.sendInput({ type: 'mousedown', nx: liveSurf.nx, ny: liveSurf.ny });
+            return;
+        }
 
         const winEl = this.resolveWindowFromElement(rawTarget);
         const winHeader = rawTarget.closest ? rawTarget.closest('.win-header') : null;
@@ -503,6 +740,7 @@ OmniOS.RemoteInputSynthesizer = {
                         preventDefault() {},
                         stopPropagation() {}
                     }, winId, 'resize', detectedDir);
+                    this.updateCursorVisualState(rawTarget, target, true);
                     return;
                 }
                 if (winHeader && !rawTarget.closest('.win-controls')) {
@@ -514,21 +752,27 @@ OmniOS.RemoteInputSynthesizer = {
                         preventDefault() {},
                         stopPropagation() {}
                     }, winId, 'move');
+                    this.updateCursorVisualState(rawTarget, target, true);
                     return;
                 }
             }
         }
 
         const clickable = target.closest
-            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .win-btn, .qp-tile, .tb-tray-btn, .top-btn') || target)
+            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn') || target)
             : target;
 
-        clickable.dispatchEvent(new PointerEvent('pointerdown', {
+        const evOpts = {
             bubbles: true,
             cancelable: true,
-            clientX: this.cursorX,
-            clientY: this.cursorY
-        }));
+            view: win,
+            clientX: localX,
+            clientY: localY,
+            button: 0,
+            buttons: 1
+        };
+        clickable.dispatchEvent(this.createPointerEvent(win, 'pointerdown', evOpts));
+        clickable.dispatchEvent(this.createMouseEvent(win, 'mousedown', evOpts));
     },
 
     dispatchSyntheticPointerMove(client) {
@@ -539,15 +783,59 @@ OmniOS.RemoteInputSynthesizer = {
             });
             return;
         }
-        const target = this.getTargetAtCursor();
-        if (target) {
-            target.dispatchEvent(new PointerEvent('pointermove', {
+
+        const hit = this.resolveCursorTargetInfo();
+        const { rawTarget, target, localX, localY, win } = hit;
+        this.updateCursorVisualState(rawTarget, target, this.isPointerDown);
+
+        const liveSurf = this.getLiveSurfaceAtCursor(rawTarget);
+        if (liveSurf && this.isPointerDown) {
+            liveSurf.sendInput({ type: 'mousemove', nx: liveSurf.nx, ny: liveSurf.ny });
+            return;
+        }
+
+        if (!target) return;
+
+        if (this.lastHoveredEl && this.lastHoveredEl !== target) {
+            try {
+                const prevWin = this.lastHoveredEl.ownerDocument?.defaultView || window;
+                const outOpts = {
+                    bubbles: true,
+                    cancelable: true,
+                    view: prevWin,
+                    clientX: localX,
+                    clientY: localY,
+                    relatedTarget: target
+                };
+                this.lastHoveredEl.dispatchEvent(this.createPointerEvent(prevWin, 'pointerout', outOpts));
+                this.lastHoveredEl.dispatchEvent(this.createMouseEvent(prevWin, 'mouseout', outOpts));
+            } catch (_) {}
+
+            const overOpts = {
                 bubbles: true,
                 cancelable: true,
-                clientX: this.cursorX,
-                clientY: this.cursorY
-            }));
+                view: win,
+                clientX: localX,
+                clientY: localY,
+                relatedTarget: this.lastHoveredEl
+            };
+            target.dispatchEvent(this.createPointerEvent(win, 'pointerover', overOpts));
+            target.dispatchEvent(this.createMouseEvent(win, 'mouseover', overOpts));
+            this.lastHoveredEl = target;
+        } else if (!this.lastHoveredEl) {
+            this.lastHoveredEl = target;
         }
+
+        const moveOpts = {
+            bubbles: true,
+            cancelable: true,
+            view: win,
+            clientX: localX,
+            clientY: localY,
+            buttons: this.isPointerDown ? 1 : 0
+        };
+        target.dispatchEvent(this.createPointerEvent(win, 'pointermove', moveOpts));
+        target.dispatchEvent(this.createMouseEvent(win, 'mousemove', moveOpts));
     },
 
     dispatchSyntheticPointerUp(client) {
@@ -556,27 +844,81 @@ OmniOS.RemoteInputSynthesizer = {
                 clientX: this.cursorX,
                 clientY: this.cursorY
             });
+            this.updateCursorVisualState(this.getRawTopTargetAtCursor(), null, false);
             return;
         }
-        const target = this.getTargetAtCursor();
+        const hit = this.resolveCursorTargetInfo();
+        const { rawTarget, target, localX, localY, win } = hit;
+        this.updateCursorVisualState(rawTarget, target, false);
+
+        const liveSurf = this.getLiveSurfaceAtCursor(rawTarget);
+        if (liveSurf) {
+            liveSurf.sendInput({ type: 'mouseup', nx: liveSurf.nx, ny: liveSurf.ny });
+            return;
+        }
+
         if (target) {
-            target.dispatchEvent(new PointerEvent('pointerup', {
+            const upOpts = {
                 bubbles: true,
                 cancelable: true,
-                clientX: this.cursorX,
-                clientY: this.cursorY
-            }));
+                view: win,
+                clientX: localX,
+                clientY: localY,
+                button: 0,
+                buttons: 0
+            };
+            target.dispatchEvent(this.createPointerEvent(win, 'pointerup', upOpts));
+            target.dispatchEvent(this.createMouseEvent(win, 'mouseup', upOpts));
         }
     },
 
     performSyntheticClick(client, isRightClick) {
-        const rawTarget = this.getRawTopTargetAtCursor();
-        const target = this.getTargetAtCursor();
+        const hit = this.resolveCursorTargetInfo();
+        const { rawTarget, target, iframe, localX, localY, win } = hit;
         if (!target) return;
 
-        // Close desktop context menu if left clicking outside it
-        if (!isRightClick && OmniOS.DesktopExtras && !(rawTarget.closest && rawTarget.closest('#omnios-context-menu'))) {
-            OmniOS.DesktopExtras.hideContextMenu();
+        // Forward clicks directly to Android Host Live WebView / PDF / Mini-App stage
+        const liveSurf = this.getLiveSurfaceAtCursor(rawTarget);
+        if (liveSurf && !isRightClick) {
+            const winEl = this.resolveWindowFromElement(rawTarget);
+            if (winEl && client) {
+                const winId = this.resolveWinId(winEl);
+                if (winId) client.focusWindow(winId);
+            }
+            if (document.activeElement && typeof document.activeElement.blur === 'function') {
+                document.activeElement.blur();
+            }
+            this.activeFocusedInput = null;
+            const now = performance.now();
+            const isDbl = this._lastClickTime && (now - this._lastClickTime) < 340 &&
+                Math.hypot(this.cursorX - (this._lastClickX || 0), this.cursorY - (this._lastClickY || 0)) < 16;
+            if (isDbl) {
+                liveSurf.sendInput({ type: 'dblclick', nx: liveSurf.nx, ny: liveSurf.ny });
+                this._lastClickTime = 0;
+            } else {
+                liveSurf.sendInput({ type: 'click', nx: liveSurf.nx, ny: liveSurf.ny });
+                this._lastClickTime = now;
+                this._lastClickX = this.cursorX;
+                this._lastClickY = this.cursorY;
+            }
+            return;
+        }
+
+        // Dismiss open overlays when clicking outside them
+        if (!isRightClick) {
+            if (OmniOS.DesktopExtras && !(rawTarget.closest && rawTarget.closest('#omnios-context-menu'))) {
+                OmniOS.DesktopExtras.hideContextMenu();
+            }
+            const quickPanel = document.getElementById('quick-panel');
+            if (quickPanel && quickPanel.classList.contains('open') &&
+                !(rawTarget.closest && rawTarget.closest('#quick-panel, #quick-panel-trigger, #tb-quick-panel-trigger'))) {
+                quickPanel.classList.remove('open');
+            }
+            const notifCenter = document.getElementById('notification-center');
+            if (notifCenter && notifCenter.classList.contains('open') &&
+                !(rawTarget.closest && rawTarget.closest('#notification-center, #notif-center-trigger, #tb-notif-trigger, #tb-clock-btn, #topbar-clock-center'))) {
+                notifCenter.classList.remove('open');
+            }
         }
 
         const winEl = this.resolveWindowFromElement(rawTarget);
@@ -588,22 +930,24 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         if (isRightClick) {
-            const ev = new MouseEvent('contextmenu', {
+            const ev = this.createMouseEvent(win, 'contextmenu', {
                 bubbles: true,
                 cancelable: true,
-                clientX: this.cursorX,
-                clientY: this.cursorY,
+                view: win,
+                clientX: iframe ? localX : this.cursorX,
+                clientY: iframe ? localY : this.cursorY,
                 button: 2
             });
-            const notCancelled = rawTarget.dispatchEvent(ev);
-            if (notCancelled && OmniOS.DesktopExtras) {
+            const dispatchEl = iframe ? target : rawTarget;
+            const notCancelled = dispatchEl.dispatchEvent(ev);
+            if (!iframe && notCancelled && OmniOS.DesktopExtras) {
                 OmniOS.DesktopExtras.showContextMenu(this.cursorX, this.cursorY);
             }
             return;
         }
 
         const clickable = target.closest
-            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .win-btn, .qp-tile, .tb-tray-btn, .top-btn') || target)
+            ? (target.closest('button, a, label, input, select, textarea, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn, .launcher-app-tile') || target)
             : target;
 
         const focusable = clickable.closest ? clickable.closest('input, textarea, select, [contenteditable="true"], button, a') : null;
@@ -620,27 +964,26 @@ OmniOS.RemoteInputSynthesizer = {
         const evOpts = {
             bubbles: true,
             cancelable: true,
-            view: clickable.ownerDocument?.defaultView || window,
-            clientX: this.cursorX,
-            clientY: this.cursorY,
+            view: win,
+            clientX: localX,
+            clientY: localY,
             button: 0
         };
-        clickable.dispatchEvent(new PointerEvent('pointerdown', evOpts));
-        clickable.dispatchEvent(new MouseEvent('mousedown', evOpts));
-        clickable.dispatchEvent(new PointerEvent('pointerup', evOpts));
-        clickable.dispatchEvent(new MouseEvent('mouseup', evOpts));
+        clickable.dispatchEvent(this.createPointerEvent(win, 'pointerdown', { ...evOpts, buttons: 1 }));
+        clickable.dispatchEvent(this.createMouseEvent(win, 'mousedown', { ...evOpts, buttons: 1 }));
+        clickable.dispatchEvent(this.createPointerEvent(win, 'pointerup', { ...evOpts, buttons: 0 }));
+        clickable.dispatchEvent(this.createMouseEvent(win, 'mouseup', { ...evOpts, buttons: 0 }));
 
         if (typeof clickable.click === 'function') {
             clickable.click();
         } else {
-            clickable.dispatchEvent(new MouseEvent('click', evOpts));
+            clickable.dispatchEvent(this.createMouseEvent(win, 'click', evOpts));
         }
 
-        // Synthesize dblclick if two taps happen within 320ms and 14px
         const now = performance.now();
-        if (this._lastClickTime && (now - this._lastClickTime) < 320 &&
-            Math.hypot(this.cursorX - (this._lastClickX || 0), this.cursorY - (this._lastClickY || 0)) < 14) {
-            clickable.dispatchEvent(new MouseEvent('dblclick', { ...evOpts, detail: 2 }));
+        if (this._lastClickTime && (now - this._lastClickTime) < 340 &&
+            Math.hypot(this.cursorX - (this._lastClickX || 0), this.cursorY - (this._lastClickY || 0)) < 16) {
+            clickable.dispatchEvent(this.createMouseEvent(win, 'dblclick', { ...evOpts, detail: 2 }));
             this._lastClickTime = 0;
         } else {
             this._lastClickTime = now;
@@ -650,12 +993,21 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     performSyntheticScroll(dx, dy) {
-        let el = this.getTargetAtCursor();
-        while (el && el !== document.body && el !== document.documentElement) {
-            const winView = el.ownerDocument?.defaultView || window;
-            const style = winView.getComputedStyle(el);
-            const canScrollY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight;
-            const canScrollX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && el.scrollWidth > el.clientWidth;
+        const hit = this.resolveCursorTargetInfo();
+        const liveSurf = this.getLiveSurfaceAtCursor(hit.rawTarget);
+        if (liveSurf) {
+            liveSurf.sendInput({ type: 'wheel', nx: liveSurf.nx, ny: liveSurf.ny, dx, dy });
+            return;
+        }
+
+        let el = hit.target;
+        const ownerDoc = hit.doc;
+        const ownerWin = hit.win;
+
+        while (el && el !== ownerDoc.body && el !== ownerDoc.documentElement) {
+            const style = ownerWin.getComputedStyle(el);
+            const canScrollY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 2;
+            const canScrollX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 2;
             if (canScrollY || canScrollX) {
                 el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
                 return;
@@ -671,15 +1023,31 @@ OmniOS.RemoteInputSynthesizer = {
             }
             el = el.parentElement;
         }
-        // Fallback: scroll inside focused window body or iframe
+
+        if (hit.iframe) {
+            try {
+                if (ownerWin && typeof ownerWin.scrollBy === 'function') {
+                    ownerWin.scrollBy({ left: dx, top: dy, behavior: 'auto' });
+                    return;
+                }
+            } catch (_) {}
+        }
+
         const focusedWin = document.querySelector('.os-window.focused .win-body') || document.querySelector('.os-window .win-body');
         if (focusedWin) {
-            const scrollable = focusedWin.querySelector('.file-grid, .settings-content, .office-stage, .suite-editor-area, [style*="overflow"]') || focusedWin;
+            const scrollable = focusedWin.querySelector('.file-grid, .settings-content, .office-stage, .suite-editor-area, .omni-browser-home, [style*="overflow"]') || focusedWin;
             scrollable.scrollBy({ left: dx, top: dy, behavior: 'auto' });
         }
     },
 
     performDpadAction(client, key) {
+        if (OmniOS.HostFullScreenStage?.isOpen()) {
+            if (key === 'RIGHT' || key === 'DOWN') OmniOS.HostFullScreenStage.sendKey(key === 'RIGHT' ? 'ArrowRight' : 'ArrowDown');
+            else if (key === 'LEFT' || key === 'UP') OmniOS.HostFullScreenStage.sendKey(key === 'LEFT' ? 'ArrowLeft' : 'ArrowUp');
+            else if (key === 'ENTER') OmniOS.HostFullScreenStage.sendKey('Enter');
+            else if (key === 'BACK') OmniOS.HostFullScreenStage.close();
+            return;
+        }
         const activeWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
         if (activeWin) {
             if (key === 'RIGHT' || key === 'DOWN') {
@@ -716,44 +1084,121 @@ OmniOS.RemoteInputSynthesizer = {
         else if (key === 'ENTER') this.performSyntheticClick(client, false);
     },
 
-    performKeyInput(client, text, key, ctrlKey) {
-        if (key === 'META' || key === 'DEX_LAUNCHER') {
-            const startMenu = document.getElementById('os-start-menu');
-            if (startMenu) startMenu.classList.toggle('hidden');
+    performKeyInput(client, text, key, ctrlKey = false, altKey = false, shiftKey = false, metaKey = false) {
+        const normKey = String(key || '').toUpperCase();
+        const lowerText = String(text || '').toLowerCase();
+
+        // 1. System-wide Desktop Shortcuts
+        if (normKey === 'META' || normKey === 'DEX_LAUNCHER' || (metaKey && !text && !key)) {
+            if (client?.toggleLauncher) client.toggleLauncher();
+            else document.getElementById('launcher-overlay')?.classList.toggle('hidden');
             return;
         }
-        if (key === 'ESCAPE') {
-            const startMenu = document.getElementById('os-start-menu');
-            if (startMenu && !startMenu.classList.contains('hidden')) {
-                startMenu.classList.add('hidden');
+        if (normKey === 'F11') {
+            if (OmniOS.HostFullScreenStage?.isOpen()) {
+                OmniOS.HostFullScreenStage.close();
+            } else {
+                const focusedId = client?.activeWinId || this.resolveWinId(document.querySelector('.os-window.focused') || document.querySelector('.os-window'));
+                if (focusedId && client?.launchWindowHostFullScreen) {
+                    client.launchWindowHostFullScreen(focusedId);
+                }
+            }
+            return;
+        }
+        if (normKey === 'ESCAPE' || normKey === 'ESC') {
+            if (OmniOS.HostFullScreenStage?.isOpen()) {
+                OmniOS.HostFullScreenStage.close();
                 return;
             }
+            if (client?.closePopups) client.closePopups();
             if (OmniOS.DesktopExtras) OmniOS.DesktopExtras.hideContextMenu();
             return;
         }
-
-        let target = document.activeElement;
-        if (target && target.tagName === 'IFRAME') {
-            try {
-                const innerActive = target.contentDocument?.activeElement;
-                if (innerActive && innerActive !== target.contentDocument.body) {
-                    target = innerActive;
-                }
-            } catch (_) {}
+        if (altKey && normKey === 'TAB') {
+            client?.cycleFocusedWindow?.(Boolean(shiftKey));
+            return;
         }
-        if (!target || target === document.body || target.tagName === 'IFRAME') {
+        if (altKey && normKey === 'F4') {
+            const focusedId = client?.activeWinId || this.resolveWinId(document.querySelector('.os-window.focused'));
+            if (focusedId && client) {
+                client.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'close', winId: focusedId });
+            }
+            return;
+        }
+
+        // 2. If Android Host Full-Screen Stage is open & HUD input is not focused, forward straight to Host WebView/PDF
+        const activeEl = document.activeElement;
+        const inHudInput = activeEl && activeEl.closest && activeEl.closest('#hfs-hud-bar') &&
+            (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+        if (OmniOS.HostFullScreenStage?.isOpen() && !inHudInput) {
+            if (text && !ctrlKey && !altKey && !metaKey && !normKey) {
+                OmniOS.HostFullScreenStage.sendText(text);
+            } else {
+                const mappedKey = this.mapRemoteKeyName(normKey, text);
+                OmniOS.HostFullScreenStage.sendKey(mappedKey, ctrlKey, altKey, shiftKey, metaKey);
+            }
+            return;
+        }
+
+        // 3. Focused Browser Window Shortcuts (Ctrl+L, Ctrl+T, Ctrl+W, Ctrl+R)
+        const focusedWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
+        if (ctrlKey && !altKey && focusedWin && focusedWin.getAttribute('data-app-id') === 'browser') {
+            const winId = this.resolveWinId(focusedWin);
+            if (lowerText === 'l' || normKey === 'L') {
+                const urlEl = focusedWin.querySelector(`#br-url-${winId}`);
+                if (urlEl) {
+                    urlEl.focus();
+                    urlEl.select();
+                    this.activeFocusedInput = urlEl;
+                }
+                return;
+            }
+            if (lowerText === 't' || normKey === 'T') {
+                focusedWin.querySelector(`#br-newtab-${winId}`)?.click();
+                return;
+            }
+            if (lowerText === 'w' || normKey === 'W') {
+                const activeClose = focusedWin.querySelector('.omni-browser-tab.active .omni-browser-tab-close');
+                if (activeClose) activeClose.click();
+                return;
+            }
+            if (lowerText === 'r' || normKey === 'R') {
+                focusedWin.querySelector(`#br-reload-${winId}`)?.click();
+                return;
+            }
+        }
+
+        // 4. If focused window has an active Live WebView Surface and no local input is focused, forward keys directly
+        const localInputFocused = activeEl && activeEl !== document.body &&
+            (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+        if (!localInputFocused && focusedWin) {
+            const liveSurface = focusedWin.querySelector('.omni-browser-live-surface');
+            if (liveSurface && !liveSurface.classList.contains('hidden') && typeof liveSurface.__omniLiveSendInput === 'function') {
+                if (text && !ctrlKey && !altKey && !metaKey && !normKey) {
+                    liveSurface.__omniLiveSendInput({ type: 'text', text });
+                } else {
+                    const mappedKey = this.mapRemoteKeyName(normKey, text);
+                    liveSurface.__omniLiveSendInput({
+                        type: 'key',
+                        key: mappedKey,
+                        ctrl: ctrlKey,
+                        alt: altKey,
+                        shift: shiftKey,
+                        meta: metaKey
+                    });
+                }
+                return;
+            }
+        }
+
+        // 5. Standard DOM Input/Editor Resolution & Real Editing Shortcuts
+        let target = activeEl;
+        if (!target || target === document.body) {
             target = this.activeFocusedInput;
         }
         if (!target || target === document.body || !target.isConnected) {
-            const focusedWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
             if (focusedWin) {
                 target = focusedWin.querySelector('input:not([type="hidden"]):not([type="file"]), textarea, [contenteditable="true"]');
-                if (!target) {
-                    const iframe = focusedWin.querySelector('iframe');
-                    try {
-                        target = iframe?.contentDocument?.querySelector('input:not([type="hidden"]), textarea');
-                    } catch (_) {}
-                }
                 if (target) {
                     target.focus();
                     this.activeFocusedInput = target;
@@ -762,7 +1207,60 @@ OmniOS.RemoteInputSynthesizer = {
         }
         if (!target) return;
 
-        if (key === 'TAB') {
+        if (ctrlKey && !altKey) {
+            const k = lowerText || normKey.toLowerCase();
+            if (k === 'a') {
+                if (typeof target.select === 'function') target.select();
+                else if (target.isContentEditable) target.ownerDocument.execCommand('selectAll', false, null);
+                return;
+            }
+            if (k === 'c') {
+                const sel = typeof target.selectionStart === 'number'
+                    ? target.value.slice(target.selectionStart, target.selectionEnd)
+                    : (window.getSelection ? String(window.getSelection()) : '');
+                if (sel) {
+                    window.__omniHostClipboard = sel;
+                    navigator.clipboard?.writeText?.(sel).catch(() => {});
+                }
+                return;
+            }
+            if (k === 'x') {
+                if (typeof target.selectionStart === 'number' && target.selectionStart !== target.selectionEnd) {
+                    const start = target.selectionStart;
+                    const end = target.selectionEnd;
+                    const sel = target.value.slice(start, end);
+                    window.__omniHostClipboard = sel;
+                    navigator.clipboard?.writeText?.(sel).catch(() => {});
+                    target.value = target.value.slice(0, start) + target.value.slice(end);
+                    target.selectionStart = target.selectionEnd = start;
+                    target.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                return;
+            }
+            if (k === 'v') {
+                const clip = window.__omniHostClipboard || '';
+                if (clip && typeof target.value === 'string') {
+                    const start = target.selectionStart ?? target.value.length;
+                    const end = target.selectionEnd ?? target.value.length;
+                    target.value = target.value.slice(0, start) + clip + target.value.slice(end);
+                    target.selectionStart = target.selectionEnd = start + clip.length;
+                    target.dispatchEvent(new Event('input', { bubbles: true }));
+                } else if (clip && target.isContentEditable) {
+                    target.ownerDocument.execCommand('insertText', false, clip);
+                }
+                return;
+            }
+            if (k === 'z') {
+                target.ownerDocument.execCommand('undo', false, null);
+                return;
+            }
+            if (k === 'y') {
+                target.ownerDocument.execCommand('redo', false, null);
+                return;
+            }
+        }
+
+        if (normKey === 'TAB') {
             if (target.tagName === 'TEXTAREA') {
                 const start = target.selectionStart ?? target.value.length;
                 const end = target.selectionEnd ?? target.value.length;
@@ -772,32 +1270,18 @@ OmniOS.RemoteInputSynthesizer = {
             }
             return;
         }
-
-        if (key === 'HOME') {
-            if (typeof target.selectionStart === 'number') {
-                target.selectionStart = target.selectionEnd = 0;
-            }
+        if (normKey === 'HOME') {
+            if (typeof target.selectionStart === 'number') target.selectionStart = target.selectionEnd = 0;
             return;
         }
-
-        if (key === 'END') {
-            if (typeof target.value === 'string') {
-                target.selectionStart = target.selectionEnd = target.value.length;
-            }
+        if (normKey === 'END') {
+            if (typeof target.value === 'string') target.selectionStart = target.selectionEnd = target.value.length;
             return;
         }
+        if (normKey === 'PAGE_UP') { this.performSyntheticScroll(0, -280); return; }
+        if (normKey === 'PAGE_DOWN') { this.performSyntheticScroll(0, 280); return; }
 
-        if (key === 'PAGE_UP') {
-            this.performSyntheticScroll(0, -280);
-            return;
-        }
-
-        if (key === 'PAGE_DOWN') {
-            this.performSyntheticScroll(0, 280);
-            return;
-        }
-
-        if (key === 'BACKSPACE' || key === 'DELETE') {
+        if (normKey === 'BACKSPACE' || normKey === 'DELETE') {
             if (target.isContentEditable) {
                 target.ownerDocument.execCommand('delete', false, null);
             } else if (typeof target.value === 'string') {
@@ -806,10 +1290,10 @@ OmniOS.RemoteInputSynthesizer = {
                 if (start !== end) {
                     target.value = target.value.slice(0, start) + target.value.slice(end);
                     target.selectionStart = target.selectionEnd = start;
-                } else if (key === 'BACKSPACE' && start > 0) {
+                } else if (normKey === 'BACKSPACE' && start > 0) {
                     target.value = target.value.slice(0, start - 1) + target.value.slice(start);
                     target.selectionStart = target.selectionEnd = start - 1;
-                } else if (key === 'DELETE' && start < target.value.length) {
+                } else if (normKey === 'DELETE' && start < target.value.length) {
                     target.value = target.value.slice(0, start) + target.value.slice(start + 1);
                     target.selectionStart = target.selectionEnd = start;
                 }
@@ -818,7 +1302,7 @@ OmniOS.RemoteInputSynthesizer = {
             return;
         }
 
-        if (key === 'ENTER') {
+        if (normKey === 'ENTER') {
             if (target.tagName === 'TEXTAREA') {
                 const start = target.selectionStart ?? target.value.length;
                 target.value = target.value.slice(0, start) + '\n' + target.value.slice(start);
@@ -837,10 +1321,6 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         if (text) {
-            if (ctrlKey && (text.toLowerCase() === 'a') && typeof target.select === 'function') {
-                target.select();
-                return;
-            }
             if (target.isContentEditable) {
                 target.ownerDocument.execCommand('insertText', false, text);
             } else if (typeof target.value === 'string') {
@@ -850,6 +1330,417 @@ OmniOS.RemoteInputSynthesizer = {
                 target.selectionStart = target.selectionEnd = start + text.length;
                 target.dispatchEvent(new Event('input', { bubbles: true }));
             }
+        }
+    },
+
+    mapRemoteKeyName(normKey, text) {
+        const map = {
+            ENTER: 'Enter',
+            BACKSPACE: 'Backspace',
+            DELETE: 'Delete',
+            TAB: 'Tab',
+            ESCAPE: 'Escape',
+            ESC: 'Escape',
+            SPACE: ' ',
+            UP: 'ArrowUp',
+            DOWN: 'ArrowDown',
+            LEFT: 'ArrowLeft',
+            RIGHT: 'ArrowRight',
+            HOME: 'Home',
+            END: 'End',
+            PAGE_UP: 'PageUp',
+            PAGE_DOWN: 'PageDown'
+        };
+        if (map[normKey]) return map[normKey];
+        if (text) return text;
+        return normKey || '';
+    }
+};
+
+// ============================================================================
+// 3b. ANDROID HOST BACKGROUND FULL-SCREEN FRAME STREAM STAGE (100vw x 100vh)
+// ============================================================================
+OmniOS.HostFullScreenStage = {
+    active: false,
+    client: null,
+    sessionId: null,
+    mode: 'web',
+    winId: null,
+    pollTimer: null,
+    statusTimer: null,
+    hudTimer: null,
+    resizeTimer: null,
+    bound: false,
+    isPointerDown: false,
+    lastStatus: null,
+
+    isOpen() {
+        return this.active;
+    },
+
+    ensureBound() {
+        if (this.bound) return;
+        this.bound = true;
+
+        const stage = document.getElementById('omnios-host-fullscreen-stage');
+        const hoverTrigger = document.getElementById('hfs-hover-trigger');
+        const exitBtn = document.getElementById('hfs-exit-btn');
+        const viewport = document.getElementById('hfs-viewport');
+
+        hoverTrigger?.addEventListener('pointerenter', () => this.revealHudTemporarily());
+        hoverTrigger?.addEventListener('pointermove', () => this.revealHudTemporarily());
+        exitBtn?.addEventListener('click', () => this.close());
+
+        if (viewport) {
+            const normCoords = (e) => {
+                const rect = viewport.getBoundingClientRect();
+                return {
+                    nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+                    ny: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
+                };
+            };
+            viewport.addEventListener('pointerdown', (e) => {
+                if (!this.active) return;
+                if (e.button !== 0) return;
+                this.isPointerDown = true;
+                const { nx, ny } = normCoords(e);
+                this.sendInput({ type: 'mousedown', nx, ny });
+            });
+            viewport.addEventListener('pointermove', (e) => {
+                if (!this.active) return;
+                if (e.clientY <= 24) this.revealHudTemporarily();
+                if (!this.isPointerDown) return;
+                const { nx, ny } = normCoords(e);
+                this.sendInput({ type: 'mousemove', nx, ny });
+            });
+            viewport.addEventListener('pointerup', (e) => {
+                if (!this.active) return;
+                const wasDown = this.isPointerDown;
+                this.isPointerDown = false;
+                if (wasDown) {
+                    const { nx, ny } = normCoords(e);
+                    this.sendInput({ type: 'mouseup', nx, ny });
+                }
+            });
+            viewport.addEventListener('click', (e) => {
+                if (!this.active) return;
+                const { nx, ny } = normCoords(e);
+                this.sendInput({ type: 'click', nx, ny });
+            });
+            viewport.addEventListener('dblclick', (e) => {
+                if (!this.active) return;
+                const { nx, ny } = normCoords(e);
+                this.sendInput({ type: 'dblclick', nx, ny });
+            });
+            viewport.addEventListener('wheel', (e) => {
+                if (!this.active) return;
+                e.preventDefault();
+                const { nx, ny } = normCoords(e);
+                this.sendInput({ type: 'wheel', nx, ny, dx: e.deltaX, dy: e.deltaY });
+            }, { passive: false });
+        }
+
+        window.addEventListener('resize', () => {
+            if (!this.active) return;
+            clearTimeout(this.resizeTimer);
+            this.resizeTimer = setTimeout(() => {
+                const w = Math.min(1920, Math.max(960, Math.round(window.innerWidth)));
+                const h = Math.min(1080, Math.max(540, Math.round(window.innerHeight)));
+                this.sendAction('resize', { width: w, height: h });
+            }, 260);
+        });
+
+        stage?.addEventListener('contextmenu', (e) => {
+            if (this.active) e.preventDefault();
+        });
+    },
+
+    revealHudTemporarily() {
+        const stage = document.getElementById('omnios-host-fullscreen-stage');
+        if (!stage || !this.active) return;
+        stage.classList.add('hud-visible');
+        clearTimeout(this.hudTimer);
+        this.hudTimer = setTimeout(() => {
+            const hud = document.getElementById('hfs-hud-bar');
+            const focusedInHud = hud && document.activeElement && hud.contains(document.activeElement);
+            if (!focusedInHud) {
+                stage.classList.remove('hud-visible');
+            }
+        }, 2800);
+    },
+
+    async open(client, { mode = 'web', url = '', path = '', title = 'Android Host Live', winId = null } = {}) {
+        this.ensureBound();
+        if (this.active) {
+            await this.close();
+        }
+        this.client = client || window.omniClient;
+        this.mode = mode;
+        this.winId = winId;
+        this.sessionId = `hfs-${mode}-${Date.now()}`;
+        this.active = true;
+
+        const stage = document.getElementById('omnios-host-fullscreen-stage');
+        const modeBadge = document.getElementById('hfs-mode-badge');
+        const titleEl = document.getElementById('hfs-title');
+        const veil = document.getElementById('hfs-loading-veil');
+        const loadingText = document.getElementById('hfs-loading-text');
+        const streamImg = document.getElementById('hfs-stream-img');
+
+        if (stage) {
+            stage.classList.remove('hidden');
+            stage.focus();
+        }
+        if (modeBadge) {
+            modeBadge.textContent = mode === 'pdf' ? 'HOST PDF' : (mode === 'miniapp' ? 'HOST APP' : 'HOST WEB');
+        }
+        if (titleEl) titleEl.textContent = title || 'Android Host Live';
+        if (loadingText) loadingText.textContent = `Starting ${title || 'Android Host'} Full-Screen...`;
+        if (veil) veil.classList.remove('hidden');
+
+        this.buildHudControls(mode, url);
+        this.revealHudTemporarily();
+
+        const width = Math.min(1920, Math.max(960, Math.round(window.innerWidth)));
+        const height = Math.min(1080, Math.max(540, Math.round(window.innerHeight)));
+
+        try {
+            const res = await fetch(this.client.withAuth('/api/omnios/live/open'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    sessionId: this.sessionId,
+                    mode,
+                    url,
+                    path,
+                    width,
+                    height
+                })
+            });
+            const status = await res.json();
+            if (!this.active) return;
+            this.lastStatus = status;
+            this.syncHudStatus(status);
+            this.startFrameStream(streamImg, veil);
+            this.startStatusPolling();
+        } catch (err) {
+            console.warn('HostFullScreenStage open failed:', err);
+            if (loadingText) loadingText.textContent = 'Host stream connection failed';
+        }
+    },
+
+    startFrameStream(streamImg, veil) {
+        if (!streamImg || !this.sessionId) return;
+        clearInterval(this.pollTimer);
+        this.pollTimer = null;
+
+        let fallbackActive = false;
+        const startPollingFallback = () => {
+            if (fallbackActive || !this.active) return;
+            fallbackActive = true;
+            let inFlight = false;
+            this.pollTimer = setInterval(() => {
+                if (!this.active || !this.sessionId || inFlight) return;
+                inFlight = true;
+                const frameUrl = this.client.withAuth(`/api/omnios/live/frame?sessionId=${encodeURIComponent(this.sessionId)}&t=${Date.now()}`);
+                const loader = new Image();
+                loader.onload = () => {
+                    if (this.active && streamImg) {
+                        streamImg.src = loader.src;
+                        veil?.classList.add('hidden');
+                    }
+                    inFlight = false;
+                };
+                loader.onerror = () => { inFlight = false; };
+                loader.src = frameUrl;
+            }, 85);
+        };
+
+        streamImg.onload = () => {
+            veil?.classList.add('hidden');
+        };
+        streamImg.onerror = () => {
+            startPollingFallback();
+        };
+        streamImg.src = this.client.withAuth(`/api/omnios/live/stream?sessionId=${encodeURIComponent(this.sessionId)}&t=${Date.now()}`);
+
+        // Hide loading veil swiftly once first frame paints or kick in polling if MJPEG stalls
+        setTimeout(() => {
+            if (this.active && veil && !veil.classList.contains('hidden')) {
+                startPollingFallback();
+            }
+        }, 1400);
+    },
+
+    startStatusPolling() {
+        clearInterval(this.statusTimer);
+        this.statusTimer = setInterval(async () => {
+            if (!this.active || !this.sessionId || !this.client) return;
+            try {
+                const res = await fetch(this.client.withAuth(`/api/omnios/live/status?sessionId=${encodeURIComponent(this.sessionId)}`));
+                if (!res.ok) return;
+                const status = await res.json();
+                if (!this.active) return;
+                this.lastStatus = status;
+                this.syncHudStatus(status);
+            } catch (_) {}
+        }, 1500);
+    },
+
+    buildHudControls(mode, initialUrl) {
+        const wrap = document.getElementById('hfs-hud-controls');
+        if (!wrap) return;
+
+        if (mode === 'web') {
+            wrap.innerHTML = `
+                <button class="hfs-btn" id="hfs-web-back" title="Back">◀</button>
+                <button class="hfs-btn" id="hfs-web-fwd" title="Forward">▶</button>
+                <button class="hfs-btn" id="hfs-web-reload" title="Reload">↻</button>
+                <form id="hfs-web-form" style="display:flex;align-items:center;gap:6px;">
+                    <input class="hfs-url-input" id="hfs-web-url" type="text" value="${this.client.escapeHtml(initialUrl || '')}" placeholder="Search or enter URL..." autocomplete="off" spellcheck="false" />
+                    <button class="hfs-btn" type="submit">Go</button>
+                </form>
+            `;
+            wrap.querySelector('#hfs-web-back')?.addEventListener('click', () => this.sendAction('back'));
+            wrap.querySelector('#hfs-web-fwd')?.addEventListener('click', () => this.sendAction('forward'));
+            wrap.querySelector('#hfs-web-reload')?.addEventListener('click', () => this.sendAction('reload'));
+            wrap.querySelector('#hfs-web-form')?.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const inp = wrap.querySelector('#hfs-web-url');
+                if (inp) {
+                    this.navigate(inp.value);
+                    inp.blur();
+                }
+            });
+        } else if (mode === 'pdf') {
+            wrap.innerHTML = `
+                <button class="hfs-btn" id="hfs-pdf-prev">◀</button>
+                <span class="hfs-btn" id="hfs-pdf-page" style="pointer-events:none;">1 / 1</span>
+                <button class="hfs-btn" id="hfs-pdf-next">▶</button>
+                <button class="hfs-btn" id="hfs-pdf-zout">−</button>
+                <button class="hfs-btn" id="hfs-pdf-zin">+</button>
+                <button class="hfs-btn" id="hfs-pdf-fit">Fit Page</button>
+                <button class="hfs-btn" id="hfs-pdf-rot">⟳</button>
+                <button class="hfs-btn" id="hfs-pdf-theme">☀ Day</button>
+            `;
+            const pdfThemes = ['day', 'night', 'sepia'];
+            const pdfThemeLabels = { day: '☀ Day', night: '🌙 Night', sepia: '📖 Sepia' };
+            let curThemeIdx = 0;
+            let curFit = 'width';
+
+            wrap.querySelector('#hfs-pdf-prev')?.addEventListener('click', () => this.sendAction('prev_page'));
+            wrap.querySelector('#hfs-pdf-next')?.addEventListener('click', () => this.sendAction('next_page'));
+            wrap.querySelector('#hfs-pdf-zout')?.addEventListener('click', () => this.sendAction('zoom_out'));
+            wrap.querySelector('#hfs-pdf-zin')?.addEventListener('click', () => this.sendAction('zoom_in'));
+            wrap.querySelector('#hfs-pdf-rot')?.addEventListener('click', () => this.sendAction('rotate'));
+            wrap.querySelector('#hfs-pdf-fit')?.addEventListener('click', (e) => {
+                curFit = curFit === 'width' ? 'page' : 'width';
+                e.currentTarget.textContent = curFit === 'width' ? 'Fit Page' : 'Fit Width';
+                this.sendAction('set_fit', { fitMode: curFit });
+            });
+            wrap.querySelector('#hfs-pdf-theme')?.addEventListener('click', (e) => {
+                curThemeIdx = (curThemeIdx + 1) % pdfThemes.length;
+                const t = pdfThemes[curThemeIdx];
+                e.currentTarget.textContent = pdfThemeLabels[t];
+                this.sendAction('set_theme', { theme: t });
+            });
+        } else {
+            wrap.innerHTML = `
+                <button class="hfs-btn" id="hfs-mini-reload">↻ Reload</button>
+            `;
+            wrap.querySelector('#hfs-mini-reload')?.addEventListener('click', () => this.sendAction('reload'));
+        }
+    },
+
+    syncHudStatus(status) {
+        if (!status) return;
+        const titleEl = document.getElementById('hfs-title');
+        if (titleEl && status.title) titleEl.textContent = status.title;
+
+        if (this.mode === 'web') {
+            const urlInp = document.getElementById('hfs-web-url');
+            if (urlInp && document.activeElement !== urlInp && status.url) {
+                urlInp.value = status.url;
+            }
+        } else if (this.mode === 'pdf') {
+            const pageEl = document.getElementById('hfs-pdf-page');
+            if (pageEl && status.pageCount) {
+                pageEl.textContent = `${(status.page || 0) + 1} / ${status.pageCount}`;
+            }
+        }
+    },
+
+    async navigate(rawUrl) {
+        if (!this.active || !this.sessionId || !this.client) return;
+        const resolved = OmniOS.AppRenderers.resolveBrowserInput(rawUrl, 'google');
+        if (!resolved || resolved === 'about:home') return;
+        try {
+            const res = await fetch(this.client.withAuth('/api/omnios/live/navigate'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: this.sessionId, url: resolved })
+            });
+            const status = await res.json();
+            this.syncHudStatus(status);
+        } catch (_) {}
+    },
+
+    async sendAction(action, extra = {}) {
+        if (!this.active || !this.sessionId || !this.client) return;
+        try {
+            const res = await fetch(this.client.withAuth('/api/omnios/live/action'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: this.sessionId, action, ...extra })
+            });
+            if (res.ok) {
+                const status = await res.json();
+                this.syncHudStatus(status);
+            }
+        } catch (_) {}
+    },
+
+    sendInput(payload) {
+        if (!this.active || !this.sessionId || !this.client) return;
+        fetch(this.client.withAuth('/api/omnios/live/input'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: this.sessionId, ...payload })
+        }).catch(() => {});
+    },
+
+    sendKey(key, ctrl = false, alt = false, shift = false, meta = false) {
+        this.sendInput({ type: 'key', key, ctrl, alt, shift, meta });
+    },
+
+    sendText(text) {
+        this.sendInput({ type: 'text', text });
+    },
+
+    async close() {
+        if (!this.active) return;
+        const sid = this.sessionId;
+        const c = this.client;
+        this.active = false;
+        this.sessionId = null;
+        this.isPointerDown = false;
+        clearInterval(this.pollTimer);
+        clearInterval(this.statusTimer);
+        clearTimeout(this.hudTimer);
+        this.pollTimer = null;
+        this.statusTimer = null;
+
+        const stage = document.getElementById('omnios-host-fullscreen-stage');
+        const streamImg = document.getElementById('hfs-stream-img');
+        if (streamImg) streamImg.removeAttribute('src');
+        if (stage) stage.classList.add('hidden');
+
+        if (sid && c) {
+            fetch(c.withAuth('/api/omnios/live/close'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: sid })
+            }).catch(() => {});
         }
     }
 };
@@ -877,6 +1768,12 @@ OmniOS.AppRenderers = {
             return;
         }
 
+        const parentWinEl = container.closest?.('.os-window');
+        if (parentWinEl) {
+            parentWinEl.dataset.pdfPath = filePath;
+            parentWinEl.dataset.pdfName = fileName;
+        }
+
         container.innerHTML = `
             <div class="pdf-curl-viewer" data-curl-navigable="true">
                 <div class="pdf-curl-toolbar" style="flex-wrap:wrap;gap:6px;">
@@ -895,6 +1792,7 @@ OmniOS.AppRenderers = {
                     <button class="btn-secondary" id="pdf-rotate-${winId}" style="padding:5px 9px; font-size:12px;" title="Rotate 90°">⟳</button>
                     <button class="btn-secondary" id="pdf-theme-${winId}" style="padding:5px 9px; font-size:12px;" title="Reading Theme">☀ Day</button>
                     <button class="btn-secondary" id="pdf-laser-${winId}" style="padding:5px 10px; font-size:12px;" title="Toggle Laser Pointer">🔴</button>
+                    <button class="btn-secondary" id="pdf-host-fullscreen-${winId}" style="padding:5px 10px; font-size:12px; background:rgba(56,189,248,0.2); border-color:rgba(56,189,248,0.45); color:#e0f2fe;" title="Host Full-Screen PDF">⛶ Full</button>
                 </div>
                 <div class="pdf-curl-workspace">
                     <div class="pdf-curl-thumbs" id="pdf-thumbs-${winId}"></div>
@@ -1093,6 +1991,14 @@ OmniOS.AppRenderers = {
             const rect = bookFrame.getBoundingClientRect();
             laserDot.style.left = `${e.clientX - rect.left}px`;
             laserDot.style.top = `${e.clientY - rect.top}px`;
+        });
+        container.querySelector(`#pdf-host-fullscreen-${winId}`)?.addEventListener('click', () => {
+            OmniOS.HostFullScreenStage?.open(client, {
+                mode: 'pdf',
+                path: filePath,
+                title: fileName,
+                winId
+            });
         });
     },
 
@@ -1342,135 +2248,506 @@ OmniOS.AppRenderers = {
     },
 
     // ------------------------------------------------------------------------
-    // C. CAST WEB BROWSER APP (Custom Website, #Search & Host Browser Sync)
+    // C. ZERO-IFRAME WEB BROWSER (Native about:home + Photopea + Android Host Live Stream)
     // ------------------------------------------------------------------------
+    resolveBrowserInput(rawInput, engine = 'google') {
+        const trimmed = String(rawInput || '').trim();
+        if (!trimmed || trimmed === 'about:home' || trimmed === 'about:blank') {
+            return 'about:home';
+        }
+        if (/^https?:\/\//i.test(trimmed)) return trimmed;
+        if (/^#search\s+/i.test(trimmed)) {
+            const q = trimmed.replace(/^#search\s+/i, '').trim();
+            return this.buildSearchUrl(q, engine);
+        }
+        // Check if input looks like a domain, localhost, or IPv4 address
+        if (/^(localhost|(\d{1,3}\.){3}\d{1,3})(:\d+)?(\/.*)?$/i.test(trimmed)) {
+            return `http://${trimmed}`;
+        }
+        if (!/\s/.test(trimmed) && /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed)) {
+            return `https://${trimmed}`;
+        }
+        return this.buildSearchUrl(trimmed, engine);
+    },
+
+    buildSearchUrl(query, engine = 'google') {
+        const enc = encodeURIComponent(query || '');
+        if (engine === 'duckduckgo') return `https://duckduckgo.com/?q=${enc}`;
+        if (engine === 'wikipedia') return `https://en.wikipedia.org/w/index.php?search=${enc}`;
+        if (engine === 'youtube') return `https://www.youtube.com/results?search_query=${enc}`;
+        return `https://www.google.com/search?q=${enc}`;
+    },
+
     renderBrowserApp(client, winId, container, appData) {
-        const initialUrl = appData?.url || '#search OmniOS Desktop Experience';
-        const historyStack = [initialUrl];
-        let historyIdx = 0;
-        let autoSyncHostBrowser = false;
+        const rawInitial = (appData?.url || '').trim();
+        const initialUrl = (!rawInitial || rawInitial.startsWith('#search')) ? 'about:home' : this.resolveBrowserInput(rawInitial, 'google');
+        let selectedEngine = 'google';
+        let nextTabId = 1;
+        const liveSessionId = `br-${winId}`;
+        let liveSessionActive = false;
+        let framePollTimer = null;
+        let statusPollTimer = null;
+        let isSurfacePointerDown = false;
+
+        const createTabState = (url = 'about:home') => ({
+            id: `tab-${winId}-${nextTabId++}`,
+            title: url === 'about:home' ? 'Start Page' : (url.replace(/^https?:\/\//i, '').split('/')[0] || 'Web'),
+            url,
+            history: [url],
+            historyIdx: 0,
+            loading: false
+        });
+
+        const tabs = [createTabState(initialUrl)];
+        let activeTabId = tabs[0].id;
+        const getActiveTab = () => tabs.find(t => t.id === activeTabId) || tabs[0];
+
+        const quickSites = [
+            { title: 'Photopea', icon: '🎨', url: 'https://www.photopea.com', featured: true },
+            { title: 'Google', icon: 'G', url: 'https://www.google.com', featured: false },
+            { title: 'DuckDuckGo', icon: '🦆', url: 'https://duckduckgo.com', featured: false },
+            { title: 'Wikipedia', icon: 'W', url: 'https://en.wikipedia.org', featured: false },
+            { title: 'YouTube', icon: '▶', url: 'https://www.youtube.com', featured: false },
+            { title: 'GitHub', icon: '⌘', url: 'https://github.com', featured: false }
+        ];
 
         container.innerHTML = `
-            <div style="display:flex; flex-direction:column; height:100%; background:#090d16;">
-                <div style="display:flex; align-items:center; gap:8px; padding:8px 12px; background:rgba(15,23,42,0.96); border-bottom:1px solid rgba(255,255,255,0.08); flex-wrap:wrap;">
-                    <button class="btn-secondary" id="br-back-${winId}" data-nav-action="back" style="padding:5px 10px; font-size:12px;" title="Back">◀</button>
-                    <button class="btn-secondary" id="br-fwd-${winId}" style="padding:5px 10px; font-size:12px;" title="Forward">▶</button>
-                    <button class="btn-secondary" id="br-reload-${winId}" style="padding:5px 10px; font-size:12px;" title="Reload">↻</button>
-                    <form id="br-form-${winId}" style="flex:1; min-width:220px; display:flex; gap:6px; margin:0;">
+            <div class="omni-browser-root">
+                <div class="omni-browser-tabs" id="br-tabs-${winId}"></div>
+                <div class="omni-browser-toolbar">
+                    <button class="omni-browser-nav-btn" id="br-back-${winId}" data-nav-action="back" title="Back">◀</button>
+                    <button class="omni-browser-nav-btn" id="br-fwd-${winId}" title="Forward">▶</button>
+                    <button class="omni-browser-nav-btn" id="br-reload-${winId}" title="Reload">↻</button>
+                    <button class="omni-browser-nav-btn" id="br-home-${winId}" title="Home">⌂</button>
+                    <form id="br-form-${winId}" class="omni-browser-omnibox">
+                        <span class="omni-browser-sec-badge" id="br-sec-${winId}">HOME</span>
                         <input
                             type="text"
                             id="br-url-${winId}"
-                            value="${client.escapeHtml(initialUrl)}"
-                            placeholder="Enter custom website (e.g. wikipedia.org) or #search query..."
-                            style="flex:1; padding:7px 12px; border-radius:9px; border:1px solid rgba(255,255,255,0.16); background:rgba(9,13,22,0.95); color:#f8fafc; font-size:13px;"
+                            class="omni-browser-url-input"
+                            value="${initialUrl === 'about:home' ? '' : client.escapeHtml(initialUrl)}"
+                            placeholder="Search web or enter URL (Ctrl+L)..."
+                            autocomplete="off"
+                            spellcheck="false"
                         />
-                        <button type="submit" class="btn-primary" style="padding:6px 14px; font-size:12px;">Go / Search</button>
+                        <button type="submit" class="os-btn primary small" style="border-radius:999px; padding:3px 10px;">Go</button>
                     </form>
-                    <button class="btn-secondary" id="br-search-host-${winId}" style="padding:6px 12px; font-size:12px; background:rgba(16,185,129,0.18); color:#34d399; border:1px solid rgba(52,211,153,0.4);" title="Search or open current URL directly in the Host Device Default Browser">
-                        📱 Open on Host Browser ↗
+                    <button class="omni-browser-nav-btn" id="br-host-full-${winId}" title="Full-Screen on Android Host (F11)" style="width:auto; padding:0 10px; font-size:11.5px; font-weight:700; background:rgba(56,189,248,0.2); border-color:rgba(56,189,248,0.48); color:#e0f2fe;">
+                        ⛶ Full
                     </button>
                 </div>
-                <div style="display:flex; align-items:center; gap:8px; padding:6px 12px; background:rgba(30,41,59,0.72); border-bottom:1px solid rgba(255,255,255,0.06); font-size:11px; flex-wrap:wrap;">
-                    <span style="color:#94a3b8; font-weight:600;">Portals:</span>
-                    <button class="btn-secondary br-quick" data-url="#search Latest Technology News" style="padding:3px 9px; font-size:11px;">🔍 Search Portal</button>
-                    <button class="btn-secondary br-quick" data-url="https://en.m.wikipedia.org" style="padding:3px 9px; font-size:11px;">Wikipedia</button>
-                    <button class="btn-secondary br-quick" data-url="https://news.ycombinator.com" style="padding:3px 9px; font-size:11px;">Hacker News</button>
-                    <button class="btn-secondary br-quick" data-url="https://lite.cnn.com" style="padding:3px 9px; font-size:11px;">CNN Lite</button>
-                    <button class="btn-secondary br-quick" data-url="https://html.duckduckgo.com/html/" style="padding:3px 9px; font-size:11px;">DuckDuckGo Lite</button>
-                    <label style="margin-left:auto; display:flex; align-items:center; gap:6px; cursor:pointer; color:#cbd5e1;" title="When enabled, every search or URL also opens in the Host Android device default browser">
-                        <input type="checkbox" id="br-autosync-host-${winId}" />
-                        <span>Auto-Open on Host Default Browser</span>
-                    </label>
-                    <span id="br-status-${winId}" style="color:#38bdf8; font-weight:600;"></span>
+                <div class="omni-browser-progress-track">
+                    <div class="omni-browser-progress-bar" id="br-progress-${winId}"></div>
                 </div>
-                <iframe
-                    id="br-frame-${winId}"
-                    style="flex:1; width:100%; border:none; background:#090d16;"
-                    sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
-                ></iframe>
+                <div class="omni-browser-stage" id="br-stage-${winId}" style="position:relative; flex:1; min-height:0; overflow:hidden;">
+                    <div class="omni-browser-home" id="br-home-view-${winId}">
+                        <div class="br-home-hero">
+                            <div class="br-home-brand">OmniOS Web</div>
+                            <div class="br-home-engines" id="br-engines-${winId}">
+                                <button type="button" class="br-engine-pill active" data-engine="google">Google</button>
+                                <button type="button" class="br-engine-pill" data-engine="duckduckgo">DuckDuckGo</button>
+                                <button type="button" class="br-engine-pill" data-engine="wikipedia">Wikipedia</button>
+                                <button type="button" class="br-engine-pill" data-engine="youtube">YouTube</button>
+                            </div>
+                        </div>
+                        <form class="br-home-search-form" id="br-home-search-form-${winId}">
+                            <input
+                                type="text"
+                                id="br-home-search-input-${winId}"
+                                class="br-home-search-input"
+                                placeholder="Search keywords or paste a website address..."
+                                autocomplete="off"
+                                spellcheck="false"
+                            />
+                            <button type="submit" class="os-btn primary small" style="border-radius:999px; padding:7px 16px;">Search</button>
+                        </form>
+                        <div class="br-home-grid">
+                            ${quickSites.map(s => `
+                                <button type="button" class="br-home-card ${s.featured ? 'featured' : ''}" data-launch-url="${client.escapeHtml(s.url)}">
+                                    <span class="br-home-card-icon">${s.icon}</span>
+                                    <span class="br-home-card-title">${client.escapeHtml(s.title)}</span>
+                                </button>
+                            `).join('')}
+                        </div>
+                    </div>
+                    <div class="omni-browser-live-surface hidden" id="br-live-surface-${winId}">
+                        <img class="omni-browser-live-img" id="br-live-img-${winId}" alt="Live Web Stream" draggable="false" />
+                    </div>
+                </div>
+                <div class="omni-browser-statusbar">
+                    <span id="br-status-${winId}" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Start Page</span>
+                    <span id="br-meta-${winId}" style="flex-shrink:0;">Host Live Engine</span>
+                </div>
             </div>
         `;
 
+        const tabsBar = container.querySelector(`#br-tabs-${winId}`);
         const urlInput = container.querySelector(`#br-url-${winId}`);
-        const iframe = container.querySelector(`#br-frame-${winId}`);
+        const homeView = container.querySelector(`#br-home-view-${winId}`);
+        const liveSurface = container.querySelector(`#br-live-surface-${winId}`);
+        const liveImg = container.querySelector(`#br-live-img-${winId}`);
         const statusEl = container.querySelector(`#br-status-${winId}`);
+        const metaEl = container.querySelector(`#br-meta-${winId}`);
+        const secBadge = container.querySelector(`#br-sec-${winId}`);
+        const progressBar = container.querySelector(`#br-progress-${winId}`);
         const backBtn = container.querySelector(`#br-back-${winId}`);
         const fwdBtn = container.querySelector(`#br-fwd-${winId}`);
-        const autoSyncCheckbox = container.querySelector(`#br-autosync-host-${winId}`);
+        const homeSearchInput = container.querySelector(`#br-home-search-input-${winId}`);
 
-        const dispatchToHostDefaultBrowser = async (rawQueryOrUrl) => {
-            if (statusEl) statusEl.textContent = 'Launching on Host Browser...';
-            try {
-                const res = await fetch(client.withAuth('/api/browser/open-on-host'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ url: rawQueryOrUrl })
+        const syncParentDataset = (tab) => {
+            const winEl = container.closest?.('.os-window');
+            if (winEl && tab) {
+                winEl.dataset.activeBrowserUrl = tab.url;
+                winEl.dataset.activeBrowserTitle = tab.title;
+            }
+        };
+
+        const sendLiveInput = (payload) => {
+            if (!liveSessionActive) return;
+            fetch(client.withAuth('/api/omnios/live/input'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: liveSessionId, ...payload })
+            }).catch(() => {});
+        };
+        if (liveSurface) {
+            liveSurface.__omniLiveSendInput = sendLiveInput;
+        }
+
+        const stopLivePolling = () => {
+            clearInterval(framePollTimer);
+            clearInterval(statusPollTimer);
+            framePollTimer = null;
+            statusPollTimer = null;
+        };
+
+        const closeLiveSession = () => {
+            stopLivePolling();
+            if (!liveSessionActive) return;
+            liveSessionActive = false;
+            if (liveImg) liveImg.removeAttribute('src');
+            fetch(client.withAuth('/api/omnios/live/close'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: liveSessionId })
+            }).catch(() => {});
+        };
+
+        const startLiveStream = () => {
+            if (!liveImg || !liveSessionActive) return;
+            clearInterval(framePollTimer);
+            framePollTimer = null;
+
+            let fallbackActive = false;
+            const startFallback = () => {
+                if (fallbackActive || !liveSessionActive) return;
+                fallbackActive = true;
+                let inFlight = false;
+                framePollTimer = setInterval(() => {
+                    if (!document.body.contains(container)) {
+                        closeLiveSession();
+                        return;
+                    }
+                    if (!liveSessionActive || inFlight) return;
+                    inFlight = true;
+                    const loader = new Image();
+                    loader.onload = () => {
+                        if (liveSessionActive && liveImg) liveImg.src = loader.src;
+                        inFlight = false;
+                    };
+                    loader.onerror = () => { inFlight = false; };
+                    loader.src = client.withAuth(`/api/omnios/live/frame?sessionId=${encodeURIComponent(liveSessionId)}&t=${Date.now()}`);
+                }, 90);
+            };
+
+            liveImg.onerror = () => startFallback();
+            liveImg.src = client.withAuth(`/api/omnios/live/stream?sessionId=${encodeURIComponent(liveSessionId)}&t=${Date.now()}`);
+
+            clearInterval(statusPollTimer);
+            statusPollTimer = setInterval(async () => {
+                if (!document.body.contains(container)) {
+                    closeLiveSession();
+                    return;
+                }
+                if (!liveSessionActive) return;
+                try {
+                    const res = await fetch(client.withAuth(`/api/omnios/live/status?sessionId=${encodeURIComponent(liveSessionId)}`));
+                    if (!res.ok) return;
+                    const st = await res.json();
+                    const tab = getActiveTab();
+                    if (!tab || tab.url === 'about:home') return;
+                    if (st.url) {
+                        tab.url = st.url;
+                        if (tab.history[tab.historyIdx] !== st.url) tab.history[tab.historyIdx] = st.url;
+                    }
+                    if (st.title) tab.title = String(st.title).slice(0, 42);
+                    tab.loading = Boolean(st.isLoading);
+                    if (progressBar) {
+                        const pct = st.isLoading ? Math.max(18, Number(st.progress || 35)) : 0;
+                        progressBar.classList.toggle('loading', Boolean(st.isLoading));
+                        progressBar.style.width = `${pct}%`;
+                    }
+                    if (statusEl) statusEl.textContent = st.isLoading ? `Loading ${st.url || tab.url}...` : (st.url || tab.url);
+                    syncParentDataset(tab);
+                    updateChromeState();
+                } catch (_) {}
+            }, 1400);
+        };
+
+        const updateChromeState = () => {
+            const tab = getActiveTab();
+            if (!tab) return;
+            const isHome = tab.url === 'about:home';
+            if (urlInput && document.activeElement !== urlInput) {
+                urlInput.value = isHome ? '' : tab.url;
+            }
+            if (backBtn) backBtn.disabled = tab.historyIdx <= 0 && !liveSessionActive;
+            if (fwdBtn) fwdBtn.disabled = tab.historyIdx >= tab.history.length - 1;
+            if (secBadge) {
+                secBadge.textContent = isHome ? 'HOME' : (tab.url.startsWith('https://') ? 'HOST LIVE' : 'HTTP');
+            }
+            if (metaEl) {
+                const idx = tabs.findIndex(t => t.id === tab.id) + 1;
+                metaEl.textContent = `Tab ${idx}/${tabs.length} · ${isHome ? 'Ready' : 'Android Host'}`;
+            }
+            syncParentDataset(tab);
+            renderTabsBar();
+        };
+
+        const renderTabsBar = () => {
+            if (!tabsBar) return;
+            tabsBar.innerHTML = tabs.map(t => `
+                <div class="omni-browser-tab ${t.id === activeTabId ? 'active' : ''}" data-tab-id="${t.id}" title="${client.escapeHtml(t.title)}">
+                    <span class="omni-browser-tab-title">${client.escapeHtml(t.title || 'Start Page')}</span>
+                    ${tabs.length > 1 ? `<button class="omni-browser-tab-close" data-close-tab="${t.id}" title="Close Tab">×</button>` : ''}
+                </div>
+            `).join('') + `<button class="omni-browser-newtab" id="br-newtab-${winId}" title="New Tab (Ctrl+T)">+</button>`;
+
+            tabsBar.querySelectorAll('.omni-browser-tab').forEach(el => {
+                el.addEventListener('click', (e) => {
+                    if (e.target?.closest?.('.omni-browser-tab-close')) return;
+                    const tid = el.getAttribute('data-tab-id');
+                    if (tid && tid !== activeTabId) {
+                        activeTabId = tid;
+                        const t = getActiveTab();
+                        navigateTo(t.url, false);
+                    }
                 });
-                const json = await res.json();
-                if (statusEl) {
-                    statusEl.textContent = (json.success || json.ok) ? 'Opened on Host Browser ✓' : 'Host launch blocked';
-                    setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 3000);
+            });
+
+            tabsBar.querySelectorAll('.omni-browser-tab-close').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const tid = btn.getAttribute('data-close-tab');
+                    const idx = tabs.findIndex(t => t.id === tid);
+                    if (idx >= 0 && tabs.length > 1) {
+                        tabs.splice(idx, 1);
+                        if (activeTabId === tid) {
+                            activeTabId = tabs[Math.max(0, idx - 1)].id;
+                            const nextTab = getActiveTab();
+                            navigateTo(nextTab.url, false);
+                        } else {
+                            updateChromeState();
+                        }
+                    }
+                });
+            });
+
+            tabsBar.querySelector(`#br-newtab-${winId}`)?.addEventListener('click', () => {
+                const nt = createTabState('about:home');
+                tabs.push(nt);
+                activeTabId = nt.id;
+                navigateTo('about:home', false);
+            });
+        };
+
+        const navigateTo = async (rawInput, pushHistory = true) => {
+            const tab = getActiveTab();
+            if (!tab) return;
+            const resolved = this.resolveBrowserInput(rawInput, selectedEngine);
+            tab.url = resolved;
+            if (pushHistory && tab.history[tab.historyIdx] !== resolved) {
+                tab.history.splice(tab.historyIdx + 1);
+                tab.history.push(resolved);
+                tab.historyIdx = tab.history.length - 1;
+            }
+
+            if (resolved === 'about:home') {
+                tab.title = 'Start Page';
+                tab.loading = false;
+                homeView?.classList.remove('hidden');
+                liveSurface?.classList.add('hidden');
+                if (statusEl) statusEl.textContent = 'Start Page';
+                if (progressBar) { progressBar.classList.remove('loading'); progressBar.style.width = '0%'; }
+                updateChromeState();
+                return;
+            }
+
+            tab.title = resolved.replace(/^https?:\/\//i, '').split('/')[0] || 'Web';
+            tab.loading = true;
+            homeView?.classList.add('hidden');
+            liveSurface?.classList.remove('hidden');
+            if (statusEl) statusEl.textContent = `Connecting Android Host to ${resolved}...`;
+            if (progressBar) { progressBar.classList.add('loading'); progressBar.style.width = '30%'; }
+            updateChromeState();
+
+            const stageRect = liveSurface?.getBoundingClientRect();
+            const width = Math.min(1600, Math.max(960, Math.round((stageRect?.width || 1024) * 1.15)));
+            const height = Math.min(1000, Math.max(600, Math.round((stageRect?.height || 640) * 1.15)));
+
+            try {
+                if (!liveSessionActive) {
+                    const res = await fetch(client.withAuth('/api/omnios/live/open'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            sessionId: liveSessionId,
+                            mode: 'web',
+                            url: resolved,
+                            width,
+                            height
+                        })
+                    });
+                    if (res.ok) {
+                        liveSessionActive = true;
+                        startLiveStream();
+                    }
+                } else {
+                    await fetch(client.withAuth('/api/omnios/live/navigate'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ sessionId: liveSessionId, url: resolved })
+                    });
                 }
             } catch (_) {
-                if (statusEl) statusEl.textContent = 'Connection error';
+                if (statusEl) statusEl.textContent = 'Host WebView connection error';
             }
         };
 
-        const navigateTo = (rawInput, pushHistory = true) => {
-            const trimmed = (rawInput || '').trim() || '#search OmniOS Desktop';
-            if (urlInput) urlInput.value = trimmed;
-            if (pushHistory && historyStack[historyIdx] !== trimmed) {
-                historyStack.splice(historyIdx + 1);
-                historyStack.push(trimmed);
-                historyIdx = historyStack.length - 1;
-            }
-            if (backBtn) backBtn.disabled = historyIdx <= 0;
-            if (fwdBtn) fwdBtn.disabled = historyIdx >= historyStack.length - 1;
-            if (iframe) {
-                iframe.src = client.withAuth(`/api/browser/proxy?url=${encodeURIComponent(trimmed)}`);
-            }
-            if (autoSyncHostBrowser && pushHistory) {
-                dispatchToHostDefaultBrowser(trimmed);
-            }
-        };
+        // Direct mouse/touch/wheel interaction on in-window Live WebView Surface
+        if (liveSurface) {
+            const normCoords = (e) => {
+                const rect = liveSurface.getBoundingClientRect();
+                return {
+                    nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+                    ny: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
+                };
+            };
+            liveSurface.addEventListener('pointerdown', (e) => {
+                if (e.button !== 0) return;
+                if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+                isSurfacePointerDown = true;
+                const { nx, ny } = normCoords(e);
+                sendLiveInput({ type: 'mousedown', nx, ny });
+            });
+            liveSurface.addEventListener('pointermove', (e) => {
+                if (!isSurfacePointerDown) return;
+                const { nx, ny } = normCoords(e);
+                sendLiveInput({ type: 'mousemove', nx, ny });
+            });
+            liveSurface.addEventListener('pointerup', (e) => {
+                if (!isSurfacePointerDown) return;
+                isSurfacePointerDown = false;
+                const { nx, ny } = normCoords(e);
+                sendLiveInput({ type: 'mouseup', nx, ny });
+            });
+            liveSurface.addEventListener('click', (e) => {
+                const { nx, ny } = normCoords(e);
+                sendLiveInput({ type: 'click', nx, ny });
+            });
+            liveSurface.addEventListener('dblclick', (e) => {
+                const { nx, ny } = normCoords(e);
+                sendLiveInput({ type: 'dblclick', nx, ny });
+            });
+            liveSurface.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const { nx, ny } = normCoords(e);
+                sendLiveInput({ type: 'wheel', nx, ny, dx: e.deltaX, dy: e.deltaY });
+            }, { passive: false });
+        }
 
-        window.addEventListener('message', (e) => {
-            if (e.data && (e.data.type === 'omnios-browser-nav' || e.data.type === 'omnios_browser_navigate') && e.data.url) {
-                navigateTo(e.data.url, true);
-            }
+        // Toolbar & Homepage Event Bindings
+        urlInput?.addEventListener('focus', () => {
+            setTimeout(() => urlInput.select(), 0);
         });
-
-        autoSyncCheckbox?.addEventListener('change', () => {
-            autoSyncHostBrowser = Boolean(autoSyncCheckbox.checked);
-            if (autoSyncHostBrowser && urlInput?.value) {
-                dispatchToHostDefaultBrowser(urlInput.value);
-            }
-        });
-
         container.querySelector(`#br-form-${winId}`)?.addEventListener('submit', (e) => {
             e.preventDefault();
             navigateTo(urlInput.value, true);
+            urlInput?.blur();
         });
+        container.querySelector(`#br-home-search-form-${winId}`)?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            if (homeSearchInput?.value?.trim()) {
+                navigateTo(homeSearchInput.value, true);
+                homeSearchInput.value = '';
+            }
+        });
+        container.querySelectorAll(`#br-engines-${winId} .br-engine-pill`).forEach(pill => {
+            pill.addEventListener('click', () => {
+                selectedEngine = pill.dataset.engine || 'google';
+                container.querySelectorAll(`#br-engines-${winId} .br-engine-pill`).forEach(p => {
+                    p.classList.toggle('active', p === pill);
+                });
+            });
+        });
+        container.querySelectorAll('.br-home-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const u = card.getAttribute('data-launch-url');
+                if (u) navigateTo(u, true);
+            });
+        });
+
         backBtn?.addEventListener('click', () => {
-            if (historyIdx > 0) {
-                historyIdx--;
-                navigateTo(historyStack[historyIdx], false);
+            const tab = getActiveTab();
+            if (tab && tab.historyIdx > 0) {
+                tab.historyIdx--;
+                navigateTo(tab.history[tab.historyIdx], false);
+            } else if (liveSessionActive) {
+                fetch(client.withAuth('/api/omnios/live/action'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionId: liveSessionId, action: 'back' })
+                }).catch(() => {});
             }
         });
         fwdBtn?.addEventListener('click', () => {
-            if (historyIdx < historyStack.length - 1) {
-                historyIdx++;
-                navigateTo(historyStack[historyIdx], false);
+            const tab = getActiveTab();
+            if (tab && tab.historyIdx < tab.history.length - 1) {
+                tab.historyIdx++;
+                navigateTo(tab.history[tab.historyIdx], false);
+            } else if (liveSessionActive) {
+                fetch(client.withAuth('/api/omnios/live/action'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionId: liveSessionId, action: 'forward' })
+                }).catch(() => {});
             }
         });
         container.querySelector(`#br-reload-${winId}`)?.addEventListener('click', () => {
-            navigateTo(urlInput.value, false);
+            const tab = getActiveTab();
+            if (!tab || tab.url === 'about:home') return;
+            if (liveSessionActive) {
+                fetch(client.withAuth('/api/omnios/live/action'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sessionId: liveSessionId, action: 'reload' })
+                }).catch(() => {});
+            } else {
+                navigateTo(tab.url, false);
+            }
         });
-        container.querySelectorAll('.br-quick').forEach(btn => {
-            btn.addEventListener('click', () => navigateTo(btn.dataset.url, true));
+        container.querySelector(`#br-home-${winId}`)?.addEventListener('click', () => {
+            navigateTo('about:home', true);
         });
-        container.querySelector(`#br-search-host-${winId}`)?.addEventListener('click', () => {
-            dispatchToHostDefaultBrowser(urlInput.value);
+        container.querySelector(`#br-host-full-${winId}`)?.addEventListener('click', () => {
+            const tab = getActiveTab();
+            const targetUrl = (!tab || tab.url === 'about:home') ? 'https://www.google.com' : tab.url;
+            OmniOS.HostFullScreenStage?.open(client, {
+                mode: 'web',
+                url: targetUrl,
+                title: tab?.title || 'Web Browser',
+                winId
+            });
         });
 
         navigateTo(initialUrl, false);

@@ -39,35 +39,49 @@
   <!-- 3. Host Touch Lock Barrier (pointer-events: none unless Host Admin disables touch) -->
   <div id="omnios-touch-plane"></div>
 
-  <!-- 3b. Interactive 2-Stage Remote Boot (3-Dot Assistant Bounce -> Samsung DeX Horizontal Light Sweep) -->
+  <!-- 3b. Interactive 2-Stage Boot (Pure Black Minimal Spinner + Connected -> Center White Dot Expand -> "booting DEX") -->
   <div id="omnios-boot-stage" class="boot-stage hidden">
-    <!-- Stage 1: 3-Dot Assistant-Style Waiting Bounce -->
-    <div id="boot-phase-3dots" class="boot-phase">
-      <div class="three-dots-assistant">
-        <span class="asst-dot d1"></span>
-        <span class="asst-dot d2"></span>
-        <span class="asst-dot d3"></span>
+    <!-- Stage 1: Pure Blank Black Screen + Small Centered CSS Spinner + Top-Right Connected -->
+    <div id="boot-phase-waiting" class="boot-phase">
+      <div class="boot-connected-tag" id="boot-connected-tag">
+        <span class="boot-connected-dot"></span>
+        <span>Connected</span>
       </div>
-      <div class="boot-waiting-caption">Touch the host touchpad to start</div>
+      <div class="boot-mini-spinner" aria-label="Waiting for host touchpad"></div>
     </div>
 
-    <!-- Stage 2: Samsung DeX Glowing Horizontal Light Sweep -->
+    <!-- Stage 2: Center White Dot Expanding to Infinity (2s) -> Gradient "booting DEX" Fade In/Out -->
     <div id="boot-phase-dex" class="boot-phase hidden">
-      <div class="dex-logo-stage">
-        <div class="dex-light-sweep"></div>
-        <div class="dex-wordmark" aria-label="DeX">
-          <span class="dex-letter dex-cap-d">D</span><span class="dex-letter dex-low-e">e</span><span class="dex-letter dex-cap-x">X</span>
-        </div>
-        <div class="dex-ambient-halo"></div>
+      <div id="boot-dot-expand" class="boot-dot-expand"></div>
+      <div id="boot-dex-text" class="boot-dex-text" aria-label="booting DEX">
+        <span class="boot-dex-prefix">booting</span>
+        <span class="boot-dex-brand">DEX</span>
       </div>
     </div>
   </div>
 
-  <!-- 3c. 60fps Virtual Hardware Cursor for Remote Touchpad Control -->
-  <div id="omnios-virtual-cursor" class="virtual-cursor hidden">
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-      <path d="M4 2L20 11.5L12.2 13.4L9.2 21L4 2Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8" stroke-linejoin="round"/>
-    </svg>
+  <!-- 3c. macOS-Animated 60fps Virtual Hardware Cursor for Remote Touchpad Control -->
+  <div id="omnios-virtual-cursor" class="virtual-cursor cursor-default hidden">
+    <div class="vcursor-inner" id="omnios-vcursor-inner">
+      <svg class="vcursor-svg vcursor-arrow" width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M4.2 2.2L19.4 13.4L12.6 14.3L15.4 20.5L12.9 21.6L10.1 15.4L5.6 19.6L4.2 2.2Z" fill="#0B0F19" stroke="#FFFFFF" stroke-width="1.65" stroke-linejoin="round"/>
+      </svg>
+      <svg class="vcursor-svg vcursor-pointer" width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M9.2 3.4V12.2M9.2 3.4C9.2 2.55 9.85 1.9 10.7 1.9C11.55 1.9 12.2 2.55 12.2 3.4V10.4M12.2 10.4C12.2 9.55 12.85 8.9 13.7 8.9C14.55 8.9 15.2 9.55 15.2 10.4V11.3M15.2 10.9C15.2 10.1 15.85 9.45 16.65 9.45C17.45 9.45 18.1 10.1 18.1 10.9V12.4M18.1 12C18.1 11.4 18.55 10.95 19.15 10.95C19.75 10.95 20.2 11.4 20.2 12V16C20.2 19.35 17.45 22 14.1 22H12.2C10.1 22 8.2 20.8 7.3 18.9L5.2 14.5C4.85 13.75 5.15 12.85 5.9 12.48C6.65 12.12 7.55 12.42 7.92 13.15L9.2 15.1" fill="#FFFFFF" stroke="#0B0F19" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <svg class="vcursor-svg vcursor-text" width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M8.5 3.5H15.5M8.5 20.5H15.5M12 3.5V20.5" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+        <path d="M8.5 3.5H15.5M8.5 20.5H15.5M12 3.5V20.5" stroke="#0B0F19" stroke-width="1.7" stroke-linecap="round"/>
+      </svg>
+      <svg class="vcursor-svg vcursor-crosshair" width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M12 3V21M3 12H21" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round"/>
+        <path d="M12 3V21M3 12H21" stroke="#0B0F19" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+      <svg class="vcursor-svg vcursor-resize" width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path d="M4 12H20M4 12L8 8M4 12L8 16M20 12L16 8M20 12L16 16" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M4 12H20M4 12L8 8M4 12L8 16M20 12L16 8M20 12L16 16" stroke="#0B0F19" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
     <div class="virtual-cursor-ripple"></div>
   </div>
 
@@ -163,6 +177,26 @@
     <div id="desktop-icons" class="desktop-icons"></div>
     <div id="snap-preview-overlay" class="snap-preview-overlay hidden"></div>
     <div id="window-container" class="windows-layer"></div>
+  </div>
+
+  <!-- 5b. Full-Coverage Android Host Frame Stream Stage (Web, Mini-Apps & PDF Reader at 100vw x 100vh) -->
+  <div id="omnios-host-fullscreen-stage" class="hfs-stage hidden" tabindex="0">
+    <div class="hfs-hover-trigger" id="hfs-hover-trigger"></div>
+    <div class="hfs-hud-bar" id="hfs-hud-bar">
+      <div class="hfs-hud-left">
+        <button class="hfs-exit-btn" id="hfs-exit-btn" title="Exit Full-Screen (Esc)">✕ Exit</button>
+        <span class="hfs-mode-badge" id="hfs-mode-badge">HOST LIVE</span>
+        <span class="hfs-title" id="hfs-title">Android Host Stream</span>
+      </div>
+      <div class="hfs-hud-controls" id="hfs-hud-controls"></div>
+    </div>
+    <div class="hfs-viewport" id="hfs-viewport">
+      <img id="hfs-stream-img" class="hfs-stream-img" alt="Android Host Live Frame" draggable="false" />
+      <div class="hfs-loading-veil hidden" id="hfs-loading-veil">
+        <div class="boot-mini-spinner"></div>
+        <span id="hfs-loading-text">Starting Android Host Renderer...</span>
+      </div>
+    </div>
   </div>
 
   <!-- 6. App Launcher Overlay -->

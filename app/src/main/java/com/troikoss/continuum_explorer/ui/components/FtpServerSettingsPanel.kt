@@ -303,11 +303,11 @@ fun FtpServerSettingsPanel(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            if (!unifiedState.isHttpTransportRunning) {
-                ServerManager.startHttpServer(context)
+            if (!unifiedState.isFtpRunning) {
+                ServerManager.startFtpServer(context)
             }
             ContinuumHubService.startScreenCast(context, result.resultCode, result.data!!)
-            Toast.makeText(context, "Screen Share started", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Screen Share started inside FTP Portal", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "Screen capture permission denied", Toast.LENGTH_SHORT).show()
         }
@@ -423,8 +423,8 @@ fun FtpServerSettingsPanel(
                         autoStartServer = false
                     )
                 } else {
-                    if (!unifiedState.isHttpRunning) {
-                        ServerManager.startHttpServer(context)
+                    if (!unifiedState.isFtpRunning) {
+                        ServerManager.startFtpServer(context)
                     }
                     SyncPlayManager.loadMediaFile(
                         context = context,
@@ -1070,6 +1070,10 @@ fun FtpServerSettingsPanel(
                         onShowQr = { title, content, label ->
                             qrPopup = QrPopupPayload(title, content, label)
                         },
+                        isLockedByFtp = unifiedState.isFtpExclusiveLockActive,
+                        onStopFtpToUnlock = {
+                            ServerManager.stopFtpServer(context, graceful = true)
+                        },
                         serviceMode = webServiceMode
                     )
                 }
@@ -1131,7 +1135,27 @@ fun FtpServerSettingsPanel(
                     onShowQr = { title, content, address ->
                         qrPopup = QrPopupPayload(title, content, address)
                     },
-                    onShowLogs = { showLogsDialog = true }
+                    onShowLogs = { showLogsDialog = true },
+                    portalWebUrl = httpWebUrl,
+                    isScreenShareRunning = unifiedState.isScreenCasting,
+                    onStartScreenShare = {
+                        try {
+                            val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                            screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Screen Share unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onStopScreenShare = {
+                        ContinuumHubService.stopScreenCast(context)
+                        Toast.makeText(context, "Screen Share stopped", Toast.LENGTH_SHORT).show()
+                    },
+                    syncRoomState = syncRoomState,
+                    liveSyncPosMs = liveSyncPosMs,
+                    onSelectSyncPlayMedia = {
+                        syncPlayFromCasting = false
+                        showSyncPlayMediaPicker = true
+                    }
                 )
 
                 else -> HostingCastingTab(

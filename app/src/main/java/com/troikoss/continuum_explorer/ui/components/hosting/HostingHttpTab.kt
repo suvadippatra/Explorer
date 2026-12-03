@@ -241,6 +241,8 @@ fun HostingHttpTab(
     onSelectSyncPlayMedia: () -> Unit,
     onStopSyncPlay: () -> Unit,
     onShowQr: (title: String, content: String, address: String) -> Unit,
+    isLockedByFtp: Boolean = false,
+    onStopFtpToUnlock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -252,13 +254,17 @@ fun HostingHttpTab(
     var showPreviewModal by remember { mutableStateOf(false) }
 
     val localPreviewBaseUrl = "http://127.0.0.1:$httpPort"
-    val activeLocalPreviewUrl = remember(previewRouteIndex, localPreviewBaseUrl, websiteTargetPath) {
-        when (previewRouteIndex) {
-            1 -> "$localPreviewBaseUrl/portal"
-            2 -> "$localPreviewBaseUrl/screenshare"
-            3 -> "$localPreviewBaseUrl/syncplay"
-            4 -> "$localPreviewBaseUrl/miniapps"
-            else -> localPreviewBaseUrl
+    val activeLocalPreviewUrl = remember(previewRouteIndex, localPreviewBaseUrl, websiteTargetPath, serviceMode) {
+        if (serviceMode == HostingWebServiceMode.WEB_PORTAL) {
+            localPreviewBaseUrl
+        } else {
+            when (previewRouteIndex) {
+                1 -> "$localPreviewBaseUrl/portal"
+                2 -> "$localPreviewBaseUrl/screenshare"
+                3 -> "$localPreviewBaseUrl/syncplay"
+                4 -> "$localPreviewBaseUrl/miniapps"
+                else -> localPreviewBaseUrl
+            }
         }
     }
 
@@ -313,7 +319,8 @@ fun HostingHttpTab(
                         onPreviewRouteChange = { previewRouteIndex = it },
                         reloadNonce = webViewReloadNonce,
                         onReload = { webViewReloadNonce++ },
-                        onStartHttp = onStartHttp
+                        onStartHttp = onStartHttp,
+                        isCustomWebsiteOnly = serviceMode == HostingWebServiceMode.WEB_PORTAL
                     )
                 }
             }
@@ -370,17 +377,58 @@ fun HostingHttpTab(
             modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isLockedByFtp) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = cs.errorContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("http_ftp_lock_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "FTP Portal Active — Stop FTP to start Web Server",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier.weight(1f).padding(end = 10.dp)
+                        )
+                        Button(
+                            onClick = onStopFtpToUnlock,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = cs.error,
+                                contentColor = cs.onError
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(34.dp.scaled(uiScale))
+                                .testTag("http_unlock_stop_ftp_button")
+                        ) {
+                            Text("Stop FTP", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             HttpServerControlCard(
                 context = context,
                 isWideScreen = isWideScreen,
                 isHttpRunning = isHttpRunning,
+                isLockedByFtp = isLockedByFtp,
                 httpPortalUrl = httpPortalUrl,
                 onStartHttp = onStartHttp,
                 onStopHttp = onStopHttp,
                 onReloadHttp = onApplyHttpConfig,
                 onShowQr = { onShowQr("Web Server QR", httpPortalUrl, httpPortalUrl) },
                 onOpenPreview = {
-                    if (!isHttpRunning) onStartHttp()
+                    if (!isHttpRunning && !isLockedByFtp) onStartHttp()
                     previewRouteIndex = 0
                     webViewReloadNonce++
                     showPreviewModal = true
@@ -400,22 +448,6 @@ fun HostingHttpTab(
             modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            HttpMiniAppsStudioCard(
-                context = context,
-                httpPortalUrl = httpPortalUrl,
-                isHttpRunning = isHttpRunning,
-                onStartHttp = onStartHttp,
-                onOpenMiniAppsPreview = {
-                    if (!isHttpRunning) onStartHttp()
-                    previewRouteIndex = 4
-                    webViewReloadNonce++
-                    showPreviewModal = true
-                },
-                onShowQr = {
-                    onShowQr("Mini-Apps QR", httpPortalUrl, httpPortalUrl)
-                }
-            )
-
             HttpAdvancedPortAndSecurityCard(
                 isHttpRunning = isHttpRunning,
                 httpPortInput = httpPortInput,
@@ -461,6 +493,7 @@ private fun HttpServerControlCard(
     context: Context,
     isWideScreen: Boolean,
     isHttpRunning: Boolean,
+    isLockedByFtp: Boolean = false,
     httpPortalUrl: String,
     onStartHttp: () -> Unit,
     onStopHttp: () -> Unit,
@@ -527,6 +560,7 @@ private fun HttpServerControlCard(
 
                     Button(
                         onClick = if (isHttpRunning) onStopHttp else onStartHttp,
+                        enabled = isHttpRunning || !isLockedByFtp,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isHttpRunning) cs.errorContainer else cs.primary,
@@ -644,8 +678,25 @@ private fun HttpContentSourceCard(
     val cs = MaterialTheme.colorScheme
     val uiScale = LocalUiScale.current
     val isCustomSite = websiteTargetPath.isNotBlank()
-    val folderName = remember(websiteTargetPath) {
-        if (websiteTargetPath.isBlank()) "Shared" else File(websiteTargetPath).name.ifBlank { websiteTargetPath }
+    val resolvedEntry = remember(websiteTargetPath) {
+        if (websiteTargetPath.isNotBlank()) {
+            com.troikoss.continuum_explorer.server.KtorEmbeddedServer.resolveCustomWebsiteEntry(File(websiteTargetPath))
+        } else null
+    }
+    val folderName = remember(websiteTargetPath, resolvedEntry) {
+        when {
+            websiteTargetPath.isBlank() -> "Not selected"
+            resolvedEntry?.entryHtml != null -> {
+                val base = File(websiteTargetPath)
+                if (base.isDirectory) {
+                    runCatching { "${base.name}/${resolvedEntry.entryHtml.relativeTo(base).path}" }
+                        .getOrDefault(resolvedEntry.entryHtml.name)
+                } else {
+                    resolvedEntry.entryHtml.name
+                }
+            }
+            else -> File(websiteTargetPath).name.ifBlank { websiteTargetPath }
+        }
     }
 
     Surface(
@@ -666,7 +717,7 @@ private fun HttpContentSourceCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Content Source",
+                    text = "Website Folder",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
@@ -674,14 +725,14 @@ private fun HttpContentSourceCard(
                 )
                 Surface(
                     shape = CircleShape,
-                    color = cs.surfaceContainerHighest.copy(alpha = 0.6f)
+                    color = if (resolvedEntry?.entryHtml != null) cs.primaryContainer else cs.surfaceContainerHighest.copy(alpha = 0.6f)
                 ) {
                     Text(
                         text = folderName,
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = cs.primary,
+                        color = if (resolvedEntry?.entryHtml != null) cs.onPrimaryContainer else cs.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         maxLines = 1
                     )
@@ -692,43 +743,18 @@ private fun HttpContentSourceCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                HttpModePill(
-                    icon = Icons.Default.Language,
-                    mediumLabel = "Portal",
-                    largeLabel = "Web Portal",
-                    selected = !isCustomSite,
-                    onClick = { if (isCustomSite) onClearWebsiteSource() },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("http_mode_portal_button")
-                )
-                HttpModePill(
+                ResponsiveAdaptiveActionButton(
                     icon = Icons.Default.Folder,
-                    mediumLabel = "Custom",
-                    largeLabel = "Custom Folder",
-                    selected = isCustomSite,
+                    mediumLabel = if (isCustomSite) "Change" else "Select",
+                    largeLabel = if (isCustomSite) "Change Folder" else "Select Website Folder",
                     onClick = onSelectWebsiteSource,
+                    isPrimary = !isCustomSite,
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("http_mode_custom_site_button")
+                        .height(38.dp.scaled(uiScale))
+                        .testTag("http_pick_source_button")
                 )
-            }
-
-            if (isCustomSite) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ResponsiveAdaptiveActionButton(
-                        icon = Icons.Default.Folder,
-                        mediumLabel = "Folder",
-                        largeLabel = "Change Folder",
-                        onClick = onSelectWebsiteSource,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp.scaled(uiScale))
-                            .testTag("http_pick_source_button")
-                    )
+                if (isCustomSite) {
                     FilledTonalButton(
                         onClick = onClearWebsiteSource,
                         shape = CircleShape,
@@ -737,10 +763,10 @@ private fun HttpContentSourceCard(
                             contentColor = cs.onErrorContainer
                         ),
                         modifier = Modifier
-                            .height(36.dp.scaled(uiScale))
+                            .height(38.dp.scaled(uiScale))
                             .testTag("http_clear_source_button")
                     ) {
-                        Text("Reset", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+                        Text("Clear", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
                     }
                 }
             }
@@ -1838,15 +1864,28 @@ private fun HttpWorkspacePreviewCard(
     onPreviewRouteChange: (Int) -> Unit,
     reloadNonce: Int,
     onReload: () -> Unit,
-    onStartHttp: () -> Unit
+    onStartHttp: () -> Unit,
+    isCustomWebsiteOnly: Boolean = false
 ) {
     val cs = MaterialTheme.colorScheme
     val uiScale = LocalUiScale.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var desktopViewport by remember { mutableStateOf(false) }
 
     LaunchedEffect(isHttpRunning, localPreviewUrl, reloadNonce) {
         if (isHttpRunning) {
             webViewRef?.loadUrl(localPreviewUrl)
+        }
+    }
+
+    LaunchedEffect(desktopViewport) {
+        webViewRef?.let { wv ->
+            wv.settings.userAgentString = if (desktopViewport) {
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            } else {
+                WebSettings.getDefaultUserAgent(context)
+            }
+            if (isHttpRunning) wv.reload()
         }
     }
 
@@ -1878,36 +1917,45 @@ private fun HttpWorkspacePreviewCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                RoutePreviewPill(
-                    label = "Root",
-                    selected = previewRouteIndex == 0,
-                    onClick = { onPreviewRouteChange(0) },
-                    tag = "http_preview_route_root"
-                )
-                RoutePreviewPill(
-                    label = "Portal",
-                    selected = previewRouteIndex == 1,
-                    onClick = { onPreviewRouteChange(1) },
-                    tag = "http_preview_route_portal"
-                )
-                RoutePreviewPill(
-                    label = "Screen",
-                    selected = previewRouteIndex == 2,
-                    onClick = { onPreviewRouteChange(2) },
-                    tag = "http_preview_route_screen"
-                )
-                RoutePreviewPill(
-                    label = "SyncPlay",
-                    selected = previewRouteIndex == 3,
-                    onClick = { onPreviewRouteChange(3) },
-                    tag = "http_preview_route_syncplay"
-                )
-                RoutePreviewPill(
-                    label = "Mini-Apps",
-                    selected = previewRouteIndex == 4,
-                    onClick = { onPreviewRouteChange(4) },
-                    tag = "http_preview_route_miniapps"
-                )
+                if (isCustomWebsiteOnly) {
+                    RoutePreviewPill(
+                        label = "Mobile View",
+                        selected = !desktopViewport,
+                        onClick = { desktopViewport = false },
+                        tag = "http_preview_viewport_mobile"
+                    )
+                    RoutePreviewPill(
+                        label = "Desktop View",
+                        selected = desktopViewport,
+                        onClick = { desktopViewport = true },
+                        tag = "http_preview_viewport_desktop"
+                    )
+                } else {
+                    RoutePreviewPill(
+                        label = "Portal",
+                        selected = previewRouteIndex == 1 || previewRouteIndex == 0,
+                        onClick = { onPreviewRouteChange(1) },
+                        tag = "http_preview_route_portal"
+                    )
+                    RoutePreviewPill(
+                        label = "Screen",
+                        selected = previewRouteIndex == 2,
+                        onClick = { onPreviewRouteChange(2) },
+                        tag = "http_preview_route_screen"
+                    )
+                    RoutePreviewPill(
+                        label = "SyncPlay",
+                        selected = previewRouteIndex == 3,
+                        onClick = { onPreviewRouteChange(3) },
+                        tag = "http_preview_route_syncplay"
+                    )
+                    RoutePreviewPill(
+                        label = "Mini-Apps",
+                        selected = previewRouteIndex == 4,
+                        onClick = { onPreviewRouteChange(4) },
+                        tag = "http_preview_route_miniapps"
+                    )
+                }
             }
 
             Surface(

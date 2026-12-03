@@ -206,8 +206,8 @@ object SyncPlayManager {
 
         val serverSnapshot = ServerManager.state.value
         if (autoStartServer && !serverSnapshot.isCastingRunning) {
-            if (!serverSnapshot.isHttpTransportRunning) {
-                ServerManager.startHttpServer(context)
+            if (!serverSnapshot.isFtpRunning) {
+                ServerManager.startFtpServer(context)
             }
         }
 

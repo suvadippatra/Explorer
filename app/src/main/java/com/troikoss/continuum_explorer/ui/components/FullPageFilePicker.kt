@@ -44,6 +44,14 @@ fun FullPageFilePicker(
         }
     }
 
+    val isRawStorageRoot = currentDir.absolutePath == internalStorage.absolutePath
+    val resolvedWebsite = remember(currentDir, isHtmlMode) {
+        if (isHtmlMode && !isRawStorageRoot) {
+            com.troikoss.continuum_explorer.server.KtorEmbeddedServer.resolveCustomWebsiteEntry(currentDir)
+        } else null
+    }
+    val canHostCurrentDir = !isHtmlMode || !isRawStorageRoot
+
     MaterialFilePickerCore(
         title = if (isHtmlMode) "Select Website Folder or HTML File" else title,
         currentDir = currentDir,
@@ -64,16 +72,20 @@ fun FullPageFilePicker(
             }
         },
         confirmButtonText = when {
-            isHtmlMode -> "Host This Folder"
+            isHtmlMode -> if (isRawStorageRoot) "Open a Website Folder" else "Host This Folder"
             bucketList.isNotEmpty() -> "Done (${bucketList.size})"
             else -> "Done"
         },
-        confirmButtonEnabled = true,
+        confirmButtonEnabled = canHostCurrentDir,
         onConfirmSelection = {
             if (isHtmlMode) {
-                onHtmlSelected?.invoke(currentDir)
+                if (!isRawStorageRoot) {
+                    onHtmlSelected?.invoke(currentDir)
+                    onDismiss()
+                }
+            } else {
+                onDismiss()
             }
-            onDismiss()
         },
         onDismiss = onDismiss,
         extraSubHeaderContent = {
@@ -123,6 +135,39 @@ fun FullPageFilePicker(
                             }
                         }
                     }
+                } else if (isHtmlMode) {
+                    val statusLabel = when {
+                        isRawStorageRoot -> "Navigate into an unzipped website folder"
+                        resolvedWebsite?.entryHtml != null -> {
+                            val rel = runCatching {
+                                resolvedWebsite.entryHtml.relativeTo(currentDir).path
+                            }.getOrDefault(resolvedWebsite.entryHtml.name)
+                            "Found $rel"
+                        }
+                        else -> "No index.html found yet"
+                    }
+                    val statusBg = when {
+                        resolvedWebsite?.entryHtml != null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    }
+                    val statusFg = when {
+                        resolvedWebsite?.entryHtml != null -> MaterialTheme.colorScheme.onPrimaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        color = statusBg,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusFg,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
@@ -130,9 +175,12 @@ fun FullPageFilePicker(
                 if (isHtmlMode) {
                     FilledTonalButton(
                         onClick = {
-                            onHtmlSelected?.invoke(currentDir)
-                            onDismiss()
+                            if (!isRawStorageRoot) {
+                                onHtmlSelected?.invoke(currentDir)
+                                onDismiss()
+                            }
                         },
+                        enabled = !isRawStorageRoot,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         modifier = Modifier.height(28.dp)
