@@ -811,6 +811,9 @@ window.OmniOS = window.OmniOS || {};
       this.renderLauncher();
       this.renderDesktopShortcuts();
       this.patchOpenSettingsWindow();
+      document.querySelectorAll('.fm-refresh').forEach(btn => {
+        try { btn.click(); } catch (_) {}
+      });
     }
 
     /* ==========================================================================
@@ -999,7 +1002,7 @@ window.OmniOS = window.OmniOS || {};
       const el = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
       if (el) {
         el.classList.add('closing');
-        setTimeout(() => el.remove(), 220);
+        setTimeout(() => el.remove(), 300);
       }
     }
 
@@ -1016,11 +1019,14 @@ window.OmniOS = window.OmniOS || {};
       if (!winEl) return;
 
       const winState = this.serverState.windows[winId];
-      if ((mode === 'move' || mode === 'resize') && (winEl.classList.contains('maximized') || (winState && winState.snapZone))) {
+      const isSnappedOrMaximized = winEl.classList.contains('maximized') || Boolean(winState && winState.snapZone);
+
+      // For resize on maximized/snapped windows, unsnap immediately; for move, wait for 6px pull-away threshold
+      if (mode === 'resize' && isSnappedOrMaximized) {
         const restoreW = (winState && winState.preSnapWidth) || 760;
         const restoreH = (winState && winState.preSnapHeight) || 520;
-        const centeredX = mode === 'move' ? Math.max(0, Math.round(e.clientX - restoreW / 2)) : Math.max(0, winState?.x || 60);
-        const centeredY = mode === 'move' ? Math.max(0, Math.round(e.clientY - 18)) : Math.max(0, winState?.y || 40);
+        const centeredX = Math.max(0, winState?.x || 60);
+        const centeredY = Math.max(0, winState?.y || 40);
         winEl.classList.remove('maximized');
         winEl.style.width = `${restoreW}px`;
         winEl.style.height = `${restoreH}px`;
@@ -1036,6 +1042,7 @@ window.OmniOS = window.OmniOS || {};
           zone: 'unsnap'
         });
       }
+
       const containerEl = this.dom.windowContainer || winEl.offsetParent || document.body;
       const containerRect = containerEl.getBoundingClientRect();
       const rect = winEl.getBoundingClientRect();
@@ -1072,6 +1079,7 @@ window.OmniOS = window.OmniOS || {};
         containerH: Math.max(240, Math.round(containerRect.height || window.innerHeight)),
         containerLeft: containerRect.left,
         containerTop: containerRect.top,
+        pendingPullUnmaximize: mode === 'move' && isSnappedOrMaximized,
         resizeHud,
         snapTarget: null,
         lastSent: 0
@@ -1089,6 +1097,34 @@ window.OmniOS = window.OmniOS || {};
       const minTop = 0;
 
       if (s.mode === 'move') {
+        if (s.pendingPullUnmaximize) {
+          if (Math.hypot(dx, dy) < 6) return;
+          s.pendingPullUnmaximize = false;
+          const winState = this.serverState.windows[s.winId];
+          const restoreW = (winState && winState.preSnapWidth) || 760;
+          const restoreH = (winState && winState.preSnapHeight) || 520;
+          const centeredX = Math.max(0, Math.min(s.containerW - restoreW, Math.round(e.clientX - restoreW / 2)));
+          const centeredY = Math.max(0, Math.round(e.clientY - 18));
+          s.winEl.classList.remove('maximized');
+          s.winEl.style.width = `${restoreW}px`;
+          s.winEl.style.height = `${restoreH}px`;
+          s.winEl.style.left = `${centeredX}px`;
+          s.winEl.style.top = `${centeredY}px`;
+          s.initialX = centeredX;
+          s.initialY = centeredY;
+          s.startX = e.clientX;
+          s.startY = e.clientY;
+          if (winState) {
+            winState.isMaximized = false;
+            winState.snapZone = null;
+          }
+          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+            action: 'snap',
+            winId: s.winId,
+            zone: 'unsnap'
+          });
+          return;
+        }
         const newX = Math.max(0, Math.min(s.containerW - 80, s.initialX + dx));
         const newY = Math.max(minTop, Math.min(s.containerH - 60, s.initialY + dy));
         s.winEl.style.left = `${Math.round(newX)}px`;
@@ -3023,10 +3059,10 @@ window.OmniOS = window.OmniOS || {};
       const audioRoute = config.audioRoute || 'receiver';
 
       const themesMeta = [
-        { id: 'dex', name: 'Samsung DeX', desc: 'Floating dark glass taskbar, 9-dot app drawer & DeX navigation cluster' },
-        { id: 'windows', name: 'Windows 11', desc: 'Centered Fluent Mica taskbar, centered Start menu & Snap Assist' },
-        { id: 'macos', name: 'macOS Sequoia', desc: 'Frosted top menu bar, traffic-light window controls & floating glass dock' },
-        { id: 'linux', name: 'Ubuntu GNOME', desc: 'Top activity bar with rounded dark workstation chrome' }
+        { id: 'dex', name: 'OmniOS Desktop', desc: 'Floating dark glass taskbar, 9-dot app drawer & desktop navigation cluster' },
+        { id: 'windows', name: 'Desktop 11', desc: 'Centered Fluent Mica taskbar, centered Start menu & Snap Assist' },
+        { id: 'macos', name: 'FluidOS', desc: 'Frosted top menu bar, traffic-light window controls, Cosine-Lens dock & spring physics' },
+        { id: 'linux', name: 'Workstation', desc: 'Top activity bar with rounded dark workstation chrome' }
       ];
 
       container.innerHTML = `
@@ -3357,11 +3393,148 @@ window.OmniOS = window.OmniOS || {};
         item.addEventListener('click', (e) => {
           e.stopPropagation();
           this.closePopups();
+          this.hideDockHoverPreview();
+          item.classList.remove('dock-bounce');
+          void item.offsetWidth;
+          item.classList.add('dock-bounce');
+          setTimeout(() => item.classList.remove('dock-bounce'), 640);
           this.handleDockAppClick(item.getAttribute('data-app-id'));
+        });
+        item.addEventListener('pointerenter', (e) => {
+          this.scheduleDockHoverPreview(item, item.getAttribute('data-app-id'));
+        });
+        item.addEventListener('pointerleave', () => {
+          this.clearDockHoverPreviewTimer();
         });
       });
 
+      if (!this._dockMouseBound) {
+        this._dockMouseBound = true;
+        dockApps.addEventListener('pointermove', (e) => {
+          const hitItem = e.target.closest?.('.dock-item') || null;
+          this.applyFluidDockLens(e.clientX, e.clientY, hitItem);
+        });
+        dockApps.addEventListener('pointerleave', () => {
+          this.resetFluidDockLens();
+          this.hideDockHoverPreview();
+        });
+      }
+
       this.updateDockRunningIndicators();
+    }
+
+    /**
+     * FluidWin Cosine-Lens Dock Magnification:
+     * Base size S=1.0 -> Max M=1.48 within radius R=118px using smooth raised cosine:
+     * scale = 1 + 0.48 * 0.5 * (1 + cos(pi * d / R))
+     */
+    applyFluidDockLens(cursorX, cursorY, hoveredItem = null) {
+      const dockApps = this.dom.dockApps || document.getElementById('dock-apps');
+      if (!dockApps) return;
+      const theme = this.serverState?.adminConfig?.theme || 'dex';
+      if (theme !== 'macos' && theme !== 'dex') return;
+
+      this._dockLensActive = true;
+      const R = 118;
+      const maxBoost = theme === 'macos' ? 0.52 : 0.24;
+      const items = dockApps.querySelectorAll('.dock-item');
+      items.forEach(item => {
+        const rect = item.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const d = Math.abs(cursorX - cx);
+        if (d < R) {
+          const factor = 0.5 * (1 + Math.cos(Math.PI * (d / R)));
+          const scale = 1 + maxBoost * factor;
+          const lift = -Math.round(12 * factor);
+          item.style.transform = `translateY(${lift}px) scale(${scale.toFixed(3)})`;
+          item.style.zIndex = String(Math.round(10 + factor * 20));
+        } else {
+          item.style.transform = '';
+          item.style.zIndex = '';
+        }
+      });
+
+      if (hoveredItem) {
+        const appId = hoveredItem.getAttribute('data-app-id');
+        if (this._lastPreviewHoverAppId !== appId) {
+          this.scheduleDockHoverPreview(hoveredItem, appId);
+        }
+      } else {
+        this.hideDockHoverPreview();
+      }
+    }
+
+    resetFluidDockLens() {
+      this._dockLensActive = false;
+      const dockApps = this.dom.dockApps || document.getElementById('dock-apps');
+      if (!dockApps) return;
+      dockApps.querySelectorAll('.dock-item').forEach(item => {
+        item.style.transform = '';
+        item.style.zIndex = '';
+      });
+    }
+
+    scheduleDockHoverPreview(itemEl, appId) {
+      this.clearDockHoverPreviewTimer();
+      this._lastPreviewHoverAppId = appId;
+      this._dockPreviewTimer = setTimeout(() => {
+        this.showDockHoverPreview(itemEl, appId);
+      }, 500);
+    }
+
+    clearDockHoverPreviewTimer() {
+      clearTimeout(this._dockPreviewTimer);
+      this._dockPreviewTimer = null;
+      this._lastPreviewHoverAppId = null;
+    }
+
+    showDockHoverPreview(itemEl, appId) {
+      if (!itemEl || !appId) return;
+      const matchingWins = Object.entries(this.serverState?.windows || {}).filter(([, w]) => w.appId === appId);
+      if (matchingWins.length === 0) return;
+
+      let card = document.getElementById('omnios-dock-preview-card');
+      if (!card) {
+        card = document.createElement('div');
+        card.id = 'omnios-dock-preview-card';
+        card.className = 'omnios-dock-preview-card hidden';
+        document.body.appendChild(card);
+      }
+
+      const [winId, win] = matchingWins[0];
+      const rect = itemEl.getBoundingClientRect();
+      card.innerHTML = `
+        <div class="dpc-header">
+          <span class="dpc-icon">${this.getAppIconSvg(appId, 16)}</span>
+          <span class="dpc-title">${this.escapeHtml(win.title || appId)}</span>
+          <span class="dpc-state">${win.isMinimized ? 'Minimized' : 'Active'}</span>
+        </div>
+        <div class="dpc-stage">
+          <div class="dpc-mini-chrome">
+            <span class="dpc-dot r"></span><span class="dpc-dot y"></span><span class="dpc-dot g"></span>
+          </div>
+          <div class="dpc-preview-body">
+            ${this.getAppIconSvg(appId, 36)}
+            <span>Click to ${win.isMinimized ? 'Restore' : 'Focus'}</span>
+          </div>
+        </div>
+      `;
+      card.classList.remove('hidden');
+      const cardW = 210;
+      const left = Math.max(10, Math.min(window.innerWidth - cardW - 10, Math.round(rect.left + rect.width / 2 - cardW / 2)));
+      const top = Math.max(12, Math.round(rect.top - 134));
+      card.style.left = `${left}px`;
+      card.style.top = `${top}px`;
+      card.onclick = () => {
+        this.hideDockHoverPreview();
+        this.handleDockAppClick(appId);
+      };
+    }
+
+    hideDockHoverPreview() {
+      this.clearDockHoverPreviewTimer();
+      const card = document.getElementById('omnios-dock-preview-card');
+      if (card) card.classList.add('hidden');
     }
 
     renderLauncher() {

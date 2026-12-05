@@ -314,7 +314,7 @@ fun NavigationPane(
             ThemeMode.SYSTEM, ThemeMode.MATERIAL_UI -> isSystemDark
         }
 
-        // Top Header Row: Single Rail Compress / Expand button (full hide/show is handled by TopBar/TabBar)
+        // Top Header Row: Single Rail Expand button when compressed to icon rail
         if (isCompressedRail) {
             Box(
                 modifier = Modifier
@@ -332,30 +332,6 @@ fun NavigationPane(
                         Icon(
                             imageVector = Icons.Default.ViewSidebar,
                             contentDescription = "Expand Sidebar",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp.scaled(uiScale))
-                        )
-                    }
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.Start,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = { onToggleCompressRail?.invoke() ?: onNavigate() },
-                    shape = RoundedCornerShape(10.dp.scaled(uiScale)),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
-                    modifier = Modifier.size(34.dp.scaled(uiScale))
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.ViewSidebar,
-                            contentDescription = if (onToggleCompressRail != null) "Compress Sidebar to Icon Rail" else "Close Sidebar",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp.scaled(uiScale))
                         )

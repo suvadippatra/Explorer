@@ -125,10 +125,11 @@ fun CommandBar(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface
     ) {
+        val isCompactMobile = appState.getScreenSize() == com.troikoss.continuum_explorer.model.ScreenSize.SMALL
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp)
+                .padding(horizontal = if (isCompactMobile) 8.dp else 12.dp, vertical = 2.dp)
                 .height(40.dp.scaled(uiScale))
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -144,7 +145,7 @@ fun CommandBar(
                     }
                 }
                 .horizontalScroll(scrollState),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isCompactMobile) 5.dp else 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
         ) {
             // Normal Folder UI
@@ -616,23 +617,11 @@ fun CommandButton(
         else -> MaterialTheme.colorScheme.primary
     }
 
-    androidx.compose.material3.AssistChip(
+    androidx.compose.material3.Surface(
         onClick = { onClick(lastInputWasTouch) },
-        label = { Text(text, style = MaterialTheme.typography.labelLarge) },
-        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp.scaled(uiScale))) },
-        trailingIcon = {
-            if (trailingIcon != null) {
-                Icon(trailingIcon, contentDescription = null, modifier = Modifier.size(16.dp.scaled(uiScale)))
-            }
-        },
         shape = androidx.compose.foundation.shape.CircleShape,
-        border = null,
-        colors = androidx.compose.material3.AssistChipDefaults.assistChipColors(
-            containerColor = containerColor,
-            labelColor = contentColor,
-            leadingIconContentColor = iconColor,
-            trailingIconContentColor = contentColor
-        ),
+        color = containerColor,
+        contentColor = contentColor,
         modifier = Modifier
             .height(30.dp.scaled(uiScale))
             .pointerInput(Unit) {
@@ -643,5 +632,32 @@ fun CommandButton(
                     }
                 }
             }
-    )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp.scaled(uiScale)),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp.scaled(uiScale))
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconColor,
+                modifier = Modifier.size(15.dp.scaled(uiScale))
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 1
+            )
+            if (trailingIcon != null) {
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(15.dp.scaled(uiScale))
+                )
+            }
+        }
+    }
 }

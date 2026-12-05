@@ -81,6 +81,21 @@ class FolderConfigurations(private val context: Context) {
         extraColumns.forEach { put(it.type, it.initialWidth) }
     }
 
+    fun effectiveColumnWidth(type: FileColumnType, isCompactMobile: Boolean): Dp {
+        val raw = columnWidths.getOrElse(type) {
+            if (type == FileColumnType.NAME) 210.dp
+            else extraColumns.firstOrNull { it.type == type }?.initialWidth ?: 90.dp
+        }
+        if (!isCompactMobile) return raw
+        return when (type) {
+            FileColumnType.NAME -> raw.coerceAtMost(112.dp)
+            FileColumnType.DATE -> raw.coerceAtMost(84.dp)
+            FileColumnType.TYPE -> raw.coerceAtMost(48.dp)
+            FileColumnType.SIZE -> raw.coerceAtMost(54.dp)
+            else -> raw.coerceAtMost(84.dp)
+        }
+    }
+
     fun saveColumnWidths(key: String?) {
         val prefs = context.getSharedPreferences("column_widths", Context.MODE_PRIVATE)
         val editor = prefs.edit()

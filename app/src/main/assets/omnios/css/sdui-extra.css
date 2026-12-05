@@ -2543,5 +2543,217 @@ body.miniapp-host-mode #desktop {
   color: #334155;
 }
 
+/* ==========================================================================
+   FluidOS 4-Stage Damped-Cosine Window Physics & Dock Bounce
+   ========================================================================== */
+@keyframes fluidWinOpen {
+  0%   { opacity: 0; transform: scale(0.92) translateY(8px); }
+  55%  { opacity: 1; transform: scale(1.018) translateY(-2px); }
+  80%  { transform: scale(0.996) translateY(0.5px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes fluidWinClose {
+  0%   { opacity: 1; transform: scale(1); }
+  22%  { opacity: 1; transform: scale(1.022); }
+  100% { opacity: 0; transform: scale(0.86) translateY(10px); }
+}
+
+@keyframes fluidDockBounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  30%      { transform: translateY(-14px) scale(1.08); }
+  55%      { transform: translateY(0) scale(0.96); }
+  75%      { transform: translateY(-6px) scale(1.03); }
+}
+
+.os-window {
+  animation: fluidWinOpen 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.os-window.closing {
+  animation: fluidWinClose 0.30s cubic-bezier(0.32, 0, 0.67, 0) forwards !important;
+  pointer-events: none;
+}
+
+.dock-item {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dock-item.dock-bounce {
+  animation: fluidDockBounce 0.62s cubic-bezier(0.28, 0.84, 0.42, 1);
+}
+
+/* ==========================================================================
+   FluidOS 500ms Hover Dwell Live Window Preview Popup Card
+   ========================================================================== */
+.omnios-dock-preview-card {
+  position: fixed;
+  z-index: 999850;
+  width: 210px;
+  padding: 10px;
+  border-radius: 16px;
+  background: rgba(13, 18, 30, 0.90);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.62);
+  color: #f8fafc;
+  cursor: pointer;
+  animation: qp-slide-in 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.omnios-dock-preview-card.hidden {
+  display: none !important;
+}
+
+.dpc-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.dpc-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dpc-state {
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.dpc-stage {
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(6, 10, 20, 0.82);
+}
+
+.dpc-mini-chrome {
+  display: flex;
+  gap: 4px;
+  padding: 5px 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dpc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.dpc-dot.r { background: #ff5f56; }
+.dpc-dot.y { background: #ffbd2e; }
+.dpc-dot.g { background: #27c93f; }
+
+.dpc-preview-body {
+  height: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* ==========================================================================
+   Browser Live Search Engine Autocomplete Suggestions Dropdown
+   ========================================================================== */
+.br-suggest-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 420;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(13, 19, 33, 0.96);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.br-suggest-dropdown.hidden {
+  display: none !important;
+}
+
+.br-suggest-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #f1f5f9;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.br-suggest-item:hover,
+.br-suggest-item.v-hover {
+  background: rgba(56, 189, 248, 0.24);
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   Virtual Cursor Hover (.v-hover) & Active Drag (.v-dragging) Parity Rules
+   ========================================================================== */
+.ctx-item.v-hover {
+  background: var(--accent, #0a84ff);
+  color: #ffffff;
+}
+
+.br-home-card.v-hover {
+  transform: translateY(-3px);
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+}
+
+.br-engine-pill.v-hover,
+.di-ws-btn.v-hover,
+.hfs-btn.v-hover {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: rgba(56, 189, 248, 0.58);
+  color: #ffffff;
+}
+
+.cc-pod-btn.v-hover {
+  transform: translateY(-1px);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.mc-win-card.v-hover {
+  transform: translateY(-4px) scale(1.02);
+  border-color: #38BDF8;
+}
+
+.dock-item.v-hover .dock-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(-4px);
+}
+
+.v-dragging {
+  opacity: 0.72 !important;
+  outline: 1.5px dashed rgba(56, 189, 248, 0.75);
+}
+
+
 
 

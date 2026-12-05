@@ -76,7 +76,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -304,197 +306,229 @@ fun HostingCastingTab(
                         )
                     }
 
-                    // PIXEL HARDWARE DECK: INTERACTIVE 16:9 MINI-MONITOR PREVIEW CARD
-                    val statusHaloColor = when {
-                        isCastingRunning && isBootActivated -> Color(0xFF22C55E) // Emerald = 60fps live
-                        isCastDisplayReady -> Color(0xFFF59E0B) // Amber = display connected, touch to boot
-                        isCastingRunning -> Color(0xFF38BDF8) // Cyan = waiting for display
-                        else -> Color(0xFF64748B) // Slate = standby
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color(0xFF060912),
-                        border = BorderStroke(1.8.dp, statusHaloColor.copy(alpha = 0.75f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("pixel_hardware_deck_monitor")
-                    ) {
-                        Column(
+                    // Touchpad & Live Desktop Deck composable — shown FIRST right below Host | Receiver once Casting is enabled
+                    val touchpadAndMonitorDeck: @Composable () -> Unit = {
+                        val statusHaloColor = when {
+                            isCastingRunning && isBootActivated -> Color(0xFF22C55E)
+                            isCastDisplayReady -> Color(0xFFF59E0B)
+                            isCastingRunning -> Color(0xFF38BDF8)
+                            else -> Color(0xFF64748B)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color(0xFF060912),
+                            border = BorderStroke(1.8.dp, statusHaloColor.copy(alpha = 0.75f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .testTag("pixel_hardware_deck_monitor")
                         ) {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            when (adminSettings.theme) {
-                                                "windows" -> listOf(Color(0xFF091B3A), Color(0xFF103E78), Color(0xFF071326))
-                                                "macos" -> listOf(Color(0xFF1A1038), Color(0xFF2B2E6B), Color(0xFF0D1428))
-                                                "linux" -> listOf(Color(0xFF2D0A22), Color(0xFF5E1B3A), Color(0xFF170B1D))
-                                                else -> listOf(Color(0xFF071022), Color(0xFF0B2748), Color(0xFF040812))
-                                            }
-                                        )
-                                    )
-                                    .clickable { openTouchpadIfReady() }
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                // Live Miniature OmniOS Desktop Canvas (Dynamic Island + Open Window Outlines + Dock)
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val w = size.width
-                                    val h = size.height
-
-                                    // Mini Top-Center Continuum Dynamic Island
-                                    val islandW = w * 0.28f
-                                    val islandH = h * 0.085f
-                                    drawRoundRect(
-                                        color = Color(0xCC03050A),
-                                        topLeft = Offset((w - islandW) / 2f, h * 0.045f),
-                                        size = Size(islandW, islandH),
-                                        cornerRadius = CornerRadius(islandH / 2f, islandH / 2f)
-                                    )
-                                    drawCircle(
-                                        color = statusHaloColor,
-                                        radius = islandH * 0.22f,
-                                        center = Offset((w - islandW) / 2f + islandH * 0.55f, h * 0.045f + islandH / 2f)
-                                    )
-
-                                    // Live Open Window Outlines from OmniOSStateEngine
-                                    val visibleWins = openWindows.filter { !it.isMinimized }
-                                    visibleWins.forEachIndexed { idx, win ->
-                                        val rx = if (win.isMaximized) 0.03f else (win.x / 1280f).coerceIn(0.04f, 0.52f)
-                                        val ry = if (win.isMaximized) 0.16f else (win.y / 720f).coerceIn(0.16f, 0.48f)
-                                        val rw = if (win.isMaximized) 0.94f else (win.width / 1280f).coerceIn(0.28f, 0.72f)
-                                        val rh = if (win.isMaximized) 0.68f else (win.height / 720f).coerceIn(0.28f, 0.62f)
-                                        val isFocused = idx == visibleWins.lastIndex
-                                        drawRoundRect(
-                                            color = if (isFocused) Color(0x4038BDF8) else Color(0x22FFFFFF),
-                                            topLeft = Offset(w * rx, h * ry),
-                                            size = Size(w * rw, h * rh),
-                                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                                        )
-                                        drawRoundRect(
-                                            color = if (isFocused) statusHaloColor else Color(0x66CBD5E1),
-                                            topLeft = Offset(w * rx, h * ry),
-                                            size = Size(w * rw, h * rh),
-                                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                                            style = Stroke(width = if (isFocused) 1.6.dp.toPx() else 1.dp.toPx())
-                                        )
-                                    }
-
-                                    // Mini Spatial Dock Silhouette at Bottom
-                                    val dockW = w * 0.56f
-                                    val dockH = h * 0.105f
-                                    drawRoundRect(
-                                        color = Color(0xB30F172A),
-                                        topLeft = Offset((w - dockW) / 2f, h - dockH - h * 0.04f),
-                                        size = Size(dockW, dockH),
-                                        cornerRadius = CornerRadius(dockH / 2f, dockH / 2f)
-                                    )
-                                }
-
-                                // Top-Left Status Badge & Top-Right Workspace Badge
-                                Row(
+                                // Primary Full-Width OLED Touchpad & Physical Keyboard Launcher FIRST
+                                Button(
+                                    onClick = {
+                                        OmniOSStateEngine.setTouchpadFullScreenVisible(true)
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF38BDF8),
+                                        contentColor = Color(0xFF020617)
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .height(48.dp.scaled(uiScale))
+                                        .testTag("cast_open_touchpad_button")
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = Color(0xCC060912),
-                                        border = BorderStroke(1.dp, statusHaloColor.copy(alpha = 0.6f))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(statusHaloColor)
+                                    Text(
+                                        text = "OLED Touchpad & Physical Keyboard",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                when (adminSettings.theme) {
+                                                    "windows" -> listOf(Color(0xFF091B3A), Color(0xFF103E78), Color(0xFF071326))
+                                                    "macos" -> listOf(Color(0xFF1A1038), Color(0xFF2B2E6B), Color(0xFF0D1428))
+                                                    "linux" -> listOf(Color(0xFF2D0A22), Color(0xFF5E1B3A), Color(0xFF170B1D))
+                                                    else -> listOf(Color(0xFF071022), Color(0xFF0B2748), Color(0xFF040812))
+                                                }
                                             )
-                                            Text(
-                                                text = when {
-                                                    isCastingRunning && isBootActivated -> "60fps Live"
-                                                    isCastDisplayReady -> "Touch to Boot"
-                                                    isCastingRunning -> "Waiting Display"
-                                                    else -> "Standby"
-                                                },
-                                                color = Color.White,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold
+                                        )
+                                        .clickable { OmniOSStateEngine.setTouchpadFullScreenVisible(true) }
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val w = size.width
+                                        val h = size.height
+
+                                        val islandW = w * 0.28f
+                                        val islandH = h * 0.085f
+                                        drawRoundRect(
+                                            color = Color(0xCC03050A),
+                                            topLeft = Offset((w - islandW) / 2f, h * 0.045f),
+                                            size = Size(islandW, islandH),
+                                            cornerRadius = CornerRadius(islandH / 2f, islandH / 2f)
+                                        )
+                                        drawCircle(
+                                            color = statusHaloColor,
+                                            radius = islandH * 0.22f,
+                                            center = Offset((w - islandW) / 2f + islandH * 0.55f, h * 0.045f + islandH / 2f)
+                                        )
+
+                                        val visibleWins = openWindows.filter { !it.isMinimized }
+                                        visibleWins.forEachIndexed { idx, win ->
+                                            val rx = if (win.isMaximized) 0.03f else (win.x / 1280f).coerceIn(0.04f, 0.52f)
+                                            val ry = if (win.isMaximized) 0.16f else (win.y / 720f).coerceIn(0.16f, 0.48f)
+                                            val rw = if (win.isMaximized) 0.94f else (win.width / 1280f).coerceIn(0.28f, 0.72f)
+                                            val rh = if (win.isMaximized) 0.68f else (win.height / 720f).coerceIn(0.28f, 0.62f)
+                                            val isFocused = idx == visibleWins.lastIndex
+                                            drawRoundRect(
+                                                color = if (isFocused) Color(0x4038BDF8) else Color(0x22FFFFFF),
+                                                topLeft = Offset(w * rx, h * ry),
+                                                size = Size(w * rw, h * rh),
+                                                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                                            )
+                                            drawRoundRect(
+                                                color = if (isFocused) statusHaloColor else Color(0x66CBD5E1),
+                                                topLeft = Offset(w * rx, h * ry),
+                                                size = Size(w * rw, h * rh),
+                                                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                                                style = Stroke(width = if (isFocused) 1.6.dp.toPx() else 1.dp.toPx())
                                             )
                                         }
-                                    }
 
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = Color(0xCC060912)
-                                    ) {
-                                        Text(
-                                            text = "D$activeWorkspace · ${openWindows.size} Win",
-                                            color = Color(0xFFBAE6FD),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        val dockW = w * 0.56f
+                                        val dockH = h * 0.105f
+                                        drawRoundRect(
+                                            color = Color(0xB30F172A),
+                                            topLeft = Offset((w - dockW) / 2f, h - dockH - h * 0.04f),
+                                            size = Size(dockW, dockH),
+                                            cornerRadius = CornerRadius(dockH / 2f, dockH / 2f)
                                         )
                                     }
-                                }
-                            }
 
-                            // Compact Action Deck below the 16:9 Mini-Monitor
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = { openTouchpadIfReady() },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isCastDisplayReady) Color(0xFF38BDF8) else Color(0xFF1E293B),
-                                        contentColor = if (isCastDisplayReady) Color(0xFF020617) else Color(0xFF94A3B8)
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .testTag("deck_open_oled_touchpad")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0xCC060912),
+                                            border = BorderStroke(1.dp, statusHaloColor.copy(alpha = 0.6f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(statusHaloColor)
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        isCastingRunning && isBootActivated -> "60fps Live"
+                                                        isCastDisplayReady -> "Touch to Boot"
+                                                        else -> "Casting Active"
+                                                    },
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0xCC060912)
+                                        ) {
+                                            Text(
+                                                text = "D$activeWorkspace · ${openWindows.size} Win",
+                                                color = Color(0xFFBAE6FD),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("OLED Touchpad", fontWeight = FontWeight.Bold, maxLines = 1)
-                                }
-
-                                FilledTonalButton(
-                                    onClick = {
-                                        if (!isCastingRunning) {
-                                            Toast.makeText(context, "Start a Casting Method first", Toast.LENGTH_SHORT).show()
-                                        } else {
+                                    FilledTonalButton(
+                                        onClick = {
                                             OmniOSStateEngine.openAppWindow("host_connect")
                                             Toast.makeText(context, "Opened Host Connect on OmniOS", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = Color(0xFF131B2E),
-                                        contentColor = Color(0xFFBAE6FD)
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .testTag("deck_open_host_connect")
-                                ) {
-                                    Text("Host Connect", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xFF131B2E),
+                                            contentColor = Color(0xFFBAE6FD)
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(42.dp)
+                                            .testTag("deck_open_host_connect")
+                                    ) {
+                                        Text("Host Connect", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = { ServerManager.restartCastingServer(context, savedCastPort) },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xFF131B2E),
+                                            contentColor = Color(0xFFE2E8F0)
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .height(42.dp)
+                                            .testTag("cast_restart_button")
+                                    ) {
+                                        Text("Reload", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+
+                                    Button(
+                                        onClick = { ServerManager.stopCastingServer(context, graceful = true) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = cs.errorContainer,
+                                            contentColor = cs.onErrorContainer
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .height(42.dp)
+                                            .testTag("deck_stop_casting_button")
+                                    ) {
+                                        Text("Stop", fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // CARD 1: DESKTOP CAST ENGINE & OLED TOUCHPAD LAUNCHER
+                    // Show Touchpad Deck FIRST right after Host | Receiver toggle once casting is enabled
+                    if (isCastingRunning) {
+                        touchpadAndMonitorDeck()
+                    }
+
+                    // CARD: MUTUALLY EXCLUSIVE 5-WAY CASTING METHOD SELECTOR + START/STOP + PORT
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = cs.surfaceContainerLow,
@@ -526,7 +560,7 @@ fun HostingCastingTab(
                                             .background(if (isCastingRunning) Color(0xFF10B981) else cs.outlineVariant)
                                     )
                                     Text(
-                                        text = "OmniOS DeX Engine",
+                                        text = "Casting Method",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = cs.onSurface,
@@ -538,18 +572,6 @@ fun HostingCastingTab(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (isCastingRunning) {
-                                        FilledTonalButton(
-                                            onClick = { ServerManager.restartCastingServer(context, savedCastPort) },
-                                            shape = CircleShape,
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                            modifier = Modifier
-                                                .height(36.dp.scaled(uiScale))
-                                                .testTag("cast_restart_button")
-                                        ) {
-                                            Text("Reload", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        }
-                                    }
                                     Button(
                                         onClick = {
                                             if (isCastingRunning) {
@@ -575,163 +597,6 @@ fun HostingCastingTab(
                                             maxLines = 1
                                         )
                                     }
-                                }
-                            }
-
-                            // Prominent Full-Width OLED Touchpad & Physical Keyboard Deck Launcher
-                            Button(
-                                onClick = { openTouchpadIfReady() },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isCastDisplayReady) Color(0xFF0A0E17) else cs.surfaceContainerHighest,
-                                    contentColor = if (isCastDisplayReady) Color(0xFF38BDF8) else cs.onSurfaceVariant
-                                ),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isCastDisplayReady) Color(0xFF38BDF8).copy(alpha = 0.55f) else cs.outlineVariant.copy(alpha = 0.3f)
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp.scaled(uiScale))
-                                    .testTag("cast_open_touchpad_button")
-                            ) {
-                                Text(
-                                    text = "OLED Touchpad & Physical Keyboard",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-
-                            // Collapsible Port Row
-                            Surface(
-                                onClick = { castAdvancedExpanded = !castAdvancedExpanded },
-                                shape = RoundedCornerShape(14.dp),
-                                color = cs.surfaceContainerHighest.copy(alpha = 0.45f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("cast_advanced_settings_toggle")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "Port",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cs.onSurfaceVariant
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = ":$savedCastPort",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            color = cs.primary
-                                        )
-                                        Icon(
-                                            imageVector = if (castAdvancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = "Toggle Port Config",
-                                            tint = cs.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            AnimatedVisibility(visible = castAdvancedExpanded) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TextField(
-                                        value = castPortDraft,
-                                        onValueChange = { input ->
-                                            if (input.length <= 5 && input.all { it.isDigit() }) {
-                                                castPortDraft = input
-                                            }
-                                        },
-                                        label = { Text("Port") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        colors = TextFieldDefaults.colors(
-                                            focusedContainerColor = cs.surfaceContainerHighest.copy(alpha = 0.65f),
-                                            unfocusedContainerColor = cs.surfaceContainerHighest.copy(alpha = 0.5f),
-                                            focusedIndicatorColor = Color.Transparent,
-                                            unfocusedIndicatorColor = Color.Transparent
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("cast_port_input")
-                                    )
-                                    FilledTonalButton(
-                                        onClick = {
-                                            val parsed = castPortDraft.toIntOrNull()?.coerceIn(1024, 65535)
-                                                ?: ServerManager.DEFAULT_CASTING_PORT
-                                            castPortDraft = parsed.toString()
-                                            SettingsManager.setCastingPort(context, parsed)
-                                            if (isCastingRunning) {
-                                                ServerManager.restartCastingServer(context, parsed)
-                                            }
-                                            Toast.makeText(context, "Port set to $parsed", Toast.LENGTH_SHORT).show()
-                                        },
-                                        shape = CircleShape,
-                                        modifier = Modifier
-                                            .height(42.dp.scaled(uiScale))
-                                            .testTag("cast_apply_port_button")
-                                    ) {
-                                        Text("Apply", fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // CARD 2: MUTUALLY EXCLUSIVE 5-WAY CASTING METHOD SELECTOR (Only 1 Method Active at Once)
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = cs.surfaceContainerLow,
-                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.25f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .padding(16.dp)
-                                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Casting Method",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = cs.onSurface,
-                                    maxLines = 1
-                                )
-                                Surface(
-                                    shape = CircleShape,
-                                    color = cs.primaryContainer
-                                ) {
-                                    Text(
-                                        text = "1 Active Mode",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cs.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        maxLines = 1
-                                    )
                                 }
                             }
 
@@ -1076,7 +941,7 @@ fun HostingCastingTab(
                                         }
                                     }
 
-                                    // 1-Tap ADB Virtual 2nd Screen Presets (1080p / 720p / Reset)
+                                    // 1-Tap ADB Virtual 2nd Screen Presets (1080p / 720p / Reset via Wireless Debugging without PC)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1088,9 +953,7 @@ fun HostingCastingTab(
                                                 if (applied) {
                                                     Toast.makeText(context, "Created 1080p Virtual 2nd Screen", Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    val cmd = OmniOSDisplayProjectionManager.getAdbVirtualDisplayCommand("1920x1080/240")
-                                                    clipboard.setText(AnnotatedString(cmd))
-                                                    Toast.makeText(context, "Copied 1080p ADB 2nd Screen command", Toast.LENGTH_SHORT).show()
+                                                    showWirelessAdbDialog = true
                                                 }
                                             },
                                             shape = CircleShape,
@@ -1110,9 +973,7 @@ fun HostingCastingTab(
                                                 if (applied) {
                                                     Toast.makeText(context, "Created 720p Virtual 2nd Screen", Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    val cmd = OmniOSDisplayProjectionManager.getAdbVirtualDisplayCommand("1280x720/160")
-                                                    clipboard.setText(AnnotatedString(cmd))
-                                                    Toast.makeText(context, "Copied 720p ADB 2nd Screen command", Toast.LENGTH_SHORT).show()
+                                                    showWirelessAdbDialog = true
                                                 }
                                             },
                                             shape = CircleShape,
@@ -1132,9 +993,7 @@ fun HostingCastingTab(
                                                 if (cleared) {
                                                     Toast.makeText(context, "Removed Virtual 2nd Screen", Toast.LENGTH_SHORT).show()
                                                 } else {
-                                                    val cmd = OmniOSDisplayProjectionManager.getAdbResetVirtualDisplayCommand()
-                                                    clipboard.setText(AnnotatedString(cmd))
-                                                    Toast.makeText(context, "Copied ADB Reset command", Toast.LENGTH_SHORT).show()
+                                                    showWirelessAdbDialog = true
                                                 }
                                             },
                                             shape = CircleShape,
@@ -1357,91 +1216,326 @@ fun HostingCastingTab(
                                 }
 
                                 else -> {
-                                    // Default: "web" (Web Browser Cast)
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = cs.surfaceContainerHighest.copy(alpha = 0.55f)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState())
-                                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    // Default: "web" — Only show web address after turning on Web Casting!
+                                    if (isCastingRunning) {
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cs.surfaceContainerHighest.copy(alpha = 0.55f)
                                         ) {
-                                            Text(
-                                                text = webCastUrl,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (isCastingRunning) cs.primary else cs.onSurfaceVariant,
-                                                maxLines = 1
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = webCastUrl,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = cs.primary,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            ResponsiveAdaptiveActionButton(
+                                                icon = Icons.Default.ContentCopy,
+                                                mediumLabel = "Copy",
+                                                largeLabel = "Copy URL",
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(webCastUrl))
+                                                    Toast.makeText(context, "Copied Web Cast URL", Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(40.dp.scaled(uiScale))
+                                                    .testTag("cast_web_copy_button")
+                                            )
+
+                                            ResponsiveAdaptiveActionButton(
+                                                icon = Icons.Default.QrCode2,
+                                                mediumLabel = "QR",
+                                                largeLabel = "Show QR",
+                                                onClick = {
+                                                    onShowQr("Web Cast QR", webCastUrl, webCastUrl)
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(40.dp.scaled(uiScale))
+                                                    .testTag("cast_web_qr_button")
+                                            )
+
+                                            ResponsiveAdaptiveActionButton(
+                                                icon = Icons.Default.OpenInBrowser,
+                                                mediumLabel = "Browser",
+                                                largeLabel = "Browser",
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webCastUrl)))
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(40.dp.scaled(uiScale))
+                                                    .testTag("cast_web_open_button")
                                             )
                                         }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                ServerManager.startCastingServer(context, savedCastPort)
+                                            },
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(42.dp.scaled(uiScale))
+                                                .testTag("cast_web_turn_on_button")
+                                        ) {
+                                            Text("Turn On Web Casting", fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
                                     }
+                                }
+                            }
 
+                            // Collapsible Port Row inside Casting Method card
+                            Surface(
+                                onClick = { castAdvancedExpanded = !castAdvancedExpanded },
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.surfaceContainerHighest.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cast_advanced_settings_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Port",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.onSurfaceVariant
+                                    )
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        ResponsiveAdaptiveActionButton(
-                                            icon = Icons.Default.ContentCopy,
-                                            mediumLabel = "Copy",
-                                            largeLabel = "Copy URL",
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(webCastUrl))
-                                                Toast.makeText(context, "Copied Web Cast URL", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp.scaled(uiScale))
-                                                .testTag("cast_web_copy_button")
+                                        Text(
+                                            text = ":$savedCastPort",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            color = cs.primary
                                         )
+                                        Icon(
+                                            imageVector = if (castAdvancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = "Toggle Port Config",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
 
-                                        ResponsiveAdaptiveActionButton(
-                                            icon = Icons.Default.QrCode2,
-                                            mediumLabel = "QR",
-                                            largeLabel = "Show QR",
-                                            onClick = {
-                                                if (!isCastingRunning) ServerManager.startCastingServer(context, castPort)
-                                                onShowQr("Web Cast QR", webCastUrl, webCastUrl)
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp.scaled(uiScale))
-                                                .testTag("cast_web_qr_button")
-                                        )
-
-                                        ResponsiveAdaptiveActionButton(
-                                            icon = Icons.Default.OpenInBrowser,
-                                            mediumLabel = "Browser",
-                                            largeLabel = "Browser",
-                                            onClick = {
-                                                if (!isCastingRunning) ServerManager.startCastingServer(context, castPort)
-                                                runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webCastUrl)))
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp.scaled(uiScale))
-                                                .testTag("cast_web_open_button")
-                                        )
+                            AnimatedVisibility(visible = castAdvancedExpanded) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextField(
+                                        value = castPortDraft,
+                                        onValueChange = { input ->
+                                            if (input.length <= 5 && input.all { it.isDigit() }) {
+                                                castPortDraft = input
+                                            }
+                                        },
+                                        label = { Text("Port") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = TextFieldDefaults.colors(
+                                            focusedContainerColor = cs.surfaceContainerHighest.copy(alpha = 0.65f),
+                                            unfocusedContainerColor = cs.surfaceContainerHighest.copy(alpha = 0.5f),
+                                            focusedIndicatorColor = Color.Transparent,
+                                            unfocusedIndicatorColor = Color.Transparent
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("cast_port_input")
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val parsed = castPortDraft.toIntOrNull()?.coerceIn(1024, 65535)
+                                                ?: ServerManager.DEFAULT_CASTING_PORT
+                                            castPortDraft = parsed.toString()
+                                            SettingsManager.setCastingPort(context, parsed)
+                                            if (isCastingRunning) {
+                                                ServerManager.restartCastingServer(context, parsed)
+                                            }
+                                            Toast.makeText(context, "Port set to $parsed", Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .height(42.dp.scaled(uiScale))
+                                            .testTag("cast_apply_port_button")
+                                    ) {
+                                        Text("Apply", fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // CARD 3: SYNCPLAY IN CASTING (hidden in Wireless Display mode to avoid browser/QR clutter)
-                    if (activeCastMethod != "wireless") {
-                        SyncPlayControlCard(
-                            syncState = syncState,
-                            livePositionMs = liveSyncPosMs,
-                            syncPlayWebUrl = webCastUrl,
-                            isCastingContext = true,
-                            onPickMediaFile = onPickSyncPlayMedia,
-                            onShowSyncQr = { onShowQr("OmniOS Cast QR", webCastUrl, webCastUrl) }
-                        )
+                    // CARD: OMNIOS SHARED FILES (Starts with Blank File List; Host Can Add Files Anytime)
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = cs.surfaceContainerLow,
+                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cast_shared_files_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .padding(16.dp)
+                                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "OmniOS Shared Files",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onSurface,
+                                    maxLines = 1
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (adminSettings.fullStorageAccessEnabled || adminSettings.sharedCastPaths.isNotEmpty())
+                                        cs.primaryContainer else cs.surfaceContainerHighest
+                                ) {
+                                    Text(
+                                        text = if (adminSettings.fullStorageAccessEnabled) "Full Storage"
+                                        else "${adminSettings.sharedCastPaths.size} shared",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (adminSettings.fullStorageAccessEnabled || adminSettings.sharedCastPaths.isNotEmpty())
+                                            cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onAddSharedFile,
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp.scaled(uiScale))
+                                        .testTag("cast_quick_add_files_btn")
+                                ) {
+                                    Text("+ Add Files", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+
+                                FilledTonalButton(
+                                    onClick = onAddSharedFolder,
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp.scaled(uiScale))
+                                        .testTag("cast_quick_add_folder_btn")
+                                ) {
+                                    Text("+ Add Folder", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+
+                                if (adminSettings.sharedCastPaths.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = { com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore.clearSharedPaths() },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .height(38.dp.scaled(uiScale))
+                                            .testTag("cast_quick_clear_files_btn")
+                                    ) {
+                                        Text("Clear", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                }
+                            }
+
+                            if (!adminSettings.fullStorageAccessEnabled && adminSettings.sharedCastPaths.isEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = cs.surfaceContainerHighest.copy(alpha = 0.35f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "No files shared yet. Tap + Add Files or + Add Folder anytime to share with OmniOS.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            } else if (adminSettings.sharedCastPaths.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    adminSettings.sharedCastPaths.forEach { path ->
+                                        val fileObj = remember(path) { java.io.File(path) }
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = cs.surfaceContainer,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = fileObj.name.ifBlank { path },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore.removeSharedPath(path)
+                                                    },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Remove Shared Item",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2002,6 +2096,7 @@ private fun WirelessAdbDesktopDialog(
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
     val status by OmniOSWirelessAdbDesktopManager.status.collectAsState()
 
     var pairPort by remember { mutableStateOf("") }
@@ -2009,15 +2104,31 @@ private fun WirelessAdbDesktopDialog(
     var connectPort by remember { mutableStateOf("") }
     var selectedSpec by remember { mutableStateOf(OmniOSWirelessAdbDesktopManager.PRESET_FHD) }
 
-    LaunchedEffect(Unit) {
+    DisposableEffect(Unit) {
         OmniOSWirelessAdbDesktopManager.refreshStatus(context)
         OmniOSDisplayProjectionManager.refreshExternalDisplays()
+        OmniOSWirelessAdbDesktopManager.startPortDiscovery(context)
+        onDispose {
+            OmniOSWirelessAdbDesktopManager.stopPortDiscovery()
+        }
     }
 
-    val generatedCmd = remember(localIp, pairPort, pairCode, connectPort, selectedSpec) {
+    LaunchedEffect(status.discoveredPairPort) {
+        if (status.discoveredPairPort > 0 && pairPort.isBlank()) {
+            pairPort = status.discoveredPairPort.toString()
+        }
+    }
+
+    LaunchedEffect(status.discoveredConnectPort) {
+        if (status.discoveredConnectPort > 0 && connectPort.isBlank()) {
+            connectPort = status.discoveredConnectPort.toString()
+        }
+    }
+
+    val generatedCmd = remember(localIp, pairPort, pairCode, connectPort, selectedSpec, status.discoveredConnectPort) {
         OmniOSWirelessAdbDesktopManager.buildWirelessAdbSetupCommand(
             context = context,
-            ip = localIp.ifBlank { "127.0.0.1" },
+            ip = "127.0.0.1",
             pairPort = pairPort.trim(),
             pairingCode = pairCode.trim(),
             connectPort = connectPort.trim(),
@@ -2029,7 +2140,7 @@ private fun WirelessAdbDesktopDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Wireless ADB Desktop Mode",
+                text = "Wireless Debugging 2nd Display (No PC)",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -2114,6 +2225,7 @@ private fun WirelessAdbDesktopDialog(
                         onClick = {
                             OmniOSWirelessAdbDesktopManager.refreshStatus(context)
                             OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                            OmniOSWirelessAdbDesktopManager.startPortDiscovery(context)
                         },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -2126,7 +2238,7 @@ private fun WirelessAdbDesktopDialog(
                     }
                 }
 
-                // Direct 1-Tap Hidden Desktop + Virtual Display Presets
+                // Direct 1-Tap Hidden Desktop + Virtual Display Presets (Executes on-device via Wireless Debugging)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2134,9 +2246,17 @@ private fun WirelessAdbDesktopDialog(
                     FilledTonalButton(
                         onClick = {
                             selectedSpec = OmniOSWirelessAdbDesktopManager.PRESET_FHD
-                            val (ok, msg) = OmniOSWirelessAdbDesktopManager.enableHiddenDesktopAndVirtualDisplay(context, selectedSpec)
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            if (ok) OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                            scope.launch {
+                                val (ok, msg) = OmniOSWirelessAdbDesktopManager.executeOnDeviceWirelessAdb2ndDisplay(
+                                    context = context,
+                                    pairPortInput = pairPort,
+                                    pairingCodeInput = pairCode,
+                                    connectPortInput = connectPort,
+                                    resolutionSpec = selectedSpec
+                                )
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                if (ok) OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                            }
                         },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -2145,14 +2265,22 @@ private fun WirelessAdbDesktopDialog(
                             .height(36.dp)
                             .testTag("wadb_enable_1080p")
                     ) {
-                        Text("1080p DeX", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("1080p 2nd", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     FilledTonalButton(
                         onClick = {
                             selectedSpec = OmniOSWirelessAdbDesktopManager.PRESET_HD
-                            val (ok, msg) = OmniOSWirelessAdbDesktopManager.enableHiddenDesktopAndVirtualDisplay(context, selectedSpec)
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            if (ok) OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                            scope.launch {
+                                val (ok, msg) = OmniOSWirelessAdbDesktopManager.executeOnDeviceWirelessAdb2ndDisplay(
+                                    context = context,
+                                    pairPortInput = pairPort,
+                                    pairingCodeInput = pairCode,
+                                    connectPortInput = connectPort,
+                                    resolutionSpec = selectedSpec
+                                )
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                if (ok) OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                            }
                         },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -2161,13 +2289,21 @@ private fun WirelessAdbDesktopDialog(
                             .height(36.dp)
                             .testTag("wadb_enable_720p")
                     ) {
-                        Text("720p DeX", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text("720p 2nd", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = {
-                            val (_, msg) = OmniOSWirelessAdbDesktopManager.disableVirtualDesktopDisplay(context)
-                            OmniOSDisplayProjectionManager.stopWiredProjection()
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            scope.launch {
+                                val (_, msg) = OmniOSWirelessAdbDesktopManager.executeOnDeviceWirelessAdb2ndDisplay(
+                                    context = context,
+                                    pairPortInput = pairPort,
+                                    pairingCodeInput = pairCode,
+                                    connectPortInput = connectPort,
+                                    resolutionSpec = ""
+                                )
+                                OmniOSDisplayProjectionManager.stopWiredProjection()
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                         },
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -2200,7 +2336,7 @@ private fun WirelessAdbDesktopDialog(
 
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
 
-                // Zero-PC Wireless Debugging Pair / Connect Fields
+                // Zero-PC Wireless Debugging Pair / Connect Fields (Auto-Filled via mDNS when Wireless Debugging is active)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2243,6 +2379,52 @@ private fun WirelessAdbDesktopDialog(
                     )
                 }
 
+                // Primary PC-Free On-Device Execution Button
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val (ok, msg) = OmniOSWirelessAdbDesktopManager.executeOnDeviceWirelessAdb2ndDisplay(
+                                context = context,
+                                pairPortInput = pairPort,
+                                pairingCodeInput = pairCode,
+                                connectPortInput = connectPort,
+                                resolutionSpec = selectedSpec
+                            )
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            if (ok) {
+                                OmniOSDisplayProjectionManager.refreshExternalDisplays()
+                            }
+                        }
+                    },
+                    enabled = !status.isRunningCommand,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .testTag("wadb_run_on_device_btn")
+                ) {
+                    Text(
+                        text = if (status.isRunningCommand) "Running on Device..." else "Run via Wireless Debugging (No PC)",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
+                if (status.lastExecutionLog.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = cs.surfaceContainerHighest.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = status.lastExecutionLog,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = cs.surfaceContainerHighest,
@@ -2264,7 +2446,7 @@ private fun WirelessAdbDesktopDialog(
                         .height(38.dp)
                         .testTag("wadb_copy_cmd_btn")
                 ) {
-                    Text("Copy Wireless ADB Command", fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("Copy Command", fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         },

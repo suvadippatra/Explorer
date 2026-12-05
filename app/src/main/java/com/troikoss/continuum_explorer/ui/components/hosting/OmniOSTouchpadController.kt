@@ -537,7 +537,7 @@ fun OmniOSTouchpadFullScreenWindow(
                             textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
                             placeholder = {
                                 Text(
-                                    "Type/Paste with Gboard or enter URL / #search...",
+                                    "Type/Paste with System Keyboard or enter URL / #search...",
                                     color = Color(0xFF64748B),
                                     fontSize = 12.sp
                                 )
@@ -1677,7 +1677,7 @@ private fun OmniOSPhysicalKeyboardDeck(
             PhysicalKeySpec("PgUp", weight = 1.05f, specialKey = "PAGE_UP"),
             PhysicalKeySpec("PgDn", weight = 1.05f, specialKey = "PAGE_DOWN"),
             PhysicalKeySpec("Apps", weight = 1.15f, specialKey = "DEX_LAUNCHER", isAccent = true),
-            PhysicalKeySpec("Gboard", weight = 1.25f, specialKey = "GBOARD_SUMMON", isAccent = true),
+            PhysicalKeySpec("System IME", weight = 1.25f, specialKey = "GBOARD_SUMMON", isAccent = true),
             PhysicalKeySpec("Del", weight = 1.0f, specialKey = "DELETE")
         )
     }
@@ -1759,7 +1759,7 @@ private fun OmniOSPhysicalKeyboardDeck(
     val row5 = remember {
         listOf(
             PhysicalKeySpec("Ctrl", weight = 1.25f, specialKey = "CTRL"),
-            PhysicalKeySpec("DeX", weight = 1.25f, specialKey = "DEX_LAUNCHER"),
+            PhysicalKeySpec("OS", weight = 1.25f, specialKey = "DEX_LAUNCHER"),
             PhysicalKeySpec("Alt", weight = 1.2f, specialKey = "ALT"),
             PhysicalKeySpec("SPACE", weight = 4.6f, specialKey = "SPACE"),
             PhysicalKeySpec("◄", weight = 1.15f, specialKey = "LEFT"),
@@ -1958,8 +1958,8 @@ private fun OmniOSPhysicalKeyboardDeck(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Default.Keyboard, contentDescription = "Gboard", tint = OledAccentCyan, modifier = Modifier.size(14.dp))
-                        Text("Gboard Paste", color = OledAccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.Keyboard, contentDescription = "System Keyboard", tint = OledAccentCyan, modifier = Modifier.size(14.dp))
+                        Text("IME Paste", color = OledAccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -299,6 +299,15 @@ OmniOS.RemoteInputSynthesizer = {
     _shakeWindowStart: 0,
     _lastVirtualHeader: null,
     _lastVirtualControls: null,
+    capturedTarget: null,
+    capturedWin: null,
+    dragSourceEl: null,
+    dragStarted: false,
+    downStartX: 0,
+    downStartY: 0,
+    vHoverChain: [],
+    _notchDwellTimer: null,
+    _notchHovered: false,
 
     ensureCursorElement() {
         const el = document.getElementById('omnios-virtual-cursor');
@@ -386,6 +395,72 @@ OmniOS.RemoteInputSynthesizer = {
         this._lastVirtualControls = nextControls;
     },
 
+    updateVirtualHoverChain(rawTarget, innerTarget) {
+        const activeNode = innerTarget || rawTarget;
+        const nextChain = [];
+        let cur = activeNode;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+            if (cur.classList) nextChain.push(cur);
+            cur = cur.parentElement;
+        }
+        if (this.vHoverChain && this.vHoverChain.length > 0) {
+            for (const oldEl of this.vHoverChain) {
+                if (!nextChain.includes(oldEl)) {
+                    oldEl.classList.remove('v-hover');
+                }
+            }
+        }
+        for (const newEl of nextChain) {
+            newEl.classList.add('v-hover');
+        }
+        this.vHoverChain = nextChain;
+
+        // FluidOS Cosine-Lens Dock magnification from virtual cursor
+        const dockHit = rawTarget?.closest ? rawTarget.closest('#dock, #dock-apps, .dock-item') : null;
+        if (dockHit && window.omniClient?.applyFluidDockLens) {
+            window.omniClient.applyFluidDockLens(this.cursorX, this.cursorY, rawTarget.closest('.dock-item'));
+        } else if (window.omniClient?._dockLensActive && window.omniClient?.resetFluidDockLens) {
+            window.omniClient.resetFluidDockLens();
+        }
+
+        // Dynamic Liquid Notch 180ms hover dwell expansion
+        const islandHit = rawTarget?.closest ? rawTarget.closest('#omnios-dynamic-island') : null;
+        if (islandHit && !this._notchHovered) {
+            this._notchHovered = true;
+            clearTimeout(this._notchDwellTimer);
+            this._notchDwellTimer = setTimeout(() => {
+                if (this._notchHovered && OmniOS.ContinuumIsland && !OmniOS.ContinuumIsland.isExpanded) {
+                    OmniOS.ContinuumIsland.expandByDwell?.();
+                }
+            }, 180);
+        } else if (!islandHit && this._notchHovered) {
+            this._notchHovered = false;
+            clearTimeout(this._notchDwellTimer);
+            if (OmniOS.ContinuumIsland?.expandedByDwell) {
+                OmniOS.ContinuumIsland.collapse();
+            }
+        }
+    },
+
+    syncRangeSliderValue(rangeEl, clientX) {
+        if (!rangeEl || rangeEl.tagName !== 'INPUT' || rangeEl.type !== 'range') return false;
+        const rect = rangeEl.getBoundingClientRect();
+        if (rect.width <= 0) return false;
+        const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const min = parseFloat(rangeEl.min || '0');
+        const max = parseFloat(rangeEl.max || '100');
+        const step = parseFloat(rangeEl.step || '1') || 1;
+        const rawVal = min + ratio * (max - min);
+        const stepped = Math.round((rawVal - min) / step) * step + min;
+        const finalVal = Math.max(min, Math.min(max, stepped));
+        if (String(rangeEl.value) !== String(finalVal)) {
+            rangeEl.value = String(finalVal);
+            rangeEl.dispatchEvent(new Event('input', { bubbles: true }));
+            rangeEl.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return true;
+    },
+
     getLiveSurfaceAtCursor(rawTarget) {
         if (OmniOS.HostFullScreenStage?.isOpen()) {
             const hud = rawTarget?.closest ? rawTarget.closest('#hfs-hud-bar') : null;
@@ -426,6 +501,7 @@ OmniOS.RemoteInputSynthesizer = {
         if (!el) return;
         el.classList.toggle('dragging-active', Boolean(isDragging || this.isPointerDown));
         this.updateVirtualHeaderHover(rawTarget);
+        this.updateVirtualHoverChain(rawTarget, innerTarget);
 
         let nextClass = 'cursor-default';
         const resizeHandle = rawTarget?.closest ? rawTarget.closest('.resize-handle') : null;
@@ -759,8 +835,21 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         const clickable = target.closest
-            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn') || target)
+            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .fm-item, .hp-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn') || target)
             : target;
+
+        this.capturedTarget = clickable;
+        this.capturedWin = win;
+        this.downStartX = localX;
+        this.downStartY = localY;
+        this.dragStarted = false;
+        this.dragSourceEl = clickable.closest
+            ? clickable.closest('[draggable="true"], .file-item, .fm-item, .desktop-icon, .dock-item')
+            : null;
+
+        if (clickable.tagName === 'INPUT' && clickable.type === 'range') {
+            this.syncRangeSliderValue(clickable, localX);
+        }
 
         const evOpts = {
             bubbles: true,
@@ -794,6 +883,58 @@ OmniOS.RemoteInputSynthesizer = {
             return;
         }
 
+        // Handle active pointer-captured slider dragging or element dragging
+        if (this.isPointerDown && this.capturedTarget) {
+            if (this.capturedTarget.tagName === 'INPUT' && this.capturedTarget.type === 'range') {
+                this.syncRangeSliderValue(this.capturedTarget, localX);
+                return;
+            }
+            if (this.dragSourceEl && Math.hypot(localX - this.downStartX, localY - this.downStartY) > 6) {
+                if (!this.dragStarted) {
+                    this.dragStarted = true;
+                    this.dragSourceEl.classList.add('v-dragging');
+                    try {
+                        const dt = new DataTransfer();
+                        const path = this.dragSourceEl.getAttribute('data-path') || '';
+                        const appId = this.dragSourceEl.getAttribute('data-app-id') || '';
+                        if (path) dt.setData('text/plain', path);
+                        else if (appId) dt.setData('text/plain', appId);
+                        this._activeDataTransfer = dt;
+                        this.dragSourceEl.dispatchEvent(new DragEvent('dragstart', {
+                            bubbles: true,
+                            cancelable: true,
+                            clientX: localX,
+                            clientY: localY,
+                            dataTransfer: dt
+                        }));
+                    } catch (_) {}
+                }
+                if (target) {
+                    try {
+                        target.dispatchEvent(new DragEvent('dragover', {
+                            bubbles: true,
+                            cancelable: true,
+                            clientX: localX,
+                            clientY: localY,
+                            dataTransfer: this._activeDataTransfer || null
+                        }));
+                    } catch (_) {}
+                }
+            }
+            const capWin = this.capturedWin || win;
+            const capMoveOpts = {
+                bubbles: true,
+                cancelable: true,
+                view: capWin,
+                clientX: localX,
+                clientY: localY,
+                buttons: 1
+            };
+            this.capturedTarget.dispatchEvent(this.createPointerEvent(capWin, 'pointermove', capMoveOpts));
+            this.capturedTarget.dispatchEvent(this.createMouseEvent(capWin, 'mousemove', capMoveOpts));
+            return;
+        }
+
         if (!target) return;
 
         if (this.lastHoveredEl && this.lastHoveredEl !== target) {
@@ -809,6 +950,7 @@ OmniOS.RemoteInputSynthesizer = {
                 };
                 this.lastHoveredEl.dispatchEvent(this.createPointerEvent(prevWin, 'pointerout', outOpts));
                 this.lastHoveredEl.dispatchEvent(this.createMouseEvent(prevWin, 'mouseout', outOpts));
+                this.lastHoveredEl.dispatchEvent(this.createMouseEvent(prevWin, 'mouseleave', { ...outOpts, bubbles: false }));
             } catch (_) {}
 
             const overOpts = {
@@ -821,6 +963,7 @@ OmniOS.RemoteInputSynthesizer = {
             };
             target.dispatchEvent(this.createPointerEvent(win, 'pointerover', overOpts));
             target.dispatchEvent(this.createMouseEvent(win, 'mouseover', overOpts));
+            target.dispatchEvent(this.createMouseEvent(win, 'mouseenter', { ...overOpts, bubbles: false }));
             this.lastHoveredEl = target;
         } else if (!this.lastHoveredEl) {
             this.lastHoveredEl = target;
@@ -844,6 +987,9 @@ OmniOS.RemoteInputSynthesizer = {
                 clientX: this.cursorX,
                 clientY: this.cursorY
             });
+            this.capturedTarget = null;
+            this.dragSourceEl = null;
+            this.dragStarted = false;
             this.updateCursorVisualState(this.getRawTopTargetAtCursor(), null, false);
             return;
         }
@@ -851,25 +997,56 @@ OmniOS.RemoteInputSynthesizer = {
         const { rawTarget, target, localX, localY, win } = hit;
         this.updateCursorVisualState(rawTarget, target, false);
 
+        if (this.dragStarted && this.dragSourceEl) {
+            this.dragSourceEl.classList.remove('v-dragging');
+            try {
+                if (target) {
+                    target.dispatchEvent(new DragEvent('drop', {
+                        bubbles: true,
+                        cancelable: true,
+                        clientX: localX,
+                        clientY: localY,
+                        dataTransfer: this._activeDataTransfer || null
+                    }));
+                }
+                this.dragSourceEl.dispatchEvent(new DragEvent('dragend', {
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: localX,
+                    clientY: localY,
+                    dataTransfer: this._activeDataTransfer || null
+                }));
+            } catch (_) {}
+        }
+
         const liveSurf = this.getLiveSurfaceAtCursor(rawTarget);
         if (liveSurf) {
             liveSurf.sendInput({ type: 'mouseup', nx: liveSurf.nx, ny: liveSurf.ny });
+            this.capturedTarget = null;
+            this.dragSourceEl = null;
+            this.dragStarted = false;
             return;
         }
 
-        if (target) {
+        const upTarget = this.capturedTarget || target;
+        if (upTarget) {
+            const upWin = this.capturedWin || win;
             const upOpts = {
                 bubbles: true,
                 cancelable: true,
-                view: win,
+                view: upWin,
                 clientX: localX,
                 clientY: localY,
                 button: 0,
                 buttons: 0
             };
-            target.dispatchEvent(this.createPointerEvent(win, 'pointerup', upOpts));
-            target.dispatchEvent(this.createMouseEvent(win, 'mouseup', upOpts));
+            upTarget.dispatchEvent(this.createPointerEvent(upWin, 'pointerup', upOpts));
+            upTarget.dispatchEvent(this.createMouseEvent(upWin, 'mouseup', upOpts));
         }
+        this.capturedTarget = null;
+        this.capturedWin = null;
+        this.dragSourceEl = null;
+        this.dragStarted = false;
     },
 
     performSyntheticClick(client, isRightClick) {
@@ -930,6 +1107,16 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         if (isRightClick) {
+            const dockItem = rawTarget.closest ? rawTarget.closest('.dock-item') : null;
+            if (dockItem && OmniOS.DesktopExtras?.showDockJumpList) {
+                OmniOS.DesktopExtras.showDockJumpList(dockItem.getAttribute('data-app-id'), this.cursorX, this.cursorY);
+                return;
+            }
+            const fileItem = rawTarget.closest ? rawTarget.closest('.file-item, .fm-item, .hp-item, .desktop-icon') : null;
+            if (fileItem && OmniOS.DesktopExtras?.showFileActionMenu) {
+                OmniOS.DesktopExtras.showFileActionMenu(fileItem, this.cursorX, this.cursorY);
+                return;
+            }
             const ev = this.createMouseEvent(win, 'contextmenu', {
                 bubbles: true,
                 cancelable: true,
@@ -947,8 +1134,13 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         const clickable = target.closest
-            ? (target.closest('button, a, label, input, select, textarea, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn, .launcher-app-tile') || target)
+            ? (target.closest('button, a, label, input, select, textarea, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .fm-item, .hp-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .br-suggest-item, .hfs-btn, .hfs-exit-btn, .launcher-app-tile') || target)
             : target;
+
+        if (clickable.tagName === 'INPUT' && clickable.type === 'range') {
+            this.syncRangeSliderValue(clickable, localX);
+            return;
+        }
 
         const focusable = clickable.closest ? clickable.closest('input, textarea, select, [contenteditable="true"], button, a') : null;
         if (focusable && typeof focusable.focus === 'function') {
@@ -1004,10 +1196,30 @@ OmniOS.RemoteInputSynthesizer = {
         const ownerDoc = hit.doc;
         const ownerWin = hit.win;
 
+        // Dispatch standard WheelEvent first so custom wheel listeners respond identically to a physical mouse wheel
+        if (el) {
+            try {
+                const WheelCtor = ownerWin?.WheelEvent || window.WheelEvent;
+                const wheelEv = new WheelCtor('wheel', {
+                    deltaX: dx,
+                    deltaY: dy,
+                    deltaMode: 0,
+                    clientX: hit.localX,
+                    clientY: hit.localY,
+                    bubbles: true,
+                    cancelable: true
+                });
+                const notPrevented = el.dispatchEvent(wheelEv);
+                if (!notPrevented) return;
+            } catch (_) {}
+        }
+
         while (el && el !== ownerDoc.body && el !== ownerDoc.documentElement) {
             const style = ownerWin.getComputedStyle(el);
-            const canScrollY = (style.overflowY === 'auto' || style.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 2;
-            const canScrollX = (style.overflowX === 'auto' || style.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 2;
+            const ovY = style.overflowY;
+            const ovX = style.overflowX;
+            const canScrollY = (ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+            const canScrollX = (ovX === 'auto' || ovX === 'scroll' || ovX === 'overlay') && el.scrollWidth > el.clientWidth + 2;
             if (canScrollY || canScrollX) {
                 el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
                 return;
@@ -1035,7 +1247,7 @@ OmniOS.RemoteInputSynthesizer = {
 
         const focusedWin = document.querySelector('.os-window.focused .win-body') || document.querySelector('.os-window .win-body');
         if (focusedWin) {
-            const scrollable = focusedWin.querySelector('.file-grid, .settings-content, .office-stage, .suite-editor-area, .omni-browser-home, [style*="overflow"]') || focusedWin;
+            const scrollable = focusedWin.querySelector('.fm-grid, .file-grid, .settings-pane, .settings-content, .office-stage, .suite-editor-area, .omni-browser-home, [style*="overflow"]') || focusedWin;
             scrollable.scrollBy({ left: dx, top: dy, behavior: 'auto' });
         }
     },
@@ -2319,7 +2531,7 @@ OmniOS.AppRenderers = {
                     <button class="omni-browser-nav-btn" id="br-fwd-${winId}" title="Forward">▶</button>
                     <button class="omni-browser-nav-btn" id="br-reload-${winId}" title="Reload">↻</button>
                     <button class="omni-browser-nav-btn" id="br-home-${winId}" title="Home">⌂</button>
-                    <form id="br-form-${winId}" class="omni-browser-omnibox">
+                    <form id="br-form-${winId}" class="omni-browser-omnibox" style="position:relative;">
                         <span class="omni-browser-sec-badge" id="br-sec-${winId}">HOME</span>
                         <input
                             type="text"
@@ -2331,7 +2543,11 @@ OmniOS.AppRenderers = {
                             spellcheck="false"
                         />
                         <button type="submit" class="os-btn primary small" style="border-radius:999px; padding:3px 10px;">Go</button>
+                        <div class="br-suggest-dropdown hidden" id="br-suggest-${winId}"></div>
                     </form>
+                    <button class="omni-browser-nav-btn" id="br-open-host-${winId}" title="Open current page in Android Host Default Browser" style="width:auto; padding:0 10px; font-size:11.5px; font-weight:700; background:rgba(16,185,129,0.18); border-color:rgba(16,185,129,0.45); color:#a7f3d0;">
+                        Host Browser ↗
+                    </button>
                     <button class="omni-browser-nav-btn" id="br-host-full-${winId}" title="Full-Screen on Android Host (F11)" style="width:auto; padding:0 10px; font-size:11.5px; font-weight:700; background:rgba(56,189,248,0.2); border-color:rgba(56,189,248,0.48); color:#e0f2fe;">
                         ⛶ Full
                     </button>
@@ -2350,7 +2566,7 @@ OmniOS.AppRenderers = {
                                 <button type="button" class="br-engine-pill" data-engine="youtube">YouTube</button>
                             </div>
                         </div>
-                        <form class="br-home-search-form" id="br-home-search-form-${winId}">
+                        <form class="br-home-search-form" id="br-home-search-form-${winId}" style="position:relative;">
                             <input
                                 type="text"
                                 id="br-home-search-input-${winId}"
@@ -2360,6 +2576,7 @@ OmniOS.AppRenderers = {
                                 spellcheck="false"
                             />
                             <button type="submit" class="os-btn primary small" style="border-radius:999px; padding:7px 16px;">Search</button>
+                            <div class="br-suggest-dropdown hidden" id="br-home-suggest-${winId}"></div>
                         </form>
                         <div class="br-home-grid">
                             ${quickSites.map(s => `
@@ -2666,21 +2883,127 @@ OmniOS.AppRenderers = {
             }, { passive: false });
         }
 
+        // Live Search Autocomplete Suggestions & Dynamic Host WebView Resizing
+        const topSuggestBox = container.querySelector(`#br-suggest-${winId}`);
+        const homeSuggestBox = container.querySelector(`#br-home-suggest-${winId}`);
+        let suggestTimer = null;
+
+        const hideSuggestions = () => {
+            topSuggestBox?.classList.add('hidden');
+            homeSuggestBox?.classList.add('hidden');
+        };
+
+        const bindAutocomplete = (inputEl, dropdownEl) => {
+            if (!inputEl || !dropdownEl) return;
+            inputEl.addEventListener('input', () => {
+                clearTimeout(suggestTimer);
+                const q = (inputEl.value || '').trim();
+                if (q.length < 2 || /^https?:\/\//i.test(q)) {
+                    dropdownEl.classList.add('hidden');
+                    return;
+                }
+                suggestTimer = setTimeout(async () => {
+                    try {
+                        const eng = selectedEngine === 'wikipedia' ? 'wiki' : selectedEngine;
+                        const res = await fetch(client.withAuth(`/api/browser/suggest?q=${encodeURIComponent(q)}&engine=${encodeURIComponent(eng)}`));
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        const list = Array.isArray(data.suggestions) ? data.suggestions : [];
+                        if (list.length === 0) {
+                            dropdownEl.classList.add('hidden');
+                            return;
+                        }
+                        dropdownEl.innerHTML = list.map(item => `
+                            <button type="button" class="br-suggest-item" data-suggest="${client.escapeAttr(item)}">
+                                <span style="opacity:0.65;">🔍</span>
+                                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${client.escapeHtml(item)}</span>
+                                <span style="font-size:10px;opacity:0.55;text-transform:uppercase;">${client.escapeHtml(selectedEngine)}</span>
+                            </button>
+                        `).join('');
+                        dropdownEl.classList.remove('hidden');
+                        dropdownEl.querySelectorAll('.br-suggest-item').forEach(btn => {
+                            btn.addEventListener('click', (ev) => {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                const picked = btn.getAttribute('data-suggest') || '';
+                                if (picked) {
+                                    inputEl.value = picked;
+                                    hideSuggestions();
+                                    navigateTo(picked, true);
+                                }
+                            });
+                        });
+                    } catch (_) {}
+                }, 170);
+            });
+            inputEl.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Escape') dropdownEl.classList.add('hidden');
+            });
+        };
+
+        bindAutocomplete(urlInput, topSuggestBox);
+        bindAutocomplete(homeSearchInput, homeSuggestBox);
+
+        // ResizeObserver on stage/liveSurface so resizing the browser window dynamically resizes the Android Host WebView viewport
+        const stageEl = container.querySelector(`#br-stage-${winId}`);
+        if (stageEl && typeof ResizeObserver === 'function') {
+            let resizeTimer = null;
+            let lastSentW = 0;
+            let lastSentH = 0;
+            const ro = new ResizeObserver((entries) => {
+                if (!liveSessionActive) return;
+                const entry = entries[0];
+                if (!entry) return;
+                const w = Math.min(1920, Math.max(640, Math.round(entry.contentRect.width * 1.15)));
+                const h = Math.min(1080, Math.max(360, Math.round(entry.contentRect.height * 1.15)));
+                if (Math.abs(w - lastSentW) < 16 && Math.abs(h - lastSentH) < 16) return;
+                clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(() => {
+                    lastSentW = w;
+                    lastSentH = h;
+                    fetch(client.withAuth('/api/omnios/live/action'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ sessionId: liveSessionId, action: 'resize', width: w, height: h })
+                    }).catch(() => {});
+                }, 120);
+            });
+            ro.observe(stageEl);
+        }
+
         // Toolbar & Homepage Event Bindings
         urlInput?.addEventListener('focus', () => {
             setTimeout(() => urlInput.select(), 0);
         });
         container.querySelector(`#br-form-${winId}`)?.addEventListener('submit', (e) => {
             e.preventDefault();
+            hideSuggestions();
             navigateTo(urlInput.value, true);
             urlInput?.blur();
         });
         container.querySelector(`#br-home-search-form-${winId}`)?.addEventListener('submit', (e) => {
             e.preventDefault();
+            hideSuggestions();
             if (homeSearchInput?.value?.trim()) {
                 navigateTo(homeSearchInput.value, true);
                 homeSearchInput.value = '';
             }
+        });
+        container.querySelector(`#br-open-host-${winId}`)?.addEventListener('click', async () => {
+            const tab = getActiveTab();
+            const rawTarget = (urlInput?.value?.trim()) || (tab && tab.url !== 'about:home' ? tab.url : 'https://www.google.com');
+            const targetUrl = this.resolveBrowserInput(rawTarget, selectedEngine);
+            try {
+                const res = await fetch(client.withAuth('/api/browser/open-on-host'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url: targetUrl === 'about:home' ? 'https://www.google.com' : targetUrl })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    client.showNotificationToast?.({ title: 'Host Default Browser', body: `Opened ${targetUrl} on Android Host` });
+                }
+            } catch (_) {}
         });
         container.querySelectorAll(`#br-engines-${winId} .br-engine-pill`).forEach(pill => {
             pill.addEventListener('click', () => {
@@ -2879,12 +3202,24 @@ OmniOS.DesktopExtras = {
         nightOverlay.style.cssText = 'position:fixed; inset:0; pointer-events:none; z-index:99990; background:rgba(255,145,40,0.16); mix-blend-mode:multiply; display:none; transition:opacity 0.3s;';
         document.body.appendChild(nightOverlay);
 
-        // Right-click on desktop wallpaper opens DeX / OS Context Menu
-        const desktopArea = document.getElementById('desktop-area');
-        desktopArea?.addEventListener('contextmenu', (e) => {
-            if (e.target.closest('.os-window')) return;
-            e.preventDefault();
-            this.showContextMenu(e.clientX, e.clientY);
+        // Right-click on desktop wallpaper, dock items, or file items opens context-aware menus
+        document.addEventListener('contextmenu', (e) => {
+            const dockItem = e.target.closest?.('.dock-item');
+            if (dockItem) {
+                e.preventDefault();
+                this.showDockJumpList(dockItem.getAttribute('data-app-id'), e.clientX, e.clientY);
+                return;
+            }
+            const fileItem = e.target.closest?.('.file-item, .fm-item, .hp-item, .desktop-icon');
+            if (fileItem) {
+                e.preventDefault();
+                this.showFileActionMenu(fileItem, e.clientX, e.clientY);
+                return;
+            }
+            if (!e.target.closest?.('.os-window')) {
+                e.preventDefault();
+                this.showContextMenu(e.clientX, e.clientY);
+            }
         });
 
         document.addEventListener('pointerdown', (e) => {
@@ -2990,6 +3325,90 @@ OmniOS.DesktopExtras = {
         });
     },
 
+    showDockJumpList(appId, x, y) {
+        const menu = document.getElementById('omnios-context-menu');
+        const client = window.omniClient;
+        if (!menu || !client || !appId) return;
+
+        const matchingWins = Object.entries(client.serverState?.windows || {}).filter(([, w]) => w.appId === appId);
+        const primaryWinId = matchingWins[0]?.[0] || '';
+        const primaryWin = matchingWins[0]?.[1] || null;
+
+        menu.innerHTML = `
+            <div style="padding:6px 11px 4px;font-size:11px;font-weight:700;opacity:0.6;text-transform:uppercase;">${client.escapeHtml(appId.replace(/_/g, ' '))}</div>
+            <div class="ctx-item" data-jump="open">🚀 ${primaryWin ? 'Focus / Restore Window' : 'Launch Application'}</div>
+            ${primaryWin ? `<div class="ctx-item" data-jump="fullscreen">⛶ Full-Screen on Android Host</div>` : ''}
+            ${primaryWin ? `<div class="ctx-item" data-jump="minimize">${primaryWin.isMinimized ? '⬆️ Restore Window' : '⬇️ Minimize Window'}</div>` : ''}
+            ${primaryWin && primaryWin.closable !== false ? `<div class="ctx-divider"></div><div class="ctx-item" data-jump="close" style="color:#f87171;">✕ Close Window</div>` : ''}
+        `;
+
+        menu.classList.remove('hidden');
+        const menuW = 230;
+        const menuH = 190;
+        menu.style.left = `${Math.max(8, Math.min(x - menuW / 2, window.innerWidth - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(y - menuH - 12, window.innerHeight - menuH - 12))}px`;
+
+        menu.querySelectorAll('.ctx-item').forEach(item => {
+            item.addEventListener('click', () => {
+                const act = item.getAttribute('data-jump');
+                this.hideContextMenu();
+                if (act === 'open') {
+                    client.handleDockAppClick(appId);
+                } else if (act === 'fullscreen' && primaryWinId) {
+                    client.launchWindowHostFullScreen?.(primaryWinId);
+                } else if (act === 'minimize' && primaryWinId) {
+                    client.sendWindowAction({ action: primaryWin.isMinimized ? 'restore' : 'minimize', winId: primaryWinId });
+                } else if (act === 'close' && primaryWinId) {
+                    client.sendWindowAction({ action: 'close', winId: primaryWinId });
+                }
+            });
+        });
+    },
+
+    showFileActionMenu(fileEl, x, y) {
+        const menu = document.getElementById('omnios-context-menu');
+        const client = window.omniClient;
+        if (!menu || !client || !fileEl) return;
+
+        const appId = fileEl.getAttribute('data-app-id') || '';
+        const path = fileEl.getAttribute('data-path') || '';
+        const name = fileEl.getAttribute('data-name') || fileEl.textContent?.trim() || 'Item';
+        const isFolder = fileEl.getAttribute('data-type') === 'folder';
+
+        if (appId && !path) {
+            this.showDockJumpList(appId, x, y);
+            return;
+        }
+
+        menu.innerHTML = `
+            <div style="padding:6px 11px 4px;font-size:11px;font-weight:700;opacity:0.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${client.escapeHtml(name)}</div>
+            <div class="ctx-item" data-file-act="open">${isFolder ? '📂 Open Folder' : '🚀 Open in Default Studio'}</div>
+            ${!isFolder ? `<div class="ctx-item" data-file-act="download">⬇️ Download File</div>` : ''}
+            <div class="ctx-item" data-file-act="copy-path">📋 Copy Host Path</div>
+        `;
+
+        menu.classList.remove('hidden');
+        const menuW = 224;
+        const menuH = 160;
+        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menuH - 12))}px`;
+
+        menu.querySelectorAll('.ctx-item').forEach(item => {
+            item.addEventListener('click', () => {
+                const act = item.getAttribute('data-file-act');
+                this.hideContextMenu();
+                if (act === 'open') {
+                    fileEl.click();
+                } else if (act === 'download' && path) {
+                    window.open(client.withAuth(`/api/files/raw?path=${encodeURIComponent(path)}&download=1`), '_blank');
+                } else if (act === 'copy-path' && path) {
+                    navigator.clipboard?.writeText(path).catch(() => {});
+                    client.showNotificationToast?.({ title: 'Path Copied', body: path });
+                }
+            });
+        });
+    },
+
     showContextMenu(x, y) {
         const menu = document.getElementById('omnios-context-menu');
         const client = window.omniClient;
@@ -3005,13 +3424,13 @@ OmniOS.DesktopExtras = {
             <div class="ctx-item" data-act="browser">🌐 Open Cast Web Browser</div>
             <div class="ctx-divider"></div>
             <div class="ctx-item" data-act="mission">🗂️ Mission Control &amp; Workspaces</div>
-            <div class="ctx-item" data-act="tile">🪟 Tile Windows Side-by-Side (DeX Split)</div>
+            <div class="ctx-item" data-act="tile">🪟 Tile Windows Side-by-Side</div>
             <div class="ctx-item" data-act="toggle-icons">${showIcons ? '🙈 Hide Homepage Icons' : '🖥️ Show Homepage Icons'}</div>
             <div class="ctx-item" data-act="toggle-night">${nightLight ? '☀️ Disable Eye Comfort Shield' : '🌙 Enable Eye Comfort Shield'}</div>
             <div class="ctx-divider"></div>
-            <div class="ctx-item" data-act="theme-dex">✨ Theme: Samsung DeX</div>
-            <div class="ctx-item" data-act="theme-windows">🪟 Theme: Windows 11</div>
-            <div class="ctx-item" data-act="theme-macos">🍎 Theme: macOS Sequoia</div>
+            <div class="ctx-item" data-act="theme-dex">✨ Theme: OmniOS Desktop</div>
+            <div class="ctx-item" data-act="theme-windows">🪟 Theme: Desktop 11</div>
+            <div class="ctx-item" data-act="theme-macos">🌊 Theme: FluidOS</div>
             <div class="ctx-divider"></div>
             <div class="ctx-item" data-act="settings">⚙️ OmniOS Desktop Settings</div>
         `;
@@ -3082,6 +3501,8 @@ OmniOS.DesktopExtras = {
 OmniOS.ContinuumIsland = {
     resetTimer: null,
     isExpanded: false,
+    expandedByDwell: false,
+    _dwellHoverTimer: null,
 
     init() {
         const island = document.getElementById('omnios-dynamic-island');
@@ -3098,9 +3519,22 @@ OmniOS.ContinuumIsland = {
         });
 
         compactRow?.addEventListener('click', () => {
+            this.expandedByDwell = false;
             this.isExpanded = !this.isExpanded;
             island.classList.toggle('expanded', this.isExpanded);
             expandedPanel?.classList.toggle('hidden', !this.isExpanded);
+        });
+
+        // FluidOS 180ms hover dwell expansion on physical pointer enter
+        island.addEventListener('pointerenter', () => {
+            clearTimeout(this._dwellHoverTimer);
+            this._dwellHoverTimer = setTimeout(() => {
+                if (!this.isExpanded) this.expandByDwell();
+            }, 180);
+        });
+        island.addEventListener('pointerleave', () => {
+            clearTimeout(this._dwellHoverTimer);
+            if (this.expandedByDwell) this.collapse();
         });
 
         island.querySelectorAll('.di-ws-btn[data-ws]').forEach(btn => {
@@ -3124,10 +3558,20 @@ OmniOS.ContinuumIsland = {
         });
     },
 
+    expandByDwell() {
+        const island = document.getElementById('omnios-dynamic-island');
+        const expandedPanel = document.getElementById('di-expanded-panel');
+        this.isExpanded = true;
+        this.expandedByDwell = true;
+        island?.classList.add('expanded');
+        expandedPanel?.classList.remove('hidden');
+    },
+
     collapse() {
         const island = document.getElementById('omnios-dynamic-island');
         const expandedPanel = document.getElementById('di-expanded-panel');
         this.isExpanded = false;
+        this.expandedByDwell = false;
         island?.classList.remove('expanded');
         expandedPanel?.classList.add('hidden');
     },

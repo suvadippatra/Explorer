@@ -520,6 +520,7 @@ fun FileExplorer(
                     val originIdx = safeIndex
                     val newTab = createNewTabState(context, scope).apply {
                         originTabIndex = originIdx
+                        isNewTabHub = true
                     }
                     tabs.add(newTab)
                     selectedTabIndex = tabs.size - 1
@@ -666,11 +667,11 @@ private fun ExplorerShell(
         !isWideSidebarCollapsed &&
         !appState.isVideoFullScreen
 
-    val maxExpandedSidebarWidth = if (screenSize == ScreenSize.MEDIUM) 248.dp else 310.dp
+    val maxExpandedSidebarWidth = if (screenSize == ScreenSize.MEDIUM) 210.dp else 310.dp
     val targetSidebarWidth = if (isSidebarCompressedToRail) {
         56.dp.scaled(uiScale)
     } else {
-        navPaneWidth.coerceIn(188.dp, maxExpandedSidebarWidth).scaled(uiScale)
+        navPaneWidth.coerceIn(176.dp, maxExpandedSidebarWidth).scaled(uiScale)
     }
     val animatedSidebarWidth by animateDpAsState(
         targetValue = targetSidebarWidth,
@@ -678,9 +679,14 @@ private fun ExplorerShell(
         label = "SidebarWidthAnimation"
     )
 
-    val isSpecialPageOrEditor = appState.libraryItem == LibraryItem.FtpServer ||
+    val isSpecialPageOrEditor = appState.isNewTabHub ||
+        appState.libraryItem == LibraryItem.FtpServer ||
         appState.libraryItem == LibraryItem.VibeArea ||
         appState.libraryItem == LibraryItem.ExternalFtp ||
+        appState.viewingFile != null ||
+        appState.isPreviewFullScreen
+
+    val needsTabBarSidebarButton = appState.isNewTabHub ||
         appState.viewingFile != null ||
         appState.isPreviewFullScreen
 
@@ -729,7 +735,7 @@ private fun ExplorerShell(
                         showDivider = false,
                         onResize = { delta ->
                             appState.appConfigs.navPaneWidth =
-                                (appState.appConfigs.navPaneWidth + delta).coerceIn(188.dp, maxExpandedSidebarWidth)
+                                (appState.appConfigs.navPaneWidth + delta).coerceIn(176.dp, maxExpandedSidebarWidth)
                             appState.appConfigs.savePaneWidths()
                         }
                     )
@@ -751,7 +757,7 @@ private fun ExplorerShell(
                     onAddTab = onAddTab,
                     onCloseTab = onCloseTab,
                     onMenuClick = onMenuClick,
-                    showSidebarExpandButton = isSpecialPageOrEditor && (isMobileScreen || !showPermanentSidebar),
+                    showSidebarExpandButton = needsTabBarSidebarButton,
                     appState = appState
                 )
             }
@@ -819,12 +825,14 @@ private fun ExplorerShell(
                         // Main Content Area with Smooth Transitions
                         Box(modifier = Modifier.weight(1f)) {
                             val contentKey = remember(
+                                appState.isNewTabHub,
                                 appState.viewingFile?.absolutePath,
                                 appState.openInEditMode,
                                 appState.libraryItem,
                                 appState.activeEditorToolId
                             ) {
                                 when {
+                                    appState.isNewTabHub -> "new_tab_hub"
                                     appState.viewingFile != null -> "viewer:${appState.viewingFile?.absolutePath}:${appState.openInEditMode}"
                                     appState.libraryItem == LibraryItem.FtpServer -> "ftp_server"
                                     appState.libraryItem == LibraryItem.VibeArea -> "vibe_area:${appState.activeEditorToolId}"
@@ -841,6 +849,13 @@ private fun ExplorerShell(
                                 label = "ExplorerMainContentTransition"
                             ) { stateKey ->
                                 when {
+                                    stateKey == "new_tab_hub" -> {
+                                        com.troikoss.continuum_explorer.ui.components.NewTabHubScreen(
+                                            appState = appState,
+                                            onMenuClick = onMenuClick,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                     stateKey.startsWith("viewer:") && appState.viewingFile != null -> {
                                         com.troikoss.continuum_explorer.ui.components.ViewOnlyFileViewer(
                                             file = appState.viewingFile!!,

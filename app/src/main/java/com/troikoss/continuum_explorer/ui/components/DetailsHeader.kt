@@ -52,7 +52,8 @@ fun DetailsHeader(appState: FileExplorerState, scrollState: ScrollState) {
     val density = LocalDensity.current
     var showColumnMenu by remember { mutableStateOf(false) }
     var columnMenuOffset by remember { mutableStateOf(DpOffset.Zero) }
-    val nameColumnWidth = appState.folderConfigs.columnWidths.getOrElse(FileColumnType.NAME) { 210.dp }
+    val isCompactMobile = appState.getScreenSize() == com.troikoss.continuum_explorer.model.ScreenSize.SMALL
+    val nameColumnWidth = appState.folderConfigs.effectiveColumnWidth(FileColumnType.NAME, isCompactMobile)
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Surface(
@@ -66,14 +67,14 @@ fun DetailsHeader(appState: FileExplorerState, scrollState: ScrollState) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(scrollState)
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .padding(horizontal = if (isCompactMobile) 8.dp else 10.dp, vertical = 10.dp)
                     .contextMenuDetector(enableLongPress = true, aggressive = true) { offset: Offset ->
                         columnMenuOffset = with(density) { DpOffset(offset.x.toDp(), offset.y.toDp()) }
                         showColumnMenu = true
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Spacer(Modifier.width(34.dp))
+                Spacer(Modifier.width(if (isCompactMobile) 30.dp else 34.dp))
 
                 SortableHeaderLabel(
                     label = stringResource(R.string.details_header_name),
@@ -84,7 +85,7 @@ fun DetailsHeader(appState: FileExplorerState, scrollState: ScrollState) {
                 )
 
                 appState.folderConfigs.visibleColumns.forEachIndexed { index, column ->
-                    val currentWidth = appState.folderConfigs.columnWidths[column.type] ?: column.minWidth
+                    val currentWidth = appState.folderConfigs.effectiveColumnWidth(column.type, isCompactMobile)
 
                     // Each handle resizes the column to its LEFT:
                     // handle at index 0 → resizes Name; handle at index N → resizes visibleColumns[N-1]
@@ -93,21 +94,23 @@ fun DetailsHeader(appState: FileExplorerState, scrollState: ScrollState) {
                     val prevMinWidth = if (index == 0) 90.dp
                                        else appState.folderConfigs.visibleColumns[index - 1].minWidth
 
-                    VerticalResizeHandle(
-                        onResize = { delta ->
-                            val w = appState.folderConfigs.columnWidths[prevColumnType] ?: prevMinWidth
-                            appState.folderConfigs.columnWidths[prevColumnType] = (w + delta).coerceIn(70.dp, 800.dp)
-                            appState.folderConfigs.saveColumnWidths(appState.getCurrentStorageKey())
-                        },
-                        modifier = Modifier.height(22.dp),
-                        showDivider = false
-                    )
+                    if (!isCompactMobile) {
+                        VerticalResizeHandle(
+                            onResize = { delta ->
+                                val w = appState.folderConfigs.columnWidths[prevColumnType] ?: prevMinWidth
+                                appState.folderConfigs.columnWidths[prevColumnType] = (w + delta).coerceIn(70.dp, 800.dp)
+                                appState.folderConfigs.saveColumnWidths(appState.getCurrentStorageKey())
+                            },
+                            modifier = Modifier.height(22.dp),
+                            showDivider = false
+                        )
+                    }
 
                     SortableHeaderLabel(
                         label = column.label,
                         modifier = Modifier
                             .width(currentWidth)
-                            .padding(start = 6.dp),
+                            .padding(start = if (isCompactMobile) 4.dp else 6.dp),
                         isActive = appState.folderConfigs.sortParams.columnType == column.type,
                         order = appState.folderConfigs.sortParams.order,
                         onClick = { appState.folderConfigs.toggleSort(column.type, appState.getCurrentStorageKey()) { appState.refresh() } }

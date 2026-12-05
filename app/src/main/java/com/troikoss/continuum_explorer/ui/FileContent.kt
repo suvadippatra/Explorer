@@ -116,13 +116,14 @@ fun FileContent(appState: FileExplorerState) {
     // so hover is only triggered when the mouse is over the actual content, not blank space to the right.
     // Uses remember with no key so the State object is stable — all reads inside are state-tracked via
     // mutableStateMapOf, so any column resize triggers an automatic recompute.
-    val detailsContentWidthPx = remember {
+    val isCompactMobile = appState.getScreenSize() == com.troikoss.continuum_explorer.model.ScreenSize.SMALL
+    val detailsContentWidthPx = remember(isCompactMobile) {
         derivedStateOf {
             if (appState.folderConfigs.viewMode != ViewMode.DETAILS) Float.MAX_VALUE
             else with(density) {
-                val nameWidth = appState.folderConfigs.columnWidths.getOrElse(FileColumnType.NAME) { 200.dp }
+                val nameWidth = appState.folderConfigs.effectiveColumnWidth(FileColumnType.NAME, isCompactMobile)
                 val columnsWidth = appState.folderConfigs.visibleColumns.fold(0.dp) { acc, col ->
-                    val colWidth = appState.folderConfigs.columnWidths[col.type] ?: col.minWidth
+                    val colWidth = appState.folderConfigs.effectiveColumnWidth(col.type, isCompactMobile)
                     acc + 1.dp + colWidth
                 }
                 (52.dp + nameWidth + columnsWidth).toPx()  // 52 = 8(pad) + 24(icon) + 12(spacer) + 8(pad)

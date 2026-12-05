@@ -19,7 +19,7 @@ object MiniAppRegistry {
             id = "file_converter",
             title = "File Converter",
             subtitle = "Convert & compress files",
-            badge = "VERT",
+            badge = "Convert",
             icon = Icons.Default.Transform,
             accentColor = Color(0xFF0EA5E9),
             supportedExtensions = emptySet(),
@@ -31,7 +31,7 @@ object MiniAppRegistry {
             id = "text_editor",
             title = "Markdown Studio",
             subtitle = "Notes, Markdown & Todo.txt",
-            badge = "Markor",
+            badge = "Docs",
             icon = Icons.Default.Description,
             accentColor = Color(0xFF4F46E5),
             supportedExtensions = setOf(

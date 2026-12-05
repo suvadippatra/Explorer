@@ -802,6 +802,57 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     }
                 }
 
+                get("/api/browser/suggest") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val q = call.request.queryParameters["q"]?.trim().orEmpty()
+                    val engine = call.request.queryParameters["engine"]?.trim()?.lowercase().orEmpty()
+                    if (q.length < 2 || !OmniOSAdminConfigStore.settings.value.networkServicesEnabled) {
+                        val emptyObj = JSONObject().put("query", q).put("suggestions", JSONArray())
+                        call.respondText(emptyObj.toString(), ContentType.Application.Json)
+                        return@get
+                    }
+                    val suggestions = JSONArray()
+                    try {
+                        val encoded = URLEncoder.encode(q, "UTF-8")
+                        val endpoint = if (engine == "wiki") {
+                            "https://en.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=7&namespace=0&format=json"
+                        } else {
+                            "https://ac.duckduckgo.com/ac/?q=$encoded&type=list"
+                        }
+                        val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 2800
+                            readTimeout = 2800
+                            requestMethod = "GET"
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
+                        }
+                        if (conn.responseCode in 200..299) {
+                            val rawText = conn.inputStream.bufferedReader().use { it.readText() }
+                            val rootArr = JSONArray(rawText)
+                            if (rootArr.length() >= 2) {
+                                val listArr = rootArr.optJSONArray(1)
+                                if (listArr != null) {
+                                    for (i in 0 until minOf(7, listArr.length())) {
+                                        val item = listArr.optString(i).trim()
+                                        if (item.isNotEmpty()) {
+                                            suggestions.put(item)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        conn.disconnect()
+                    } catch (_: Exception) {
+                    }
+                    val resp = JSONObject().apply {
+                        put("query", q)
+                        put("suggestions", suggestions)
+                    }
+                    call.respondText(resp.toString(), ContentType.Application.Json)
+                }
+
                 post("/api/browser/open-on-host") {
                     if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
                         call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")

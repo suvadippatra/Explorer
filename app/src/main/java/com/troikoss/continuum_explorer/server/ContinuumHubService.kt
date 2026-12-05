@@ -659,10 +659,10 @@ class ContinuumHubService : Service() {
                 else -> "Web Cast"
             }
             val themeLabel = when (adminCfg.theme.lowercase()) {
-                "macos" -> "macOS"
-                "windows" -> "Windows 11"
-                "linux" -> "Linux GNOME"
-                else -> "Samsung DeX"
+                "macos" -> "FluidOS"
+                "windows" -> "Desktop 11"
+                "linux" -> "Linux Desktop"
+                else -> "OmniOS Desktop"
             }
             val audioLabel = when (adminCfg.audioRoute.lowercase()) {
                 "host" -> "Host Phone Audio"

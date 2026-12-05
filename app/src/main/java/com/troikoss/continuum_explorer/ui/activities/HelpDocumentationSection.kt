@@ -77,15 +77,15 @@ fun HelpDocumentationSection(
                 icon = Icons.Default.Cast,
                 items = listOf(
                     HelpTopicItem("Desktop Cast Card Buttons", "Start/Stop toggles the OmniOS Desktop server; Copy, QR, and Browser share the Web Cast URL; Built-In launches OmniOS on the current screen; Touchpad opens the 60fps fullscreen touchpad, keyboard, D-Pad & scrollbar controller; Host QR and Scan QR pair devices."),
-                    HelpTopicItem("Displays & LAN Card Buttons", "Wireless Cast opens Android Miracast display projection; Project casts to wired USB-C/HDMI monitors; Copy USB copies the ADB reverse command; Scan refreshes nearby LAN receivers; Cast sends a live invite."),
+                    HelpTopicItem("Displays & LAN Card Buttons", "Wireless Cast opens system Wireless Display projection; Project casts to wired USB-C/HDMI monitors; Copy USB copies the ADB reverse command; Scan refreshes nearby LAN receivers; Cast sends a live invite."),
                     HelpTopicItem("Workspace Card Tabs", "Apps toggles which My Suite and Desktop apps are available on cast clients; Files adds or removes downloadable files and folders; Display adjusts theme, dark mode, UI scale, font scale, brightness, and audio routing.")
                 )
             ),
             HelpGuideSection(
                 id = "desktop_and_ui",
                 category = "Desktop & UI",
-                title = "Android Desktop/DeX & 3D Gallery",
-                badge = "DeX + 3D",
+                title = "Desktop Mode & 3D Gallery",
+                badge = "Desktop + 3D",
                 icon = Icons.Default.DesktopWindows,
                 items = listOf(
                     HelpTopicItem("Persistent Sidebar on New Windows", "Sidebar stays visible on new windows and folder navigation; auto-hides by default only inside Mini-App Create/Edit mode (toggleable via Triple-Line Menu button)."),

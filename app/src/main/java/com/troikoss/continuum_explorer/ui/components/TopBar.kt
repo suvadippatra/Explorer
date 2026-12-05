@@ -173,9 +173,13 @@ fun TopBar(
 
     val breadcrumbScrollState = rememberScrollState()
 
-    // Auto-scroll to end when path changes (includes network navigation)
-    LaunchedEffect(currentPathString, appState.currentNetworkId) {
-        breadcrumbScrollState.animateScrollTo(breadcrumbScrollState.maxValue)
+    // Auto-scroll to end when path has nested segments; keep at 0 for single root segment so "Internal Storage" never clips on the left
+    LaunchedEffect(currentPathString, appState.currentNetworkId, visibleSegments.size) {
+        if (visibleSegments.size <= 1) {
+            breadcrumbScrollState.scrollTo(0)
+        } else {
+            breadcrumbScrollState.animateScrollTo(breadcrumbScrollState.maxValue)
+        }
     }
 
     // Debounced Cancel button logic
@@ -197,7 +201,12 @@ fun TopBar(
             .height(48.dp.scaled(uiScale)),
         color = if (SettingsManager.isColorfulBarsEnabled.value) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
     ) {
-        Row (modifier = Modifier.padding(horizontal = 8.dp), verticalAlignment = CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = CenterVertically
+        ) {
             val isWideCollapsed by SettingsManager.isWideSidebarCollapsed
             val isMobile = appState.getScreenSize() == ScreenSize.SMALL
             val isSidebarOpen = !isMobile && !isWideCollapsed
@@ -214,9 +223,9 @@ fun TopBar(
                 }
             }
             
-            // NAVIGATION GROUP (Back/Forward/History)
+            // NAVIGATION GROUP (Back/Forward/History) - hidden while searchBar is active so search bar stretches full width
             val isSmall = appState.getScreenSize() == ScreenSize.SMALL
-            if (!isSmall || !searchBar) Row(verticalAlignment = CenterVertically) {
+            if (!searchBar) Row(verticalAlignment = CenterVertically) {
                 IconButton(
                     onClick = {
                         if (appState.backStack.isNotEmpty()) {
@@ -347,7 +356,7 @@ fun TopBar(
             }
 
             // UP BUTTON
-            if (appState.getScreenSize() != ScreenSize.SMALL){
+            if (!searchBar && appState.getScreenSize() != ScreenSize.SMALL){
                 IconButton(
                     onClick = { appState.goUp() },
                     enabled = appState.canGoUp,
@@ -374,12 +383,13 @@ fun TopBar(
                 }
             }
 
-            // Breadcrumbs / Address Bar Area (Pure Material 3 borderless tonal pill, scaled height)
+            // Breadcrumbs / Address Bar / Search Bar Area (stretches to fill all available horizontal space)
             Surface(
                 modifier = Modifier
-                    .padding(start = 6.dp, end = 2.dp)
-                    .height(35.dp.scaled(uiScale))
+                    .padding(start = 6.dp, end = 4.dp)
+                    .height(36.dp.scaled(uiScale))
                     .weight(1f)
+                    .fillMaxWidth()
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null
@@ -392,15 +402,25 @@ fun TopBar(
                 if (searchBar) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp),
+                            .fillMaxSize()
+                            .padding(start = 14.dp, end = 4.dp),
                         verticalAlignment = CenterVertically
                     ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .padding(end = 2.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         BasicTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             modifier = Modifier
                                 .weight(1f)
+                                .fillMaxWidth()
                                 .focusRequester(focusRequester)
                                 .focusProperties {
                                     down = FocusRequester.Cancel
@@ -426,21 +446,31 @@ fun TopBar(
                                 }
                             ),
                             decorationBox = { innerTextField ->
-                                if (searchQuery.text.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.search_hint),
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = 14.sp,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (searchQuery.text.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.search_hint),
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontSize = 14.sp,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    )
+                                    }
+                                    innerTextField()
                                 }
-                                innerTextField()
                             }
                         )
 
                         Box {
-                            IconButton(onClick = { searchOptionsMenuExpanded = true }) {
+                            IconButton(
+                                onClick = { searchOptionsMenuExpanded = true },
+                                modifier = Modifier.size(32.dp)
+                            ) {
                                 Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.dialog_search_options))
                             }
 
@@ -530,17 +560,20 @@ fun TopBar(
                             }
                         }
 
-                        IconButton(onClick = {
-                            searchBar = false
-                            focusManager.clearFocus()
-                            if (appState.isSearchMode) {
-                                appState.refresh()
-                            }
-                        }) {
+                        IconButton(
+                            onClick = {
+                                searchBar = false
+                                focusManager.clearFocus()
+                                if (appState.isSearchMode) {
+                                    appState.refresh()
+                                }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = stringResource(R.string.close),
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -762,7 +795,12 @@ fun TopBar(
                 },
                 modifier = Modifier.size(36.dp)
             ) {
-                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search), modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.Default.Search,
+                    contentDescription = stringResource(R.string.search),
+                    modifier = Modifier.size(20.dp),
+                    tint = if (searchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                )
             }
 
             // QUICK VIEW MODE & COLUMN COUNT SWITCHER
@@ -770,7 +808,8 @@ fun TopBar(
             val activeViewMode = appState.folderConfigs.viewMode
             val currentStorageKey = appState.getCurrentStorageKey()
 
-            if (appState.libraryItem == LibraryItem.Gallery || activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GALLERY) {
+            // Only show 3D Picture Wall button inside the dedicated Gallery section (never on Internal Storage tab)
+            if (!searchBar && appState.libraryItem == LibraryItem.Gallery) {
                 IconButton(
                     onClick = { appState.is3dGalleryWallEnabled = !appState.is3dGalleryWallEnabled },
                     modifier = Modifier.size(36.dp)
@@ -784,243 +823,251 @@ fun TopBar(
                 }
             }
 
-            Box {
-                IconButton(
-                    onClick = { viewMenuExpanded = true },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    val viewIcon = when (activeViewMode) {
-                        com.troikoss.continuum_explorer.model.ViewMode.DETAILS -> Icons.Default.TableRows
-                        com.troikoss.continuum_explorer.model.ViewMode.CONTENT -> Icons.Default.ViewList
-                        com.troikoss.continuum_explorer.model.ViewMode.GRID -> Icons.Default.GridView
-                        com.troikoss.continuum_explorer.model.ViewMode.GALLERY -> Icons.Default.Collections
-                    }
-                    Icon(
-                        imageVector = viewIcon,
-                        contentDescription = "Change View Layout & Columns",
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = viewMenuExpanded,
-                    onDismissRequest = { viewMenuExpanded = false },
-                    modifier = Modifier.width(250.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Text(
-                        text = "Layout Mode",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-
-                    val viewModes = listOf(
-                        Triple(com.troikoss.continuum_explorer.model.ViewMode.DETAILS, "Details (Table)", Icons.Default.TableRows),
-                        Triple(com.troikoss.continuum_explorer.model.ViewMode.CONTENT, "List (Compact)", Icons.Default.ViewList),
-                        Triple(com.troikoss.continuum_explorer.model.ViewMode.GRID, "Grid (Cards)", Icons.Default.GridView),
-                        Triple(com.troikoss.continuum_explorer.model.ViewMode.GALLERY, "Gallery (Tiles)", Icons.Default.Collections)
-                    )
-
-                    viewModes.forEach { (mode, label, icon) ->
-                        val isSelected = activeViewMode == mode && !appState.is3dGalleryWallEnabled
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = label,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            },
-                            onClick = {
-                                appState.is3dGalleryWallEnabled = false
-                                appState.folderConfigs.updateViewMode(mode, currentStorageKey)
-                            }
+            if (!searchBar) {
+                Box {
+                    IconButton(
+                        onClick = { viewMenuExpanded = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        val viewIcon = when (activeViewMode) {
+                            com.troikoss.continuum_explorer.model.ViewMode.DETAILS -> Icons.Default.TableRows
+                            com.troikoss.continuum_explorer.model.ViewMode.CONTENT -> Icons.Default.ViewList
+                            com.troikoss.continuum_explorer.model.ViewMode.GRID -> Icons.Default.GridView
+                            com.troikoss.continuum_explorer.model.ViewMode.GALLERY -> Icons.Default.Collections
+                        }
+                        Icon(
+                            imageVector = viewIcon,
+                            contentDescription = "Change View Layout & Columns",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
 
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "3D Picture Wall (Touch)",
-                                fontWeight = if (appState.is3dGalleryWallEnabled) FontWeight.Bold else FontWeight.Normal,
-                                color = if (appState.is3dGalleryWallEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    DropdownMenu(
+                        expanded = viewMenuExpanded,
+                        onDismissRequest = { viewMenuExpanded = false },
+                        modifier = Modifier.width(250.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = "Layout Mode",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+
+                        val viewModes = listOf(
+                            Triple(com.troikoss.continuum_explorer.model.ViewMode.DETAILS, "Details (Table)", Icons.Default.TableRows),
+                            Triple(com.troikoss.continuum_explorer.model.ViewMode.CONTENT, "List (Compact)", Icons.Default.ViewList),
+                            Triple(com.troikoss.continuum_explorer.model.ViewMode.GRID, "Grid (Cards)", Icons.Default.GridView),
+                            Triple(com.troikoss.continuum_explorer.model.ViewMode.GALLERY, "Gallery (Tiles)", Icons.Default.Collections)
+                        )
+
+                        viewModes.forEach { (mode, label, icon) ->
+                            val isSelected = activeViewMode == mode && !appState.is3dGalleryWallEnabled
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    appState.is3dGalleryWallEnabled = false
+                                    appState.folderConfigs.updateViewMode(mode, currentStorageKey)
+                                }
                             )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.ViewInAr,
-                                contentDescription = null,
-                                tint = if (appState.is3dGalleryWallEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                        }
+
+                        if (appState.libraryItem == LibraryItem.Gallery) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "3D Picture Wall (Touch)",
+                                        fontWeight = if (appState.is3dGalleryWallEnabled) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (appState.is3dGalleryWallEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.ViewInAr,
+                                        contentDescription = null,
+                                        tint = if (appState.is3dGalleryWallEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (appState.is3dGalleryWallEnabled) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    appState.folderConfigs.updateViewMode(com.troikoss.continuum_explorer.model.ViewMode.GALLERY, currentStorageKey)
+                                    appState.is3dGalleryWallEnabled = !appState.is3dGalleryWallEnabled
+                                    viewMenuExpanded = false
+                                }
                             )
-                        },
-                        trailingIcon = {
-                            if (appState.is3dGalleryWallEnabled) {
-                                Icon(
-                                                                        imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                        }
+
+                        if (activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GRID ||
+                            activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GALLERY
+                        ) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            )
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                                    verticalAlignment = CenterVertically
+                                ) {
+                                    Text("Grid Columns", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${appState.folderConfigs.gridColumnCount} cols",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = appState.folderConfigs.gridColumnCount.toFloat(),
+                                    onValueChange = {
+                                        appState.folderConfigs.updateGridColumnCount(it.toInt(), currentStorageKey)
+                                    },
+                                    valueRange = 2f..6f,
+                                    steps = 3,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                                    verticalAlignment = CenterVertically
+                                ) {
+                                    Text("Icon / Tile Size", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${appState.folderConfigs.gridItemSize}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = appState.folderConfigs.gridItemSize.toFloat(),
+                                    onValueChange = {
+                                        appState.folderConfigs.updateGridSize(it.toInt(), currentStorageKey)
+                                    },
+                                    valueRange = 60f..200f,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                        },
-                        onClick = {
-                            appState.folderConfigs.updateViewMode(com.troikoss.continuum_explorer.model.ViewMode.GALLERY, currentStorageKey)
-                            appState.is3dGalleryWallEnabled = !appState.is3dGalleryWallEnabled
-                            viewMenuExpanded = false
                         }
-                    )
 
-                    if (activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GRID ||
-                        activeViewMode == com.troikoss.continuum_explorer.model.ViewMode.GALLERY
-                    ) {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = 4.dp),
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                         )
-                        androidx.compose.foundation.layout.Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                                verticalAlignment = CenterVertically
-                            ) {
-                                Text("Grid Columns", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${appState.folderConfigs.gridColumnCount} cols",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = appState.folderConfigs.gridColumnCount.toFloat(),
-                                onValueChange = {
-                                    appState.folderConfigs.updateGridColumnCount(it.toInt(), currentStorageKey)
-                                },
-                                valueRange = 2f..6f,
-                                steps = 3,
-                                modifier = Modifier.fillMaxWidth()
-                            )
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
-                                verticalAlignment = CenterVertically
-                            ) {
-                                Text("Icon / Tile Size", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "${appState.folderConfigs.gridItemSize}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                        DropdownMenuItem(
+                            text = { Text("Folders First") },
+                            trailingIcon = {
+                                Checkbox(
+                                    checked = appState.folderConfigs.foldersFirst,
+                                    onCheckedChange = null
                                 )
+                            },
+                            onClick = {
+                                appState.folderConfigs.toggleFoldersFirst(currentStorageKey) { appState.refresh() }
                             }
-                            Slider(
-                                value = appState.folderConfigs.gridItemSize.toFloat(),
-                                onValueChange = {
-                                    appState.folderConfigs.updateGridSize(it.toInt(), currentStorageKey)
-                                },
-                                valueRange = 60f..200f,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Group Items") },
+                            trailingIcon = {
+                                Checkbox(
+                                    checked = appState.folderConfigs.isGroupingEnabled,
+                                    onCheckedChange = null
+                                )
+                            },
+                            onClick = {
+                                appState.folderConfigs.toggleGrouping(currentStorageKey) { appState.refresh() }
+                            }
+                        )
                     }
+                }
 
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-
-                    DropdownMenuItem(
-                        text = { Text("Folders First") },
-                        trailingIcon = {
-                            Checkbox(
-                                checked = appState.folderConfigs.foldersFirst,
-                                onCheckedChange = null
-                            )
-                        },
+                // QUICK PREVIEW PANE TOGGLE (Inline on tablet/desktop; in overflow menu on compact mobile so breadcrumb fits cleanly)
+                if (!isSmall) {
+                    IconButton(
                         onClick = {
-                            appState.folderConfigs.toggleFoldersFirst(currentStorageKey) { appState.refresh() }
-                        }
-                    )
-
-                    DropdownMenuItem(
-                        text = { Text("Group Items") },
-                        trailingIcon = {
-                            Checkbox(
-                                checked = appState.folderConfigs.isGroupingEnabled,
-                                onCheckedChange = null
-                            )
+                            if (appState.isPreviewPaneVisible) {
+                                appState.closePreview()
+                            } else {
+                                val candidate = appState.selectionManager.selectedItems.firstOrNull { !it.isDirectory }
+                                    ?: appState.files.firstOrNull { !it.isDirectory }
+                                if (candidate != null) {
+                                    appState.previewFile = candidate
+                                }
+                                appState.isPreviewPaneVisible = true
+                            }
                         },
-                        onClick = {
-                            appState.folderConfigs.toggleGrouping(currentStorageKey) { appState.refresh() }
-                        }
-                    )
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = if (appState.isPreviewPaneVisible) "Close Quick Preview Pane" else "Open Quick Preview Pane",
+                            modifier = Modifier.size(20.dp),
+                            tint = if (appState.isPreviewPaneVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
 
-            // QUICK PREVIEW PANE TOGGLE (Homepage Quick Preview Feature)
-            IconButton(
-                onClick = {
-                    if (appState.isPreviewPaneVisible) {
-                        appState.closePreview()
-                    } else {
-                        val candidate = appState.selectionManager.selectedItems.firstOrNull { !it.isDirectory }
-                            ?: appState.files.firstOrNull { !it.isDirectory }
-                        if (candidate != null) {
-                            appState.previewFile = candidate
-                        }
-                        appState.isPreviewPaneVisible = true
-                    }
-                },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Visibility,
-                    contentDescription = if (appState.isPreviewPaneVisible) "Close Quick Preview Pane" else "Open Quick Preview Pane",
-                    modifier = Modifier.size(20.dp),
-                    tint = if (appState.isPreviewPaneVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            // FULL-SCREEN TOGGLE (Hides/Shows Top TabBar)
+            // FULL-SCREEN TOGGLE (Hides/Shows Top TabBar; inline on tablet/desktop, in overflow menu on compact mobile)
             val isFullScreen by SettingsManager.isFullScreenTabBarHidden
-            IconButton(
-                onClick = { SettingsManager.toggleFullScreenTabBar() },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                    contentDescription = if (isFullScreen) "Exit Full Screen (Show Tabs)" else "Full Screen (Hide Tabs)",
-                    modifier = Modifier.size(20.dp),
-                    tint = if (isFullScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                )
+            if (!searchBar && !isSmall) {
+                IconButton(
+                    onClick = { SettingsManager.toggleFullScreenTabBar() },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = if (isFullScreen) "Exit Full Screen (Show Tabs)" else "Full Screen (Hide Tabs)",
+                        modifier = Modifier.size(20.dp),
+                        tint = if (isFullScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
 
             Box {
@@ -1034,6 +1081,25 @@ fun TopBar(
                     shape = RoundedCornerShape(16.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
+                    if (isSmall) {
+                        DropdownMenuItem(
+                            text = { Text(if (appState.isPreviewPaneVisible) "Close Quick Preview" else "Quick Preview Pane") },
+                            onClick = {
+                                optionsMenuExpanded = false
+                                if (appState.isPreviewPaneVisible) {
+                                    appState.closePreview()
+                                } else {
+                                    val candidate = appState.selectionManager.selectedItems.firstOrNull { !it.isDirectory }
+                                        ?: appState.files.firstOrNull { !it.isDirectory }
+                                    if (candidate != null) {
+                                        appState.previewFile = candidate
+                                    }
+                                    appState.isPreviewPaneVisible = true
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null) }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (isFullScreen) "Show Tab Bar" else "Full Screen (Hide Tab Bar)") },
                         onClick = {

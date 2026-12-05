@@ -40,7 +40,7 @@ data class OmniOSAdminSettings(
     val uiDensityPercent: Int = 100,     // 85..150 live cast UI & icon scale
     val cursorSpeedPercent: Int = 100,   // 50..250 host touchpad speed
     val requireHostApproval: Boolean = false,
-    val fullStorageAccessEnabled: Boolean = true,
+    val fullStorageAccessEnabled: Boolean = false,
     val showDesktopIcons: Boolean = false,
     val nightLightEnabled: Boolean = false,
     val networkServicesEnabled: Boolean = true,
@@ -195,18 +195,11 @@ object OmniOSAdminConfigStore {
             } catch (_: Exception) {}
         }
 
-        val sharedPaths = mutableListOf<String>()
-        sp.getString(KEY_SHARED_PATHS, null)?.let { raw ->
-            try {
-                val arr = JSONArray(raw)
-                for (i in 0 until arr.length()) {
-                    val path = arr.optString(i).trim()
-                    if (path.isNotEmpty() && File(path).exists()) {
-                        sharedPaths.add(path)
-                    }
-                }
-            } catch (_: Exception) {}
-        }
+        // Start every session with a blank file list so the host explicitly adds files/folders anytime while OmniOS is running.
+        sp.edit()
+            .putBoolean(KEY_FULL_STORAGE, false)
+            .remove(KEY_SHARED_PATHS)
+            .apply()
 
         _settings.value = OmniOSAdminSettings(
             allowedApps = storedApps,
@@ -220,7 +213,7 @@ object OmniOSAdminConfigStore {
             uiDensityPercent = sp.getInt(KEY_UI_DENSITY, 100).coerceIn(85, 150),
             cursorSpeedPercent = sp.getInt(KEY_CURSOR_SPEED, 100).coerceIn(50, 250),
             requireHostApproval = sp.getBoolean(KEY_REQUIRE_APPROVAL, false),
-            fullStorageAccessEnabled = sp.getBoolean(KEY_FULL_STORAGE, true),
+            fullStorageAccessEnabled = false,
             showDesktopIcons = sp.getBoolean(KEY_SHOW_DESKTOP_ICONS, false),
             nightLightEnabled = sp.getBoolean(KEY_NIGHT_LIGHT, false),
             networkServicesEnabled = sp.getBoolean(KEY_NETWORK_SERVICES, true),
@@ -228,7 +221,7 @@ object OmniOSAdminConfigStore {
             presentationModeEnabled = sp.getBoolean(KEY_PRESENTATION_MODE, false),
             activeCastMethod = sp.getString(KEY_ACTIVE_CAST_METHOD, "web") ?: "web",
             settingsVisibility = visMap,
-            sharedCastPaths = sharedPaths.distinct()
+            sharedCastPaths = emptyList()
         )
     }
 

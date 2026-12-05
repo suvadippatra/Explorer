@@ -24,10 +24,12 @@ fun FileExplorerState.navigateTo(
     networkConnectionId: String? = null,
 ) {
     val targetArchivePath = archivePath ?: ""
+    val wasNewTabHub = isNewTabHub
+    isNewTabHub = false
 
     // Network navigation shortcut — skip equality check, always navigate
     if (networkProvider != null && networkId != null) {
-        if (addToHistory) {
+        if (addToHistory && !wasNewTabHub) {
             backStack.add(NavLocation(currentPath, currentSafUri, currentArchiveFile, currentArchiveUri, currentArchivePath, ArrayList(safStack), this.libraryItem, currentNetworkConnectionId, currentNetworkId))
             forwardStack.clear()
         }
@@ -48,7 +50,8 @@ fun FileExplorerState.navigateTo(
         return
     }
 
-    if (newPath == currentPath &&
+    if (!wasNewTabHub &&
+        newPath == currentPath &&
         newUri == currentSafUri &&
         archiveFile == currentArchiveFile &&
         archiveUri == currentArchiveUri &&
@@ -62,7 +65,7 @@ fun FileExplorerState.navigateTo(
         return
     }
 
-    if (addToHistory) {
+    if (addToHistory && !wasNewTabHub) {
         backStack.add(NavLocation(currentPath, currentSafUri, currentArchiveFile, currentArchiveUri, currentArchivePath, ArrayList(safStack), this.libraryItem, currentNetworkConnectionId, currentNetworkId))
         forwardStack.clear()
     }

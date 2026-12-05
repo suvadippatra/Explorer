@@ -275,8 +275,15 @@ class FileExplorerState(
         return doc?.name ?: context.getString(R.string.nav_external_location)
     }
 
+    // Chrome-style New Tab Hub state (active when clicking '+' in TabBar)
+    var isNewTabHub by mutableStateOf(false)
+    var requestedHostingSubTab by mutableStateOf<Int?>(null)
+
     val currentName: String
         get() {
+            if (isNewTabHub) {
+                return context.getString(R.string.new_tab)
+            }
             if (viewingFile != null) {
                 return viewingFile!!.name
             }

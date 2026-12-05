@@ -463,7 +463,8 @@ private fun FileDetailsView(
     val context = LocalContext.current
     val resources = LocalResources.current
 
-    val nameColumnWidth = appState.folderConfigs.columnWidths.getOrElse(FileColumnType.NAME) { 210.dp }
+    val isCompactMobile = appState.getScreenSize() == com.troikoss.continuum_explorer.model.ScreenSize.SMALL
+    val nameColumnWidth = appState.folderConfigs.effectiveColumnWidth(FileColumnType.NAME, isCompactMobile)
 
     val tooltipState = rememberTooltipState()
     var isOverflowing by remember { mutableStateOf(false) }
@@ -480,8 +481,9 @@ private fun FileDetailsView(
         ) {
             Row(
                 modifier = Modifier
+                    .then(if (isCompactMobile) Modifier.fillMaxWidth().padding(horizontal = 4.dp) else Modifier)
                     .selectionBackground(isSelected, isHovered, isLead, shape = shape)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = if (isCompactMobile) 6.dp else 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.then(if (iconSelectionEnabled) Modifier.iconTouchToggle(file, appState.selectionManager) else Modifier)) {
@@ -491,7 +493,7 @@ private fun FileDetailsView(
                         contentSize = 24.dp,
                     )
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(if (isCompactMobile) 6.dp else 10.dp))
                 if (appState.renamingFile == file) {
                     InlineRenameField(
                         file = file,
@@ -517,11 +519,18 @@ private fun FileDetailsView(
                 }
 
                 appState.folderConfigs.visibleColumns.forEach { column ->
-                    val width = appState.folderConfigs.columnWidths[column.type] ?: column.minWidth
+                    val width = appState.folderConfigs.effectiveColumnWidth(column.type, isCompactMobile)
                     val uuidKey = file.fileRef?.parentFile?.name
                     val meta = uuidKey?.let { appState.recycleBinMetadata[it] }
                     val text = when (column.type) {
-                        FileColumnType.DATE -> remember(file.lastModified) { appState.formatDate(file.lastModified) }
+                        FileColumnType.DATE -> remember(file.lastModified, isCompactMobile) {
+                            if (isCompactMobile) {
+                                java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+                                    .format(java.util.Date(file.lastModified))
+                            } else {
+                                appState.formatDate(file.lastModified)
+                            }
+                        }
                         FileColumnType.SIZE -> if (file.isDirectory) {
                             val dirCountText by produceState(initialValue = "--", key1 = file.providerId, key2 = file.lastModified) {
                                 value = withContext(Dispatchers.IO) {
@@ -544,7 +553,7 @@ private fun FileDetailsView(
                     Spacer(Modifier.width(1.dp))
                     Text(
                         text = text,
-                        modifier = Modifier.width(width).padding(start = 6.dp),
+                        modifier = Modifier.width(width).padding(start = if (isCompactMobile) 4.dp else 6.dp),
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

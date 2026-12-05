@@ -182,17 +182,33 @@ fun FtpServerSettingsPanel(
         ServerManager.refreshIpAddress()
     }
 
-    // Initial tab follows active service if already running
+    // Initial tab follows requestedHostingSubTab (from New Tab Hub) or active service if already running.
+    // SyncPlay (2) and Screen Share (3) now live inside the FTP tab (1).
     var selectedTab by remember {
         mutableIntStateOf(
-            when {
-                syncRoomState.isActive -> 2
-                unifiedState.isScreenCasting -> 3
-                unifiedState.activeHostingMode == ActiveHostingMode.CASTING -> 4
-                unifiedState.activeHostingMode == ActiveHostingMode.FTP -> 1
-                else -> 0
+            when (val req = appState.requestedHostingSubTab) {
+                1, 2, 3 -> 1
+                4 -> 4
+                0 -> 0
+                else -> when {
+                    unifiedState.activeHostingMode == ActiveHostingMode.CASTING -> 4
+                    unifiedState.activeHostingMode == ActiveHostingMode.FTP || syncRoomState.isActive || unifiedState.isScreenCasting -> 1
+                    else -> 0
+                }
             }
         )
+    }
+
+    LaunchedEffect(appState.requestedHostingSubTab) {
+        val req = appState.requestedHostingSubTab
+        if (req != null) {
+            selectedTab = when (req) {
+                1, 2, 3 -> 1
+                4 -> 4
+                else -> 0
+            }
+            appState.requestedHostingSubTab = null
+        }
     }
 
     // Persisted FTP & HTTP settings
@@ -620,9 +636,7 @@ fun FtpServerSettingsPanel(
     @Composable
     fun MobileServicePillsRow(modifier: Modifier = Modifier) {
         Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -633,34 +647,16 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_http",
                 onClick = { selectedTab = 0 },
-                modifier = Modifier.widthIn(min = 74.dp)
+                modifier = Modifier.weight(1f)
             )
             HostingModeButton(
                 label = "FTP",
                 selected = selectedTab == 1,
-                isRunning = isFtpModeOn,
+                isRunning = isFtpModeOn || isSyncPlayRunning || isScreenShareRunning,
                 isVerticalRail = false,
                 testTag = "hosting_tab_ftp",
                 onClick = { selectedTab = 1 },
-                modifier = Modifier.widthIn(min = 74.dp)
-            )
-            HostingModeButton(
-                label = "SyncPlay",
-                selected = selectedTab == 2,
-                isRunning = isSyncPlayRunning,
-                isVerticalRail = false,
-                testTag = "hosting_tab_syncplay",
-                onClick = { selectedTab = 2 },
-                modifier = Modifier.widthIn(min = 92.dp)
-            )
-            HostingModeButton(
-                label = "Screen",
-                selected = selectedTab == 3,
-                isRunning = isScreenShareRunning,
-                isVerticalRail = false,
-                testTag = "hosting_tab_screenshare",
-                onClick = { selectedTab = 3 },
-                modifier = Modifier.widthIn(min = 82.dp)
+                modifier = Modifier.weight(1f)
             )
             HostingModeButton(
                 label = "Cast",
@@ -669,7 +665,7 @@ fun FtpServerSettingsPanel(
                 isVerticalRail = false,
                 testTag = "hosting_tab_casting",
                 onClick = { selectedTab = 4 },
-                modifier = Modifier.widthIn(min = 74.dp)
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -702,28 +698,10 @@ fun FtpServerSettingsPanel(
                 HostingModeButton(
                     label = "FTP Server",
                     selected = selectedTab == 1,
-                    isRunning = isFtpModeOn,
+                    isRunning = isFtpModeOn || isSyncPlayRunning || isScreenShareRunning,
                     isVerticalRail = true,
                     testTag = "hosting_tab_ftp",
                     onClick = { selectedTab = 1 },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                HostingModeButton(
-                    label = "SyncPlay",
-                    selected = selectedTab == 2,
-                    isRunning = isSyncPlayRunning,
-                    isVerticalRail = true,
-                    testTag = "hosting_tab_syncplay",
-                    onClick = { selectedTab = 2 },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                HostingModeButton(
-                    label = "Screen Share",
-                    selected = selectedTab == 3,
-                    isRunning = isScreenShareRunning,
-                    isVerticalRail = true,
-                    testTag = "hosting_tab_screenshare",
-                    onClick = { selectedTab = 3 },
                     modifier = Modifier.fillMaxWidth()
                 )
                 HostingModeButton(
@@ -735,80 +713,6 @@ fun FtpServerSettingsPanel(
                     onClick = { selectedTab = 4 },
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                if (selectedTab == 0 || selectedTab == 1) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = cs.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Presets",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = cs.onSurfaceVariant
-                            )
-                            FilledTonalButton(
-                                onClick = {
-                                    allowUploads = true
-                                    isAnonymousAccess = true
-                                    httpRequireAuth = false
-                                    websiteTargetPath = ""
-                                    SettingsManager.setHttpWebsitePath(context, "")
-                                    SettingsManager.setHttpWebsiteSecurity(context, false, httpAccessPin)
-                                    SettingsManager.setFtpAllowUpload(context, true)
-                                    SettingsManager.setFtpAnonymousAllowed(context, true)
-                                    Toast.makeText(context, "Public Dropzone applied", Toast.LENGTH_SHORT).show()
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                            ) {
-                                Text("Dropzone", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    if (selectedTab == 0) showWebsiteSourcePicker = true else showCustomFtpFolderPicker = true
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                            ) {
-                                Text("Static Site", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    httpRequireAuth = true
-                                    if (httpAccessPin.isBlank()) httpAccessPin = "2468"
-                                    isAnonymousAccess = false
-                                    allowUploads = false
-                                    hostedMode = FtpHostedMode.BATCH_FILES
-                                    SettingsManager.setHttpWebsiteSecurity(context, true, httpAccessPin)
-                                    SettingsManager.setFtpAnonymousAllowed(context, false)
-                                    SettingsManager.setFtpAllowUpload(context, false)
-                                    SettingsManager.setFtpHostedMode(context, FtpHostedMode.BATCH_FILES, customFolderPath)
-                                    Toast.makeText(context, "Private Vault (PIN $httpAccessPin)", Toast.LENGTH_SHORT).show()
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                            ) {
-                                Text("Private Vault", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
 
                 AnimatedVisibility(visible = isAnyHostingActive) {
                     Surface(
@@ -1137,9 +1041,15 @@ fun FtpServerSettingsPanel(
                     },
                     onShowLogs = { showLogsDialog = true },
                     portalWebUrl = httpWebUrl,
+                    screenShareUrl = screenShareWebUrl,
+                    syncPlayUrl = syncPlayWebUrl,
                     isScreenShareRunning = unifiedState.isScreenCasting,
                     onStartScreenShare = {
                         try {
+                            if (!unifiedState.isFtpRunning) {
+                                saveFtpSettings(reloadFtpIfActive = false)
+                                ServerManager.startFtpServer(context)
+                            }
                             val projectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                             screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
                         } catch (e: Exception) {
@@ -1153,8 +1063,16 @@ fun FtpServerSettingsPanel(
                     syncRoomState = syncRoomState,
                     liveSyncPosMs = liveSyncPosMs,
                     onSelectSyncPlayMedia = {
+                        if (!unifiedState.isFtpRunning) {
+                            saveFtpSettings(reloadFtpIfActive = false)
+                            ServerManager.startFtpServer(context)
+                        }
                         syncPlayFromCasting = false
                         showSyncPlayMediaPicker = true
+                    },
+                    onStopSyncPlay = {
+                        SyncPlayManager.stopSession(clearMediaHistory = true)
+                        Toast.makeText(context, "SyncPlay room closed", Toast.LENGTH_SHORT).show()
                     }
                 )
 
@@ -1185,8 +1103,10 @@ fun FtpServerSettingsPanel(
             .fillMaxSize()
             .background(cs.surface)
     ) {
-        // Treat foldables (maxWidth >= 600.dp) and tablets with a distinct 2-pane rail + multi-column dashboard layout
-        val isTabletOrFoldable = maxWidth >= 600.dp
+        // Only show the vertical TabletServiceRail when the hosting panel itself has at least 680.dp,
+        // and only split the inner workspace into 2 side-by-side columns when each column gets >= 330.dp.
+        val showServiceRail = maxWidth >= 680.dp
+        val isTwoColumnWorkspace = if (showServiceRail) maxWidth >= 900.dp else maxWidth >= 680.dp
         val activeClientCount = ContinuumHubService.clientSessions.size
 
         Column(
@@ -1194,9 +1114,9 @@ fun FtpServerSettingsPanel(
                 .fillMaxSize()
                 .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
         ) {
-            HostingTopBar(isWideScreen = isTabletOrFoldable)
+            HostingTopBar(isWideScreen = showServiceRail)
 
-            if (isTabletOrFoldable) {
+            if (showServiceRail) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -1230,7 +1150,7 @@ fun FtpServerSettingsPanel(
                             }
                         }
 
-                        ActiveServiceWorkspace(isWideScreen = true)
+                        ActiveServiceWorkspace(isWideScreen = isTwoColumnWorkspace)
                         Spacer(modifier = Modifier.height(20.dp))
                     }
                 }
@@ -1265,7 +1185,7 @@ fun FtpServerSettingsPanel(
                             }
                         }
 
-                        ActiveServiceWorkspace(isWideScreen = false)
+                        ActiveServiceWorkspace(isWideScreen = isTwoColumnWorkspace)
                         Spacer(modifier = Modifier.height(20.dp))
                     }
                 }
