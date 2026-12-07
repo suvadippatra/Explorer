@@ -8,7 +8,7 @@
 window.OmniOS = window.OmniOS || {};
 
 // ============================================================================
-// 1. TWO-STAGE BOOT CONTROLLER (Minimal Black Spinner + Connected -> Dot Expand -> "booting DEX")
+// 1. TWO-STAGE TEXT-FREE DEX GEOMETRIC BOOT CONTROLLER + CHOREOGRAPHED FADE-IN
 // ============================================================================
 OmniOS.BootController = {
     isBuiltInPreview: false,
@@ -26,11 +26,13 @@ OmniOS.BootController = {
 
         if (this.isBuiltInPreview || this.isMiniAppHost) {
             this.bootCompleted = true;
+            document.body.classList.remove('omnios-preboot');
             stage.classList.add('hidden');
             stage.style.display = 'none';
             return;
         }
 
+        document.body.classList.add('omnios-preboot');
         stage.classList.remove('hidden', 'dissolving');
         stage.style.display = 'flex';
 
@@ -58,45 +60,43 @@ OmniOS.BootController = {
         const stage = document.getElementById('omnios-boot-stage');
         if (!stage || stage.classList.contains('hidden')) {
             this.bootCompleted = true;
+            document.body.classList.remove('omnios-preboot');
             return;
         }
 
         this.bootAnimating = true;
         const pWait = document.getElementById('boot-phase-waiting');
         const pDex = document.getElementById('boot-phase-dex');
-        const dotEl = document.getElementById('boot-dot-expand');
-        const dexText = document.getElementById('boot-dex-text');
+        const auraEl = document.getElementById('boot-ambient-aura');
+        const beamEl = document.getElementById('boot-horizon-beam');
+        const geoEl = document.getElementById('boot-dex-geometry');
 
         if (pWait) { pWait.classList.add('hidden'); pWait.style.display = 'none'; }
         if (pDex) { pDex.classList.remove('hidden'); pDex.style.display = 'flex'; }
 
-        // Step A: Center white dot expands past screen bounds over 2.0s while opacity fades to 0
-        if (dotEl) {
-            dotEl.classList.remove('animate');
-            void dotEl.offsetWidth;
-            dotEl.classList.add('animate');
-        }
+        // Text-free horizon light sweep + layered glass desktop geometry
+        [auraEl, beamEl, geoEl].forEach((el) => {
+            if (!el) return;
+            el.classList.remove('animate');
+            void el.offsetWidth;
+            el.classList.add('animate');
+        });
 
-        // Step B: Bold gradient "booting DEX" fades in and fades out cleanly
-        if (dexText) {
-            dexText.classList.remove('animate');
-            setTimeout(() => {
-                if (!dexText) return;
-                void dexText.offsetWidth;
-                dexText.classList.add('animate');
-            }, 1300);
-        }
-
-        // Step C: Dissolve boot stage into OmniOS desktop
+        // Smooth choreographed fade-in of wallpaper, top bar, dock, and desktop
         setTimeout(() => {
+            document.body.classList.add('omnios-boot-ready');
+            document.body.classList.remove('omnios-preboot');
             stage.classList.add('dissolving');
             setTimeout(() => {
                 stage.classList.add('hidden');
                 stage.style.display = 'none';
                 this.bootCompleted = true;
                 this.bootAnimating = false;
-            }, 620);
-        }, 3550);
+                setTimeout(() => {
+                    document.body.classList.remove('omnios-boot-ready');
+                }, 900);
+            }, 720);
+        }, 1520);
     }
 };
 
@@ -104,152 +104,69 @@ OmniOS.BootController = {
 // 2. WINDOW SNAPPING HELPER (HALVES, QUADRANTS & TOP MAXIMIZE)
 // ============================================================================
 OmniOS.SnapHelper = {
-    EDGE_THRESHOLD: 28,
-    CORNER_THRESHOLD: 68,
+    EDGE_THRESHOLD: 26,
+    CORNER_THRESHOLD: 64,
 
-    computeSnapTarget(clientX, clientY, theme) {
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
-        const topReserved = theme === 'ubuntu' ? 28 : 0;
-        const bottomReserved = theme === 'ubuntu' ? 0 : 48;
-        const availW = vw;
-        const availH = Math.max(240, vh - topReserved - bottomReserved);
+    _getContainerBounds() {
+        const container = document.getElementById('window-container') || document.getElementById('desktop');
+        const rect = container ? container.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+        const area = window.omniClient?.getSafeWorkArea
+            ? window.omniClient.getSafeWorkArea({ includeDockMargin: false })
+            : { left: 0, top: 0, width: Math.round(rect.width), height: Math.round(rect.height) };
+        return {
+            originX: rect.left,
+            originY: rect.top,
+            availW: Math.max(320, area.width),
+            availH: Math.max(240, area.height)
+        };
+    },
 
-        const nearLeft = clientX <= this.EDGE_THRESHOLD;
-        const nearRight = clientX >= vw - this.EDGE_THRESHOLD;
-        const nearTop = clientY <= topReserved + this.EDGE_THRESHOLD;
-        const nearBottom = clientY >= vh - bottomReserved - this.EDGE_THRESHOLD;
+    computeSnapTarget(clientX, clientY) {
+        const b = this._getContainerBounds();
+        const relX = clientX - b.originX;
+        const relY = clientY - b.originY;
 
-        const inTopCornerBand = clientY <= topReserved + this.CORNER_THRESHOLD;
-        const inBottomCornerBand = clientY >= vh - bottomReserved - this.CORNER_THRESHOLD;
-        const inLeftCornerBand = clientX <= this.CORNER_THRESHOLD;
-        const inRightCornerBand = clientX >= vw - this.CORNER_THRESHOLD;
+        const nearLeft = relX <= this.EDGE_THRESHOLD;
+        const nearRight = relX >= b.availW - this.EDGE_THRESHOLD;
+        const nearTop = relY <= this.EDGE_THRESHOLD;
+        const nearBottom = relY >= b.availH - this.EDGE_THRESHOLD;
 
-        const halfW = Math.round(availW / 2);
-        const halfH = Math.round(availH / 2);
+        const inTopCornerBand = relY <= this.CORNER_THRESHOLD;
+        const inBottomCornerBand = relY >= b.availH - this.CORNER_THRESHOLD;
+        const inLeftCornerBand = relX <= this.CORNER_THRESHOLD;
+        const inRightCornerBand = relX >= b.availW - this.CORNER_THRESHOLD;
 
-        // Top-Left Quadrant
+        const halfW = Math.round(b.availW / 2);
+        const halfH = Math.round(b.availH / 2);
+
         if ((nearLeft && inTopCornerBand) || (nearTop && inLeftCornerBand)) {
-            return {
-                zone: 'top_left',
-                label: 'Snap Top-Left Quadrant',
-                x: 0,
-                y: topReserved,
-                width: halfW,
-                height: halfH
-            };
+            return { zone: 'top_left', label: 'Top-Left', x: 0, y: 0, width: halfW, height: halfH };
         }
-        // Top-Right Quadrant
         if ((nearRight && inTopCornerBand) || (nearTop && inRightCornerBand)) {
-            return {
-                zone: 'top_right',
-                label: 'Snap Top-Right Quadrant',
-                x: halfW,
-                y: topReserved,
-                width: availW - halfW,
-                height: halfH
-            };
+            return { zone: 'top_right', label: 'Top-Right', x: halfW, y: 0, width: b.availW - halfW, height: halfH };
         }
-        // Bottom-Left Quadrant
         if ((nearLeft && inBottomCornerBand) || (nearBottom && inLeftCornerBand)) {
-            return {
-                zone: 'bottom_left',
-                label: 'Snap Bottom-Left Quadrant',
-                x: 0,
-                y: topReserved + halfH,
-                width: halfW,
-                height: availH - halfH
-            };
+            return { zone: 'bottom_left', label: 'Bottom-Left', x: 0, y: halfH, width: halfW, height: b.availH - halfH };
         }
-        // Bottom-Right Quadrant
         if ((nearRight && inBottomCornerBand) || (nearBottom && inRightCornerBand)) {
-            return {
-                zone: 'bottom_right',
-                label: 'Snap Bottom-Right Quadrant',
-                x: halfW,
-                y: topReserved + halfH,
-                width: availW - halfW,
-                height: availH - halfH
-            };
+            return { zone: 'bottom_right', label: 'Bottom-Right', x: halfW, y: halfH, width: b.availW - halfW, height: b.availH - halfH };
         }
-        // Left Half (50%)
         if (nearLeft) {
-            return {
-                zone: 'left_half',
-                label: 'Snap Left Half',
-                x: 0,
-                y: topReserved,
-                width: halfW,
-                height: availH
-            };
+            return { zone: 'left_half', label: 'Left Half', x: 0, y: 0, width: halfW, height: b.availH };
         }
-        // Right Half (50%)
         if (nearRight) {
-            return {
-                zone: 'right_half',
-                label: 'Snap Right Half',
-                x: halfW,
-                y: topReserved,
-                width: availW - halfW,
-                height: availH
-            };
+            return { zone: 'right_half', label: 'Right Half', x: halfW, y: 0, width: b.availW - halfW, height: b.availH };
         }
-        // Top Edge Full Maximize (100%)
         if (nearTop) {
-            return {
-                zone: 'maximize',
-                label: 'Maximize Window',
-                x: 0,
-                y: topReserved,
-                width: availW,
-                height: availH
-            };
+            return { zone: 'maximize', label: 'Maximize', x: 0, y: 0, width: b.availW, height: b.availH };
         }
         return null;
     },
 
-    computeSnapZone(clientX, clientY, vw, vh) {
-        const theme = window.omniClient?.adminConfig?.theme || 'dex';
-        const topReserved = (theme === 'macos' || theme === 'linux') ? 28 : 0;
-        const bottomReserved = theme === 'macos' ? 70 : 52;
-        const availW = vw || window.innerWidth;
-        const availH = Math.max(240, (vh || window.innerHeight) - topReserved - bottomReserved);
-
-        const nearLeft = clientX <= this.EDGE_THRESHOLD;
-        const nearRight = clientX >= availW - this.EDGE_THRESHOLD;
-        const nearTop = clientY <= topReserved + this.EDGE_THRESHOLD;
-        const nearBottom = clientY >= (vh || window.innerHeight) - bottomReserved - this.EDGE_THRESHOLD;
-
-        const inTopCorner = clientY <= topReserved + this.CORNER_THRESHOLD;
-        const inBottomCorner = clientY >= (vh || window.innerHeight) - bottomReserved - this.CORNER_THRESHOLD;
-        const inLeftCorner = clientX <= this.CORNER_THRESHOLD;
-        const inRightCorner = clientX >= availW - this.CORNER_THRESHOLD;
-
-        const halfW = Math.round(availW / 2);
-        const halfH = Math.round(availH / 2);
-
-        if ((nearLeft && inTopCorner) || (nearTop && inLeftCorner)) {
-            return { id: 'top_left', x: 0, y: topReserved, width: halfW, height: halfH };
-        }
-        if ((nearRight && inTopCorner) || (nearTop && inRightCorner)) {
-            return { id: 'top_right', x: halfW, y: topReserved, width: availW - halfW, height: halfH };
-        }
-        if ((nearLeft && inBottomCorner) || (nearBottom && inLeftCorner)) {
-            return { id: 'bottom_left', x: 0, y: topReserved + halfH, width: halfW, height: availH - halfH };
-        }
-        if ((nearRight && inBottomCorner) || (nearBottom && inRightCorner)) {
-            return { id: 'bottom_right', x: halfW, y: topReserved + halfH, width: availW - halfW, height: availH - halfH };
-        }
-        if (nearLeft) {
-            return { id: 'left_half', x: 0, y: topReserved, width: halfW, height: availH };
-        }
-        if (nearRight) {
-            return { id: 'right_half', x: halfW, y: topReserved, width: availW - halfW, height: availH };
-        }
-        if (nearTop) {
-            return { id: 'maximize', x: 0, y: topReserved, width: availW, height: availH };
-        }
-        return null;
+    computeSnapZone(clientX, clientY) {
+        const t = this.computeSnapTarget(clientX, clientY);
+        if (!t) return null;
+        return { id: t.zone, x: t.x, y: t.y, width: t.width, height: t.height };
     },
 
     showPreview(zone) {
@@ -261,10 +178,10 @@ OmniOS.SnapHelper = {
             return;
         }
         overlay.classList.remove('hidden');
-        overlay.style.left = `${zone.x + 6}px`;
-        overlay.style.top = `${zone.y + 6}px`;
-        overlay.style.width = `${Math.max(80, zone.width - 12)}px`;
-        overlay.style.height = `${Math.max(60, zone.height - 12)}px`;
+        overlay.style.left = `${Math.round(zone.x) + 6}px`;
+        overlay.style.top = `${Math.round(zone.y) + 6}px`;
+        overlay.style.width = `${Math.max(80, Math.round(zone.width) - 12)}px`;
+        overlay.style.height = `${Math.max(60, Math.round(zone.height) - 12)}px`;
         overlay.classList.add('visible');
     },
 
@@ -307,63 +224,79 @@ OmniOS.RemoteInputSynthesizer = {
     downStartY: 0,
     vHoverChain: [],
     _notchDwellTimer: null,
-    _notchHovered: false,
+    _cursorEl: null,
+    _cursorInnerEl: null,
+    _cursorRafId: null,
+    _pendingMoveClient: null,
+    _lastHitTestMs: 0,
+    _lastHitX: -1,
+    _lastHitY: -1,
+    _lastHideResetMs: 0,
+    _lastVHoverEl: null,
+    _lastDx: 0,
 
     ensureCursorElement() {
-        const el = document.getElementById('omnios-virtual-cursor');
+        let el = this._cursorEl;
+        if (!el || !document.body.contains(el)) {
+            el = document.getElementById('omnios-virtual-cursor');
+            this._cursorEl = el;
+            this._cursorInnerEl = document.getElementById('omnios-vcursor-inner');
+        }
         if (!el) return null;
-        el.classList.remove('hidden');
-        el.style.display = 'block';
-        this.cursorVisible = true;
-        el.style.transform = `translate3d(${Math.round(this.cursorX)}px, ${Math.round(this.cursorY)}px, 0)`;
-
-        clearTimeout(this.hideTimer);
-        this.hideTimer = setTimeout(() => {
-            if (!this.isPointerDown) {
-                this.cursorVisible = false;
-                el.classList.add('hidden');
-                el.style.display = 'none';
-            }
-        }, 12000);
+        if (!this.cursorVisible) {
+            el.classList.remove('hidden');
+            el.style.display = 'block';
+            this.cursorVisible = true;
+        }
+        const now = performance.now();
+        if (now - this._lastHideResetMs > 500) {
+            this._lastHideResetMs = now;
+            clearTimeout(this.hideTimer);
+            this.hideTimer = setTimeout(() => {
+                if (!this.isPointerDown && this._cursorEl) {
+                    this.cursorVisible = false;
+                    this._cursorEl.classList.add('hidden');
+                    this._cursorEl.style.display = 'none';
+                }
+            }, 12000);
+        }
         return el;
     },
 
-    updateCursorPosition(dx, dy, speedMultiplier) {
+    updateCursorPosition(dx, dy, speedMultiplier, isPreScaled = false) {
         const mult = (typeof speedMultiplier === 'number' && !Number.isNaN(speedMultiplier)) ? speedMultiplier : 1.0;
-        const scaledDx = dx * mult;
-        const scaledDy = dy * mult;
+        let accel = 1.0;
+        if (!isPreScaled) {
+            // Dual-zone pointer acceleration: sub-pixel precision for fine targets, smooth boost for wide sweeps
+            const mag = Math.hypot(dx, dy);
+            if (mag < 1.8) {
+                accel = 0.82;
+            } else if (mag > 6.5) {
+                accel = Math.min(1.85, 1.0 + (mag - 6.5) * 0.048);
+            }
+        }
+        const scaledDx = dx * mult * accel;
+        const scaledDy = dy * mult * accel;
+        this._lastDx = scaledDx;
         this.cursorX = Math.max(0, Math.min(window.innerWidth - 2, this.cursorX + scaledDx));
         this.cursorY = Math.max(0, Math.min(window.innerHeight - 2, this.cursorY + scaledDy));
-        const el = this.ensureCursorElement();
-        if (el) {
-            el.style.transform = `translate3d(${Math.round(this.cursorX)}px, ${Math.round(this.cursorY)}px, 0)`;
 
-            // macOS subtle velocity tilt & Shake-to-Locate magnification
-            const inner = document.getElementById('omnios-vcursor-inner');
-            if (inner && !el.classList.contains('shake-locate') && !el.classList.contains('clicking')) {
-                const tilt = Math.max(-10, Math.min(10, scaledDx * 0.45));
-                inner.style.transform = `rotate(${tilt.toFixed(1)}deg)`;
-                clearTimeout(this._tiltTimer);
-                this._tiltTimer = setTimeout(() => {
-                    if (!el.classList.contains('shake-locate') && !el.classList.contains('clicking')) {
-                        inner.style.transform = '';
-                    }
-                }, 90);
-            }
-
-            if (Math.abs(scaledDx) >= 14) {
-                const now = performance.now();
-                const sign = scaledDx > 0 ? 1 : -1;
-                if (now - this._shakeWindowStart > 440) {
-                    this._shakeWindowStart = now;
+        // Shake-to-Locate check (pure arithmetic, zero DOM reads)
+        if (Math.abs(scaledDx) >= 14) {
+            const now = performance.now();
+            const sign = scaledDx > 0 ? 1 : -1;
+            if (now - this._shakeWindowStart > 440) {
+                this._shakeWindowStart = now;
+                this._shakeFlips = 0;
+                this._lastMoveSign = sign;
+            } else if (sign !== this._lastMoveSign) {
+                this._shakeFlips++;
+                this._lastMoveSign = sign;
+                if (this._shakeFlips >= 3) {
                     this._shakeFlips = 0;
-                    this._lastMoveSign = sign;
-                } else if (sign !== this._lastMoveSign) {
-                    this._shakeFlips++;
-                    this._lastMoveSign = sign;
-                    if (this._shakeFlips >= 3) {
-                        this._shakeFlips = 0;
-                        if (inner) inner.style.transform = '';
+                    const el = this.ensureCursorElement();
+                    if (el) {
+                        if (this._cursorInnerEl) this._cursorInnerEl.style.transform = '';
                         el.classList.add('shake-locate');
                         clearTimeout(this._shakeTimer);
                         this._shakeTimer = setTimeout(() => {
@@ -373,72 +306,89 @@ OmniOS.RemoteInputSynthesizer = {
                 }
             }
         }
+    },
 
-        // Reveal full-screen top HUD when virtual cursor reaches top edge
-        if (OmniOS.HostFullScreenStage?.isOpen() && this.cursorY <= 28) {
-            OmniOS.HostFullScreenStage.revealHudTemporarily();
-        }
+    scheduleCursorFrame(activeClient) {
+        this._pendingMoveClient = activeClient;
+        if (this._cursorRafId) return;
+        this._cursorRafId = requestAnimationFrame(() => {
+            this._cursorRafId = null;
+            const client = this._pendingMoveClient;
+            const el = this.ensureCursorElement();
+            if (el) {
+                el.style.transform = `translate3d(${this.cursorX.toFixed(1)}px, ${this.cursorY.toFixed(1)}px, 0)`;
+            }
+
+            // Reveal full-screen HUD or Smart Auto-Hide Dock cleanly on screen edge proximity
+            if (OmniOS.HostFullScreenStage?.isOpen() && this.cursorY <= 28) {
+                OmniOS.HostFullScreenStage.revealHudTemporarily();
+            }
+            if (window.omniClient?.onCursorEdgeCheck) {
+                window.omniClient.onCursorEdgeCheck(this.cursorX, this.cursorY);
+            }
+
+            // Active drag/resize/slider capture runs every rAF frame (60Hz); idle hover hit-tests at 30Hz
+            const isDragging = Boolean(this.isPointerDown || this.capturedTarget || client?.dragContext);
+            const now = performance.now();
+            const movedEnough = Math.abs(this.cursorX - this._lastHitX) >= 2 || Math.abs(this.cursorY - this._lastHitY) >= 2;
+            if (isDragging || (movedEnough && (now - this._lastHitTestMs >= 32))) {
+                this._lastHitTestMs = now;
+                this._lastHitX = this.cursorX;
+                this._lastHitY = this.cursorY;
+                this.dispatchSyntheticPointerMove(client);
+            }
+        });
     },
 
     updateVirtualHeaderHover(rawTarget) {
         const nextHeader = rawTarget?.closest ? rawTarget.closest('.win-header') : null;
         const nextControls = rawTarget?.closest ? rawTarget.closest('.win-controls.macos-traffic-lights') : null;
-        if (this._lastVirtualHeader && this._lastVirtualHeader !== nextHeader) {
-            this._lastVirtualHeader.classList.remove('virtual-hovered');
+        if (this._lastVirtualHeader !== nextHeader) {
+            if (this._lastVirtualHeader) this._lastVirtualHeader.classList.remove('virtual-hovered');
+            if (nextHeader) nextHeader.classList.add('virtual-hovered');
+            this._lastVirtualHeader = nextHeader;
         }
-        if (this._lastVirtualControls && this._lastVirtualControls !== nextControls) {
-            this._lastVirtualControls.classList.remove('virtual-hovered');
+        if (this._lastVirtualControls !== nextControls) {
+            if (this._lastVirtualControls) this._lastVirtualControls.classList.remove('virtual-hovered');
+            if (nextControls) nextControls.classList.add('virtual-hovered');
+            this._lastVirtualControls = nextControls;
         }
-        if (nextHeader) nextHeader.classList.add('virtual-hovered');
-        if (nextControls) nextControls.classList.add('virtual-hovered');
-        this._lastVirtualHeader = nextHeader;
-        this._lastVirtualControls = nextControls;
     },
 
     updateVirtualHoverChain(rawTarget, innerTarget) {
-        const activeNode = innerTarget || rawTarget;
-        const nextChain = [];
-        let cur = activeNode;
-        while (cur && cur !== document.body && cur !== document.documentElement) {
-            if (cur.classList) nextChain.push(cur);
-            cur = cur.parentElement;
+        // Lightweight single-element hover toggle (no expensive full DOM ancestor-tree mutation)
+        const probe = innerTarget || rawTarget;
+        const nextHoverEl = probe?.closest
+            ? probe.closest('button, a, .dock-item, .desktop-icon, .file-item, .context-item, .qp-tile, .cc-pod-btn, .cc-toggle-tile, .cc-seg-btn, .cc-step-btn, .resize-handle, .win-ctrl, .omni-browser-tab, .br-home-card, .launcher-app-tile, .tb-tray-btn, .top-btn, .ws-bar-pill, .snap-pop-btn')
+            : null;
+        if (this._lastVHoverEl !== nextHoverEl) {
+            if (this._lastVHoverEl) this._lastVHoverEl.classList.remove('v-hover');
+            if (nextHoverEl) nextHoverEl.classList.add('v-hover');
+            this._lastVHoverEl = nextHoverEl;
         }
-        if (this.vHoverChain && this.vHoverChain.length > 0) {
-            for (const oldEl of this.vHoverChain) {
-                if (!nextChain.includes(oldEl)) {
-                    oldEl.classList.remove('v-hover');
-                }
+
+        // Virtual-cursor Hover-Maximize Snap Popover trigger
+        const snapMaxBtn = rawTarget?.closest ? rawTarget.closest('.ctrl-max[data-snap-win-id]') : null;
+        const overSnapPopover = rawTarget?.closest ? rawTarget.closest('#omnios-snap-layout-popover') : null;
+        if (snapMaxBtn) {
+            const winId = snapMaxBtn.getAttribute('data-snap-win-id');
+            window.omniClient?.showSnapLayoutPopover?.(snapMaxBtn, winId);
+        } else if (!overSnapPopover) {
+            const pop = document.getElementById('omnios-snap-layout-popover');
+            if (pop && !pop.classList.contains('hidden') && !window.omniClient?._snapPopoverHideTimer) {
+                window.omniClient._snapPopoverHideTimer = setTimeout(() => {
+                    window.omniClient._snapPopoverHideTimer = null;
+                    window.omniClient?.hideSnapLayoutPopover?.();
+                }, 220);
             }
         }
-        for (const newEl of nextChain) {
-            newEl.classList.add('v-hover');
-        }
-        this.vHoverChain = nextChain;
 
-        // FluidOS Cosine-Lens Dock magnification from virtual cursor
+        // Dock magnification from virtual cursor
         const dockHit = rawTarget?.closest ? rawTarget.closest('#dock, #dock-apps, .dock-item') : null;
         if (dockHit && window.omniClient?.applyFluidDockLens) {
             window.omniClient.applyFluidDockLens(this.cursorX, this.cursorY, rawTarget.closest('.dock-item'));
         } else if (window.omniClient?._dockLensActive && window.omniClient?.resetFluidDockLens) {
             window.omniClient.resetFluidDockLens();
-        }
-
-        // Dynamic Liquid Notch 180ms hover dwell expansion
-        const islandHit = rawTarget?.closest ? rawTarget.closest('#omnios-dynamic-island') : null;
-        if (islandHit && !this._notchHovered) {
-            this._notchHovered = true;
-            clearTimeout(this._notchDwellTimer);
-            this._notchDwellTimer = setTimeout(() => {
-                if (this._notchHovered && OmniOS.ContinuumIsland && !OmniOS.ContinuumIsland.isExpanded) {
-                    OmniOS.ContinuumIsland.expandByDwell?.();
-                }
-            }, 180);
-        } else if (!islandHit && this._notchHovered) {
-            this._notchHovered = false;
-            clearTimeout(this._notchDwellTimer);
-            if (OmniOS.ContinuumIsland?.expandedByDwell) {
-                OmniOS.ContinuumIsland.collapse();
-            }
         }
     },
 
@@ -465,23 +415,32 @@ OmniOS.RemoteInputSynthesizer = {
         if (OmniOS.HostFullScreenStage?.isOpen()) {
             const hud = rawTarget?.closest ? rawTarget.closest('#hfs-hud-bar') : null;
             if (!hud) {
-                const viewport = document.getElementById('hfs-viewport');
-                if (viewport) {
-                    const rect = viewport.getBoundingClientRect();
-                    if (rect.width > 0 && rect.height > 0) {
-                        return {
-                            type: 'hfs',
-                            nx: Math.max(0, Math.min(1, (this.cursorX - rect.left) / rect.width)),
-                            ny: Math.max(0, Math.min(1, (this.cursorY - rect.top) / rect.height)),
-                            sendInput: (payload) => OmniOS.HostFullScreenStage.sendInput(payload)
-                        };
-                    }
+                const coords = OmniOS.HostFullScreenStage.normCoordsFromClient?.(this.cursorX, this.cursorY);
+                if (coords) {
+                    return {
+                        type: 'hfs',
+                        nx: coords.nx,
+                        ny: coords.ny,
+                        sendInput: (payload) => OmniOS.HostFullScreenStage.sendInput(payload)
+                    };
                 }
             }
             return null;
         }
         const surface = rawTarget?.closest ? rawTarget.closest('.omni-browser-live-surface') : null;
         if (surface && typeof surface.__omniLiveSendInput === 'function') {
+            if (typeof surface.__omniNormCoords === 'function') {
+                const coords = surface.__omniNormCoords(this.cursorX, this.cursorY);
+                if (coords) {
+                    return {
+                        type: 'browser_surface',
+                        el: surface,
+                        nx: coords.nx,
+                        ny: coords.ny,
+                        sendInput: surface.__omniLiveSendInput
+                    };
+                }
+            }
             const rect = surface.getBoundingClientRect();
             if (rect.width > 0 && rect.height > 0) {
                 return {
@@ -497,12 +456,16 @@ OmniOS.RemoteInputSynthesizer = {
     },
 
     updateCursorVisualState(rawTarget, innerTarget, isDragging) {
-        const el = document.getElementById('omnios-virtual-cursor');
+        const el = this._cursorEl || document.getElementById('omnios-virtual-cursor');
         if (!el) return;
-        el.classList.toggle('dragging-active', Boolean(isDragging || this.isPointerDown));
+        const activeDrag = Boolean(isDragging || this.isPointerDown);
+        if (el.classList.contains('dragging-active') !== activeDrag) {
+            el.classList.toggle('dragging-active', activeDrag);
+        }
         this.updateVirtualHeaderHover(rawTarget);
         this.updateVirtualHoverChain(rawTarget, innerTarget);
 
+        // Fast selector-only cursor shape detection (zero forced getComputedStyle reflow!)
         let nextClass = 'cursor-default';
         const resizeHandle = rawTarget?.closest ? rawTarget.closest('.resize-handle') : null;
         if (resizeHandle) {
@@ -515,18 +478,8 @@ OmniOS.RemoteInputSynthesizer = {
             const target = innerTarget || rawTarget;
             if (target && target.matches && target.matches('input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, [contenteditable="true"]')) {
                 nextClass = 'cursor-text';
-            } else if (target && target.closest && target.closest('a, button, select, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn, .launcher-app-tile')) {
+            } else if (target && target.closest && target.closest('a, button, select, summary, [role="button"], [role="tab"], input[type="range"], .dock-item, .desktop-icon, .file-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod-btn, .cc-toggle-tile, .cc-seg-btn, .cc-step-btn, .tb-tray-btn, .top-btn, .omni-browser-tab, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn, .launcher-app-tile, .context-item, .ws-bar-pill, .snap-pop-btn')) {
                 nextClass = 'cursor-pointer';
-            } else if (target && target.ownerDocument?.defaultView) {
-                try {
-                    const cs = target.ownerDocument.defaultView.getComputedStyle(target).cursor;
-                    if (cs === 'pointer') nextClass = 'cursor-pointer';
-                    else if (cs === 'text') nextClass = 'cursor-text';
-                    else if (cs === 'ns-resize') nextClass = 'cursor-resize cursor-resize-ns';
-                    else if (cs === 'ew-resize') nextClass = 'cursor-resize';
-                    else if (cs === 'nwse-resize') nextClass = 'cursor-resize cursor-resize-nwse';
-                    else if (cs === 'nesw-resize') nextClass = 'cursor-resize cursor-resize-nesw';
-                } catch (_) {}
             }
         }
 
@@ -550,8 +503,8 @@ OmniOS.RemoteInputSynthesizer = {
         const type = input.type;
 
         if (type === 'move') {
-            this.updateCursorPosition(Number(input.dx || 0), Number(input.dy || 0), speedMult);
-            this.dispatchSyntheticPointerMove(activeClient);
+            this.updateCursorPosition(Number(input.dx || 0), Number(input.dy || 0), speedMult, Boolean(input.scaled));
+            this.scheduleCursorFrame(activeClient);
         } else if (type === 'down') {
             this.isPointerDown = true;
             const el = this.ensureCursorElement();
@@ -566,9 +519,11 @@ OmniOS.RemoteInputSynthesizer = {
             const el = this.ensureCursorElement();
             if (el) {
                 el.classList.remove('clicking', 'right-clicking');
-                void el.offsetWidth;
-                el.classList.add('clicking');
-                setTimeout(() => el.classList.remove('clicking'), 240);
+                requestAnimationFrame(() => {
+                    el.classList.add('clicking');
+                    clearTimeout(this._clickAnimTimer);
+                    this._clickAnimTimer = setTimeout(() => el.classList.remove('clicking'), 240);
+                });
             }
             if (activeClient && activeClient.dragContext) {
                 this.isPointerDown = false;
@@ -580,9 +535,11 @@ OmniOS.RemoteInputSynthesizer = {
             const el = this.ensureCursorElement();
             if (el) {
                 el.classList.remove('clicking', 'right-clicking');
-                void el.offsetWidth;
-                el.classList.add('right-clicking');
-                setTimeout(() => el.classList.remove('right-clicking'), 260);
+                requestAnimationFrame(() => {
+                    el.classList.add('right-clicking');
+                    clearTimeout(this._clickAnimTimer);
+                    this._clickAnimTimer = setTimeout(() => el.classList.remove('right-clicking'), 260);
+                });
             }
             this.performSyntheticClick(activeClient, true);
         } else if (type === 'scroll') {
@@ -835,7 +792,7 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         const clickable = target.closest
-            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .fm-item, .hp-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn') || target)
+            ? (target.closest('button, a, label, input, select, textarea, [role="button"], .dock-item, .desktop-icon, .file-item, .fm-item, .hp-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .cc-toggle-tile, .cc-seg-btn, .cc-step-btn, .ws-bar-pill, .snap-pop-btn, .ctx-item, .tb-tray-btn, .top-btn, .omni-browser-tab, .br-home-card, .br-engine-pill, .hfs-btn, .hfs-exit-btn') || target)
             : target;
 
         this.capturedTarget = clickable;
@@ -878,9 +835,16 @@ OmniOS.RemoteInputSynthesizer = {
         this.updateCursorVisualState(rawTarget, target, this.isPointerDown);
 
         const liveSurf = this.getLiveSurfaceAtCursor(rawTarget);
-        if (liveSurf && this.isPointerDown) {
-            liveSurf.sendInput({ type: 'mousemove', nx: liveSurf.nx, ny: liveSurf.ny });
-            return;
+        if (liveSurf) {
+            if (this.isPointerDown) {
+                liveSurf.sendInput({ type: 'mousemove', nx: liveSurf.nx, ny: liveSurf.ny });
+                return;
+            }
+            const nowHover = performance.now();
+            if (!this._lastLiveHoverMs || (nowHover - this._lastLiveHoverMs) >= 85) {
+                this._lastLiveHoverMs = nowHover;
+                liveSurf.sendInput({ type: 'mousemove', nx: liveSurf.nx, ny: liveSurf.ny });
+            }
         }
 
         // Handle active pointer-captured slider dragging or element dragging
@@ -1112,6 +1076,19 @@ OmniOS.RemoteInputSynthesizer = {
                 OmniOS.DesktopExtras.showDockJumpList(dockItem.getAttribute('data-app-id'), this.cursorX, this.cursorY);
                 return;
             }
+            const browserSurface = rawTarget.closest ? rawTarget.closest('.omni-browser-live-surface') : null;
+            if (browserSurface && OmniOS.DesktopExtras?.showBrowserContextMenu) {
+                OmniOS.DesktopExtras.showBrowserContextMenu(browserSurface, this.cursorX, this.cursorY);
+                return;
+            }
+            const winHeader = rawTarget.closest ? rawTarget.closest('.win-header') : null;
+            if (winHeader && OmniOS.DesktopExtras?.showWindowHeaderContextMenu) {
+                const headerWinId = this.resolveWinId(winHeader.closest('.os-window'));
+                if (headerWinId) {
+                    OmniOS.DesktopExtras.showWindowHeaderContextMenu(headerWinId, this.cursorX, this.cursorY);
+                    return;
+                }
+            }
             const fileItem = rawTarget.closest ? rawTarget.closest('.file-item, .fm-item, .hp-item, .desktop-icon') : null;
             if (fileItem && OmniOS.DesktopExtras?.showFileActionMenu) {
                 OmniOS.DesktopExtras.showFileActionMenu(fileItem, this.cursorX, this.cursorY);
@@ -1127,14 +1104,15 @@ OmniOS.RemoteInputSynthesizer = {
             });
             const dispatchEl = iframe ? target : rawTarget;
             const notCancelled = dispatchEl.dispatchEvent(ev);
-            if (!iframe && notCancelled && OmniOS.DesktopExtras) {
+            const insideWindow = Boolean(rawTarget.closest && rawTarget.closest('.os-window'));
+            if (!iframe && !insideWindow && notCancelled && OmniOS.DesktopExtras) {
                 OmniOS.DesktopExtras.showContextMenu(this.cursorX, this.cursorY);
             }
             return;
         }
 
         const clickable = target.closest
-            ? (target.closest('button, a, label, input, select, textarea, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .fm-item, .hp-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .br-suggest-item, .hfs-btn, .hfs-exit-btn, .launcher-app-tile') || target)
+            ? (target.closest('button, a, label, input, select, textarea, summary, [role="button"], [role="tab"], .dock-item, .desktop-icon, .file-item, .fm-item, .hp-item, .win-btn, .win-ctrl, .qp-tile, .cc-pod, .cc-toggle-tile, .cc-seg-btn, .cc-step-btn, .ws-bar-pill, .snap-pop-btn, .ctx-item, .tb-tray-btn, .top-btn, .omni-browser-tab, .omni-browser-bm-chip, .br-home-card, .br-engine-pill, .br-suggest-item, .hfs-btn, .hfs-exit-btn, .launcher-app-tile') || target)
             : target;
 
         if (clickable.tagName === 'INPUT' && clickable.type === 'range') {
@@ -1184,7 +1162,7 @@ OmniOS.RemoteInputSynthesizer = {
         }
     },
 
-    performSyntheticScroll(dx, dy) {
+    performSyntheticScroll(dx, dy, fromInertia = false) {
         const hit = this.resolveCursorTargetInfo();
         const liveSurf = this.getLiveSurfaceAtCursor(hit.rawTarget);
         if (liveSurf) {
@@ -1192,12 +1170,32 @@ OmniOS.RemoteInputSynthesizer = {
             return;
         }
 
+        if (!fromInertia && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+            this._scrollVx = (this._scrollVx || 0) * 0.35 + dx * 0.52;
+            this._scrollVy = (this._scrollVy || 0) * 0.35 + dy * 0.52;
+            if (!this._kineticScrollRaf) {
+                const stepInertia = () => {
+                    this._scrollVx *= 0.86;
+                    this._scrollVy *= 0.86;
+                    if (Math.abs(this._scrollVx) < 0.6 && Math.abs(this._scrollVy) < 0.6) {
+                        this._kineticScrollRaf = null;
+                        this._scrollVx = 0;
+                        this._scrollVy = 0;
+                        return;
+                    }
+                    this.performSyntheticScroll(this._scrollVx, this._scrollVy, true);
+                    this._kineticScrollRaf = requestAnimationFrame(stepInertia);
+                };
+                this._kineticScrollRaf = requestAnimationFrame(stepInertia);
+            }
+        }
+
         let el = hit.target;
         const ownerDoc = hit.doc;
         const ownerWin = hit.win;
 
         // Dispatch standard WheelEvent first so custom wheel listeners respond identically to a physical mouse wheel
-        if (el) {
+        if (el && !fromInertia) {
             try {
                 const WheelCtor = ownerWin?.WheelEvent || window.WheelEvent;
                 const wheelEv = new WheelCtor('wheel', {
@@ -1224,7 +1222,7 @@ OmniOS.RemoteInputSynthesizer = {
                 el.scrollBy({ left: dx, top: dy, behavior: 'auto' });
                 return;
             }
-            if (el.dataset && el.dataset.curlNavigable === 'true') {
+            if (!fromInertia && el.dataset && el.dataset.curlNavigable === 'true') {
                 if (Math.abs(dy) > 18) {
                     const btn = dy > 0
                         ? el.querySelector('[data-curl-action="next"]')
@@ -1247,7 +1245,7 @@ OmniOS.RemoteInputSynthesizer = {
 
         const focusedWin = document.querySelector('.os-window.focused .win-body') || document.querySelector('.os-window .win-body');
         if (focusedWin) {
-            const scrollable = focusedWin.querySelector('.fm-grid, .file-grid, .settings-pane, .settings-content, .office-stage, .suite-editor-area, .omni-browser-home, [style*="overflow"]') || focusedWin;
+            const scrollable = focusedWin.querySelector('.fm-grid, .file-grid, .settings-pane, .settings-content, .office-stage, .office-doc-viewport, .office-sheet-grid-wrap, .office-hub-body, .suite-editor-area, .omni-browser-home, [style*="overflow"]') || focusedWin;
             scrollable.scrollBy({ left: dx, top: dy, behavior: 'auto' });
         }
     },
@@ -1352,31 +1350,56 @@ OmniOS.RemoteInputSynthesizer = {
             return;
         }
 
-        // 3. Focused Browser Window Shortcuts (Ctrl+L, Ctrl+T, Ctrl+W, Ctrl+R)
+        // 3. Focused Window Shortcuts (Browser Ctrl+L/T/W/R, PDF Ctrl+F, Office Suite & Studios Ctrl+S)
         const focusedWin = document.querySelector('.os-window.focused') || document.querySelector('.os-window');
-        if (ctrlKey && !altKey && focusedWin && focusedWin.getAttribute('data-app-id') === 'browser') {
+        if (ctrlKey && !altKey && focusedWin) {
+            const focusedAppId = focusedWin.getAttribute('data-app-id') || '';
             const winId = this.resolveWinId(focusedWin);
-            if (lowerText === 'l' || normKey === 'L') {
-                const urlEl = focusedWin.querySelector(`#br-url-${winId}`);
-                if (urlEl) {
-                    urlEl.focus();
-                    urlEl.select();
-                    this.activeFocusedInput = urlEl;
+            if (focusedAppId === 'browser') {
+                if (lowerText === 'l' || normKey === 'L') {
+                    const urlEl = focusedWin.querySelector(`#br-url-${winId}`);
+                    if (urlEl) {
+                        urlEl.focus();
+                        urlEl.select();
+                        this.activeFocusedInput = urlEl;
+                    }
+                    return;
                 }
-                return;
+                if (lowerText === 't' || normKey === 'T') {
+                    focusedWin.querySelector(`#br-newtab-${winId}`)?.click();
+                    return;
+                }
+                if (lowerText === 'w' || normKey === 'W') {
+                    const activeClose = focusedWin.querySelector('.omni-browser-tab.active .omni-browser-tab-close');
+                    if (activeClose) activeClose.click();
+                    return;
+                }
+                if (lowerText === 'r' || normKey === 'R') {
+                    focusedWin.querySelector(`#br-reload-${winId}`)?.click();
+                    return;
+                }
             }
-            if (lowerText === 't' || normKey === 'T') {
-                focusedWin.querySelector(`#br-newtab-${winId}`)?.click();
-                return;
+            if (focusedAppId === 'pdf' && (lowerText === 'f' || normKey === 'F')) {
+                const findBar = focusedWin.querySelector(`#pdf-find-bar-${winId}`);
+                const findInput = focusedWin.querySelector(`#pdf-find-input-${winId}`);
+                if (findBar) {
+                    findBar.classList.remove('hidden');
+                    if (findInput) {
+                        findInput.focus();
+                        findInput.select();
+                        this.activeFocusedInput = findInput;
+                    }
+                    return;
+                }
             }
-            if (lowerText === 'w' || normKey === 'W') {
-                const activeClose = focusedWin.querySelector('.omni-browser-tab.active .omni-browser-tab-close');
-                if (activeClose) activeClose.click();
-                return;
-            }
-            if (lowerText === 'r' || normKey === 'R') {
-                focusedWin.querySelector(`#br-reload-${winId}`)?.click();
-                return;
+            if (lowerText === 's' || normKey === 'S') {
+                const saveBtn = focusedWin.querySelector(
+                    `#od-save-${winId}, #os-save-${winId}, #op-save-${winId}, #om-save-${winId}, #oc-save-${winId}, .md-save-btn, .code-save-btn, .tbl-save-btn, .ph-save-host`
+                );
+                if (saveBtn) {
+                    saveBtn.click();
+                    return;
+                }
             }
         }
 
@@ -1604,51 +1627,44 @@ OmniOS.HostFullScreenStage = {
         exitBtn?.addEventListener('click', () => this.close());
 
         if (viewport) {
-            const normCoords = (e) => {
-                const rect = viewport.getBoundingClientRect();
-                return {
-                    nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
-                    ny: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
-                };
-            };
             viewport.addEventListener('pointerdown', (e) => {
                 if (!this.active) return;
                 if (e.button !== 0) return;
                 this.isPointerDown = true;
-                const { nx, ny } = normCoords(e);
-                this.sendInput({ type: 'mousedown', nx, ny });
+                const coords = this.normCoordsFromClient(e.clientX, e.clientY);
+                if (coords) this.sendInput({ type: 'mousedown', nx: coords.nx, ny: coords.ny });
             });
             viewport.addEventListener('pointermove', (e) => {
                 if (!this.active) return;
                 if (e.clientY <= 24) this.revealHudTemporarily();
                 if (!this.isPointerDown) return;
-                const { nx, ny } = normCoords(e);
-                this.sendInput({ type: 'mousemove', nx, ny });
+                const coords = this.normCoordsFromClient(e.clientX, e.clientY);
+                if (coords) this.sendInput({ type: 'mousemove', nx: coords.nx, ny: coords.ny });
             });
             viewport.addEventListener('pointerup', (e) => {
                 if (!this.active) return;
                 const wasDown = this.isPointerDown;
                 this.isPointerDown = false;
                 if (wasDown) {
-                    const { nx, ny } = normCoords(e);
-                    this.sendInput({ type: 'mouseup', nx, ny });
+                    const coords = this.normCoordsFromClient(e.clientX, e.clientY);
+                    if (coords) this.sendInput({ type: 'mouseup', nx: coords.nx, ny: coords.ny });
                 }
             });
             viewport.addEventListener('click', (e) => {
                 if (!this.active) return;
-                const { nx, ny } = normCoords(e);
-                this.sendInput({ type: 'click', nx, ny });
+                const coords = this.normCoordsFromClient(e.clientX, e.clientY);
+                if (coords) this.sendInput({ type: 'click', nx: coords.nx, ny: coords.ny });
             });
             viewport.addEventListener('dblclick', (e) => {
                 if (!this.active) return;
-                const { nx, ny } = normCoords(e);
-                this.sendInput({ type: 'dblclick', nx, ny });
+                const coords = this.normCoordsFromClient(e.clientX, e.clientY);
+                if (coords) this.sendInput({ type: 'dblclick', nx: coords.nx, ny: coords.ny });
             });
             viewport.addEventListener('wheel', (e) => {
                 if (!this.active) return;
                 e.preventDefault();
-                const { nx, ny } = normCoords(e);
-                this.sendInput({ type: 'wheel', nx, ny, dx: e.deltaX, dy: e.deltaY });
+                const coords = this.normCoordsFromClient(e.clientX, e.clientY);
+                if (coords) this.sendInput({ type: 'wheel', nx: coords.nx, ny: coords.ny, dx: e.deltaX, dy: e.deltaY });
             }, { passive: false });
         }
 
@@ -1713,8 +1729,11 @@ OmniOS.HostFullScreenStage = {
         this.buildHudControls(mode, url);
         this.revealHudTemporarily();
 
-        const width = Math.min(1920, Math.max(960, Math.round(window.innerWidth)));
-        const height = Math.min(1080, Math.max(540, Math.round(window.innerHeight)));
+        const rawW = Math.max(480, Math.round(window.innerWidth));
+        const rawH = Math.max(320, Math.round(window.innerHeight));
+        const scaleDown = Math.min(1, 1920 / rawW, 1080 / rawH);
+        const width = Math.max(480, Math.round(rawW * scaleDown) & ~1);
+        const height = Math.max(320, Math.round(rawH * scaleDown) & ~1);
 
         try {
             const res = await fetch(this.client.withAuth('/api/omnios/live/open'), {
@@ -1726,7 +1745,8 @@ OmniOS.HostFullScreenStage = {
                     url,
                     path,
                     width,
-                    height
+                    height,
+                    preferCodec: (mode !== 'pdf' && typeof window.VideoDecoder === 'function') ? 'h264' : 'jpeg'
                 })
             });
             const status = await res.json();
@@ -1741,51 +1761,100 @@ OmniOS.HostFullScreenStage = {
         }
     },
 
+    buildLiveWsUrl(sessionId) {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const path = this.client.withAuth(`/api/omnios/live/ws?sessionId=${encodeURIComponent(sessionId)}`);
+        return `${proto}//${location.host}${path}`;
+    },
+
+    normCoordsFromClient(clientX, clientY) {
+        const viewport = document.getElementById('hfs-viewport');
+        if (!viewport) return null;
+        const rect = viewport.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const lx = clientX - rect.left;
+        const ly = clientY - rect.top;
+        const canvas = document.getElementById('hfs-stream-canvas');
+        if (canvas && !canvas.classList.contains('hidden') && this.lastCanvasRect && this.lastCanvasRect.w > 10) {
+            return {
+                nx: Math.max(0, Math.min(1, (lx - this.lastCanvasRect.x) / Math.max(1, this.lastCanvasRect.w))),
+                ny: Math.max(0, Math.min(1, (ly - this.lastCanvasRect.y) / Math.max(1, this.lastCanvasRect.h)))
+            };
+        }
+        return {
+            nx: Math.max(0, Math.min(1, lx / rect.width)),
+            ny: Math.max(0, Math.min(1, ly / rect.height))
+        };
+    },
+
+    drawHfsBitmap(bitmap) {
+        const canvas = document.getElementById('hfs-stream-canvas');
+        if (!canvas || !bitmap) return;
+        const rect = canvas.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const cw = Math.max(1, Math.round(rect.width * dpr));
+        const ch = Math.max(1, Math.round(rect.height * dpr));
+        if (canvas.width !== cw || canvas.height !== ch) {
+            canvas.width = cw;
+            canvas.height = ch;
+        }
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) return;
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, cw, ch);
+        const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
+        const dw = Math.round(bitmap.width * scale);
+        const dh = Math.round(bitmap.height * scale);
+        const dx = Math.round((cw - dw) / 2);
+        const dy = Math.round((ch - dh) / 2);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bitmap, dx, dy, dw, dh);
+        this.lastCanvasRect = { x: dx / dpr, y: dy / dpr, w: Math.max(1, dw / dpr), h: Math.max(1, dh / dpr) };
+    },
+
     startFrameStream(streamImg, veil) {
-        if (!streamImg || !this.sessionId) return;
+        const streamCanvas = document.getElementById('hfs-stream-canvas');
+        if ((!streamImg && !streamCanvas) || !this.sessionId) return;
         clearInterval(this.pollTimer);
         this.pollTimer = null;
+        if (this.h264Player) {
+            this.h264Player.stop();
+            this.h264Player = null;
+        }
 
-        let fallbackActive = false;
-        const startPollingFallback = () => {
-            if (fallbackActive || !this.active) return;
-            fallbackActive = true;
-            let inFlight = false;
-            this.pollTimer = setInterval(() => {
-                if (!this.active || !this.sessionId || inFlight) return;
-                inFlight = true;
-                const frameUrl = this.client.withAuth(`/api/omnios/live/frame?sessionId=${encodeURIComponent(this.sessionId)}&t=${Date.now()}`);
-                const loader = new Image();
-                loader.onload = () => {
-                    if (this.active && streamImg) {
-                        streamImg.src = loader.src;
-                        veil?.classList.add('hidden');
-                    }
-                    inFlight = false;
-                };
-                loader.onerror = () => { inFlight = false; };
-                loader.src = frameUrl;
-            }, 85);
-        };
+        if (OmniOS.H264StreamPlayer && streamCanvas) {
+            streamCanvas.classList.remove('hidden');
+            streamImg?.classList.add('hidden');
+            this.h264Player = new OmniOS.H264StreamPlayer({
+                client: this.client,
+                sessionId: this.sessionId,
+                canvas: streamCanvas,
+                fallbackImg: streamImg,
+                bgColor: '#000000',
+                onFirstFrame: () => veil?.classList.add('hidden'),
+                onCanvasRectChange: (r) => { this.lastCanvasRect = r; },
+                onStatus: (st) => {
+                    if (!this.active) return;
+                    this.lastStatus = st;
+                    this.syncHudStatus(st);
+                }
+            });
+            this.h264Player.start();
+            return;
+        }
 
-        streamImg.onload = () => {
-            veil?.classList.add('hidden');
-        };
-        streamImg.onerror = () => {
-            startPollingFallback();
-        };
-        streamImg.src = this.client.withAuth(`/api/omnios/live/stream?sessionId=${encodeURIComponent(this.sessionId)}&t=${Date.now()}`);
-
-        // Hide loading veil swiftly once first frame paints or kick in polling if MJPEG stalls
-        setTimeout(() => {
-            if (this.active && veil && !veil.classList.contains('hidden')) {
-                startPollingFallback();
-            }
-        }, 1400);
+        if (streamImg) {
+            streamCanvas?.classList.add('hidden');
+            streamImg.classList.remove('hidden');
+            streamImg.onload = () => veil?.classList.add('hidden');
+            streamImg.src = this.client.withAuth(`/api/omnios/live/stream?sessionId=${encodeURIComponent(this.sessionId)}&t=${Date.now()}`);
+        }
     },
 
     startStatusPolling() {
         clearInterval(this.statusTimer);
+        if (this.h264Player) return; // Status pushed live over WebSocket
         this.statusTimer = setInterval(async () => {
             if (!this.active || !this.sessionId || !this.client) return;
             try {
@@ -1796,7 +1865,7 @@ OmniOS.HostFullScreenStage = {
                 this.lastStatus = status;
                 this.syncHudStatus(status);
             } catch (_) {}
-        }, 1500);
+        }, 1800);
     },
 
     buildHudControls(mode, initialUrl) {
@@ -1914,6 +1983,9 @@ OmniOS.HostFullScreenStage = {
 
     sendInput(payload) {
         if (!this.active || !this.sessionId || !this.client) return;
+        if (this.h264Player && this.h264Player.sendInput(payload)) {
+            return;
+        }
         fetch(this.client.withAuth('/api/omnios/live/input'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1941,6 +2013,10 @@ OmniOS.HostFullScreenStage = {
         clearTimeout(this.hudTimer);
         this.pollTimer = null;
         this.statusTimer = null;
+        if (this.h264Player) {
+            this.h264Player.stop();
+            this.h264Player = null;
+        }
 
         const stage = document.getElementById('omnios-host-fullscreen-stage');
         const streamImg = document.getElementById('hfs-stream-img');
@@ -2002,9 +2078,17 @@ OmniOS.AppRenderers = {
                     <button class="btn-secondary" id="pdf-zoom-label-${winId}" style="padding:5px 8px; font-size:11px; min-width:46px;" title="Reset Zoom">100%</button>
                     <button class="btn-secondary" id="pdf-zoom-in-${winId}" style="padding:5px 9px; font-size:12px;">+</button>
                     <button class="btn-secondary" id="pdf-rotate-${winId}" style="padding:5px 9px; font-size:12px;" title="Rotate 90°">⟳</button>
+                    <button class="btn-secondary" id="pdf-search-toggle-${winId}" style="padding:5px 9px; font-size:12px;" title="Search Text in PDF (Ctrl+F)">🔍 Find</button>
                     <button class="btn-secondary" id="pdf-theme-${winId}" style="padding:5px 9px; font-size:12px;" title="Reading Theme">☀ Day</button>
                     <button class="btn-secondary" id="pdf-laser-${winId}" style="padding:5px 10px; font-size:12px;" title="Toggle Laser Pointer">🔴</button>
                     <button class="btn-secondary" id="pdf-host-fullscreen-${winId}" style="padding:5px 10px; font-size:12px; background:rgba(56,189,248,0.2); border-color:rgba(56,189,248,0.45); color:#e0f2fe;" title="Host Full-Screen PDF">⛶ Full</button>
+                </div>
+                <div class="office-find-bar hidden" id="pdf-find-bar-${winId}">
+                    <input type="text" id="pdf-find-input-${winId}" placeholder="Search text across PDF pages..." style="width:220px;" />
+                    <button class="office-tb-btn" id="pdf-find-next-${winId}">Find Next</button>
+                    <span id="pdf-find-status-${winId}" style="font-size:11px; color:#38bdf8;"></span>
+                    <div style="flex:1;"></div>
+                    <button class="office-tb-btn" id="pdf-find-close-${winId}">✕</button>
                 </div>
                 <div class="pdf-curl-workspace">
                     <div class="pdf-curl-thumbs" id="pdf-thumbs-${winId}"></div>
@@ -2204,6 +2288,57 @@ OmniOS.AppRenderers = {
             laserDot.style.left = `${e.clientX - rect.left}px`;
             laserDot.style.top = `${e.clientY - rect.top}px`;
         });
+        // PDF Text Search (PdfBox-backed per-page text index)
+        const findBar = container.querySelector(`#pdf-find-bar-${winId}`);
+        const findInput = container.querySelector(`#pdf-find-input-${winId}`);
+        const findStatus = container.querySelector(`#pdf-find-status-${winId}`);
+        let pdfPagesText = null;
+        let lastSearchHitIdx = -1;
+
+        const runPdfTextSearch = async () => {
+            const q = (findInput?.value || '').trim().toLowerCase();
+            if (!q) return;
+            if (!pdfPagesText) {
+                if (findStatus) findStatus.textContent = 'Indexing PDF text...';
+                try {
+                    const res = await fetch(client.withAuth(`/api/files/pdf/text?path=${encodeURIComponent(filePath)}`));
+                    const data = await res.json();
+                    pdfPagesText = Array.isArray(data.pages) ? data.pages : [];
+                } catch (_) {
+                    pdfPagesText = [];
+                }
+            }
+            const matches = [];
+            (pdfPagesText || []).forEach((p, idx) => {
+                if (String(p.text || '').toLowerCase().includes(q)) {
+                    matches.push(idx);
+                }
+            });
+            if (matches.length === 0) {
+                if (findStatus) findStatus.textContent = 'No matches found';
+                return;
+            }
+            lastSearchHitIdx = (lastSearchHitIdx + 1) % matches.length;
+            const targetPage = matches[lastSearchHitIdx];
+            if (findStatus) findStatus.textContent = `Match ${lastSearchHitIdx + 1}/${matches.length} (Page ${targetPage + 1})`;
+            if (targetPage !== currentPage) {
+                turnToPage(targetPage, targetPage > currentPage ? 'next' : 'prev');
+            }
+        };
+
+        container.querySelector(`#pdf-search-toggle-${winId}`)?.addEventListener('click', () => {
+            findBar?.classList.toggle('hidden');
+            if (!findBar?.classList.contains('hidden')) findInput?.focus();
+        });
+        container.querySelector(`#pdf-find-close-${winId}`)?.addEventListener('click', () => findBar?.classList.add('hidden'));
+        container.querySelector(`#pdf-find-next-${winId}`)?.addEventListener('click', runPdfTextSearch);
+        findInput?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                runPdfTextSearch();
+            }
+        });
+
         container.querySelector(`#pdf-host-fullscreen-${winId}`)?.addEventListener('click', () => {
             OmniOS.HostFullScreenStage?.open(client, {
                 mode: 'pdf',
@@ -2215,9 +2350,13 @@ OmniOS.AppRenderers = {
     },
 
     // ------------------------------------------------------------------------
-    // B. OFFICE & SLIDES PRESENTATION VIEWER (DOCX, PPTX, XLSX)
+    // B. OFFICE & SLIDES PRESENTATION & EDITING SUITE (DOCX, PPTX, XLSX, CSV, MD, TXT)
     // ------------------------------------------------------------------------
     async renderOfficeViewer(client, winId, container, appData) {
+        if (OmniOS.OfficeSuite && typeof OmniOS.OfficeSuite.renderOfficeWindow === 'function') {
+            await OmniOS.OfficeSuite.renderOfficeWindow(client, winId, container, appData);
+            return;
+        }
         const filePath = appData?.filePath || '';
         const fileName = appData?.fileName || '';
 
@@ -2497,9 +2636,15 @@ OmniOS.AppRenderers = {
         let nextTabId = 1;
         const liveSessionId = `br-${winId}`;
         let liveSessionActive = false;
+        let desktopMode = true;
+        let liveWs = null;
         let framePollTimer = null;
         let statusPollTimer = null;
         let isSurfacePointerDown = false;
+        let resizeObserver = null;
+        let lastFrameBitmap = null;
+        let renderRafId = null;
+        let lastCanvasRect = { x: 0, y: 0, w: 1, h: 1 };
 
         const createTabState = (url = 'about:home') => ({
             id: `tab-${winId}-${nextTabId++}`,
@@ -2517,11 +2662,17 @@ OmniOS.AppRenderers = {
         const quickSites = [
             { title: 'Photopea', icon: '🎨', url: 'https://www.photopea.com', featured: true },
             { title: 'Google', icon: 'G', url: 'https://www.google.com', featured: false },
-            { title: 'DuckDuckGo', icon: '🦆', url: 'https://duckduckgo.com', featured: false },
-            { title: 'Wikipedia', icon: 'W', url: 'https://en.wikipedia.org', featured: false },
             { title: 'YouTube', icon: '▶', url: 'https://www.youtube.com', featured: false },
+            { title: 'Wikipedia', icon: 'W', url: 'https://en.wikipedia.org', featured: false },
+            { title: 'DuckDuckGo', icon: '🦆', url: 'https://duckduckgo.com', featured: false },
             { title: 'GitHub', icon: '⌘', url: 'https://github.com', featured: false }
         ];
+
+        // Merge window header chrome seamlessly with dark browser tab strip
+        const parentWinEl = container.closest?.('.os-window');
+        if (parentWinEl) {
+            parentWinEl.classList.add('win-unified-browser');
+        }
 
         container.innerHTML = `
             <div class="omni-browser-root">
@@ -2538,18 +2689,21 @@ OmniOS.AppRenderers = {
                             id="br-url-${winId}"
                             class="omni-browser-url-input"
                             value="${initialUrl === 'about:home' ? '' : client.escapeHtml(initialUrl)}"
-                            placeholder="Search web or enter URL (Ctrl+L)..."
+                            placeholder="Search or enter URL..."
                             autocomplete="off"
                             spellcheck="false"
                         />
                         <button type="submit" class="os-btn primary small" style="border-radius:999px; padding:3px 10px;">Go</button>
                         <div class="br-suggest-dropdown hidden" id="br-suggest-${winId}"></div>
                     </form>
-                    <button class="omni-browser-nav-btn" id="br-open-host-${winId}" title="Open current page in Android Host Default Browser" style="width:auto; padding:0 10px; font-size:11.5px; font-weight:700; background:rgba(16,185,129,0.18); border-color:rgba(16,185,129,0.45); color:#a7f3d0;">
-                        Host Browser ↗
+                    <button class="omni-browser-nav-btn" id="br-ua-toggle-${winId}" title="Switch Desktop / Mobile Site" style="width:auto; padding:0 9px; font-size:11.5px; font-weight:700;">
+                        🖥
                     </button>
-                    <button class="omni-browser-nav-btn" id="br-host-full-${winId}" title="Full-Screen on Android Host (F11)" style="width:auto; padding:0 10px; font-size:11.5px; font-weight:700; background:rgba(56,189,248,0.2); border-color:rgba(56,189,248,0.48); color:#e0f2fe;">
-                        ⛶ Full
+                    <button class="omni-browser-nav-btn" id="br-open-host-${winId}" title="Open in Android Default Browser" style="width:auto; padding:0 9px; font-size:11.5px; font-weight:700; background:rgba(16,185,129,0.18); border-color:rgba(16,185,129,0.45); color:#a7f3d0;">
+                        ↗
+                    </button>
+                    <button class="omni-browser-nav-btn" id="br-host-full-${winId}" title="Full-Screen on Android Host (F11)" style="width:auto; padding:0 9px; font-size:11.5px; font-weight:700; background:rgba(56,189,248,0.2); border-color:rgba(56,189,248,0.48); color:#e0f2fe;">
+                        ⛶
                     </button>
                 </div>
                 <div class="omni-browser-progress-track">
@@ -2571,7 +2725,7 @@ OmniOS.AppRenderers = {
                                 type="text"
                                 id="br-home-search-input-${winId}"
                                 class="br-home-search-input"
-                                placeholder="Search keywords or paste a website address..."
+                                placeholder="Search or paste a website address..."
                                 autocomplete="off"
                                 spellcheck="false"
                             />
@@ -2588,12 +2742,13 @@ OmniOS.AppRenderers = {
                         </div>
                     </div>
                     <div class="omni-browser-live-surface hidden" id="br-live-surface-${winId}">
-                        <img class="omni-browser-live-img" id="br-live-img-${winId}" alt="Live Web Stream" draggable="false" />
+                        <canvas class="omni-browser-live-canvas" id="br-live-canvas-${winId}"></canvas>
+                        <img class="omni-browser-live-img hidden" id="br-live-img-${winId}" alt="Live Web Stream" draggable="false" />
                     </div>
                 </div>
                 <div class="omni-browser-statusbar">
                     <span id="br-status-${winId}" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Start Page</span>
-                    <span id="br-meta-${winId}" style="flex-shrink:0;">Host Live Engine</span>
+                    <span id="br-meta-${winId}" style="flex-shrink:0;">GPU Desktop Engine</span>
                 </div>
             </div>
         `;
@@ -2602,6 +2757,7 @@ OmniOS.AppRenderers = {
         const urlInput = container.querySelector(`#br-url-${winId}`);
         const homeView = container.querySelector(`#br-home-view-${winId}`);
         const liveSurface = container.querySelector(`#br-live-surface-${winId}`);
+        const liveCanvas = container.querySelector(`#br-live-canvas-${winId}`);
         const liveImg = container.querySelector(`#br-live-img-${winId}`);
         const statusEl = container.querySelector(`#br-status-${winId}`);
         const metaEl = container.querySelector(`#br-meta-${winId}`);
@@ -2609,7 +2765,53 @@ OmniOS.AppRenderers = {
         const progressBar = container.querySelector(`#br-progress-${winId}`);
         const backBtn = container.querySelector(`#br-back-${winId}`);
         const fwdBtn = container.querySelector(`#br-fwd-${winId}`);
+        const uaToggleBtn = container.querySelector(`#br-ua-toggle-${winId}`);
         const homeSearchInput = container.querySelector(`#br-home-search-input-${winId}`);
+
+        // Compute exact 1:1 proportional dimensions matching stage aspect ratio (zero stretch)
+        const computeProportionalViewport = (rect) => {
+            const rawW = Math.max(360, Math.round(rect?.width || 1024));
+            const rawH = Math.max(260, Math.round(rect?.height || 640));
+            const maxW = 1600;
+            const maxH = 960;
+            const scale = Math.min(1, maxW / rawW, maxH / rawH);
+            const w = Math.max(360, Math.round(rawW * scale) & ~1);
+            const h = Math.max(260, Math.round(rawH * scale) & ~1);
+            return { width: w, height: h };
+        };
+
+        const drawFrameToCanvas = (bitmap) => {
+            if (!liveCanvas || !bitmap) return;
+            const rect = liveCanvas.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const cw = Math.max(1, Math.round(rect.width * dpr));
+            const ch = Math.max(1, Math.round(rect.height * dpr));
+            if (liveCanvas.width !== cw || liveCanvas.height !== ch) {
+                liveCanvas.width = cw;
+                liveCanvas.height = ch;
+            }
+            const ctx = liveCanvas.getContext('2d', { alpha: false });
+            if (!ctx) return;
+            ctx.fillStyle = '#0b1120';
+            ctx.fillRect(0, 0, cw, ch);
+
+            // Preserve exact frame aspect ratio (object-fit: contain) so text/UI never squashes
+            const scale = Math.min(cw / bitmap.width, ch / bitmap.height);
+            const dw = Math.round(bitmap.width * scale);
+            const dh = Math.round(bitmap.height * scale);
+            const dx = Math.round((cw - dw) / 2);
+            const dy = Math.round((ch - dh) / 2);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(bitmap, dx, dy, dw, dh);
+
+            lastCanvasRect = {
+                x: dx / dpr,
+                y: dy / dpr,
+                w: Math.max(1, dw / dpr),
+                h: Math.max(1, dh / dpr)
+            };
+        };
 
         const syncParentDataset = (tab) => {
             const winEl = container.closest?.('.os-window');
@@ -2619,27 +2821,116 @@ OmniOS.AppRenderers = {
             }
         };
 
+        let h264Player = null;
+
         const sendLiveInput = (payload) => {
             if (!liveSessionActive) return;
+            if (h264Player && h264Player.sendInput(payload)) {
+                return;
+            }
+            if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+                try {
+                    liveWs.send(JSON.stringify({ kind: 'input', ...payload }));
+                    return;
+                } catch (_) {}
+            }
             fetch(client.withAuth('/api/omnios/live/input'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ sessionId: liveSessionId, ...payload })
             }).catch(() => {});
         };
+
+        const sendLiveAction = (action, extra = {}) => {
+            if (!liveSessionActive) return;
+            if (h264Player && h264Player.sendAction(action, extra)) {
+                return;
+            }
+            if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+                try {
+                    liveWs.send(JSON.stringify({ kind: 'action', action, ...extra }));
+                    return;
+                } catch (_) {}
+            }
+            fetch(client.withAuth('/api/omnios/live/action'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sessionId: liveSessionId, action, ...extra })
+            }).catch(() => {});
+        };
+
         if (liveSurface) {
             liveSurface.__omniLiveSendInput = sendLiveInput;
+            liveSurface.__omniBrowserApi = {
+                back: () => backBtn?.click(),
+                forward: () => fwdBtn?.click(),
+                reload: () => container.querySelector(`#br-reload-${winId}`)?.click(),
+                home: () => navigateTo('about:home', true),
+                toggleUa: () => uaToggleBtn?.click(),
+                openFullScreen: () => container.querySelector(`#br-host-full-${winId}`)?.click(),
+                getUrl: () => getActiveTab()?.url || 'about:home'
+            };
         }
 
-        const stopLivePolling = () => {
+        const applyLiveStatusUpdate = (st) => {
+            if (!st || !liveSessionActive) return;
+            const tab = getActiveTab();
+            if (!tab || tab.url === 'about:home') return;
+            if (st.url) {
+                tab.url = st.url;
+                if (tab.history[tab.historyIdx] !== st.url) tab.history[tab.historyIdx] = st.url;
+            }
+            if (st.title) tab.title = String(st.title).slice(0, 42);
+            tab.loading = Boolean(st.isLoading);
+            desktopMode = st.desktopMode !== false;
+            if (uaToggleBtn) uaToggleBtn.textContent = desktopMode ? '🖥' : '📱';
+            if (progressBar) {
+                const pct = st.isLoading ? Math.max(18, Number(st.progress || 35)) : 0;
+                progressBar.classList.toggle('loading', Boolean(st.isLoading));
+                progressBar.style.width = `${pct}%`;
+            }
+            if (statusEl) {
+                const codecTag = st.codec ? ` [${String(st.codec).toUpperCase()}]` : '';
+                statusEl.textContent = st.isLoading ? `Loading ${st.url || tab.url}...` : `${st.url || tab.url}${codecTag}`;
+            }
+            syncParentDataset(tab);
+            updateChromeState(st.hardwareAccelerated);
+        };
+
+        const stopLiveConnections = () => {
             clearInterval(framePollTimer);
             clearInterval(statusPollTimer);
             framePollTimer = null;
             statusPollTimer = null;
+            if (h264Player) {
+                h264Player.stop();
+                h264Player = null;
+            }
+            if (renderRafId) {
+                cancelAnimationFrame(renderRafId);
+                renderRafId = null;
+            }
+            if (liveWs) {
+                try { liveWs.close(); } catch (_) {}
+                liveWs = null;
+            }
+            if (lastFrameBitmap) {
+                try { lastFrameBitmap.close(); } catch (_) {}
+                lastFrameBitmap = null;
+            }
         };
 
+        let resizeCommitHandler = null;
         const closeLiveSession = () => {
-            stopLivePolling();
+            stopLiveConnections();
+            if (resizeCommitHandler) {
+                window.removeEventListener('omnios:window-resize-commit', resizeCommitHandler);
+                resizeCommitHandler = null;
+            }
+            if (resizeObserver) {
+                try { resizeObserver.disconnect(); } catch (_) {}
+                resizeObserver = null;
+            }
             if (!liveSessionActive) return;
             liveSessionActive = false;
             if (liveImg) liveImg.removeAttribute('src');
@@ -2650,68 +2941,41 @@ OmniOS.AppRenderers = {
             }).catch(() => {});
         };
 
-        const startLiveStream = () => {
-            if (!liveImg || !liveSessionActive) return;
-            clearInterval(framePollTimer);
-            framePollTimer = null;
-
-            let fallbackActive = false;
-            const startFallback = () => {
-                if (fallbackActive || !liveSessionActive) return;
-                fallbackActive = true;
-                let inFlight = false;
-                framePollTimer = setInterval(() => {
-                    if (!document.body.contains(container)) {
-                        closeLiveSession();
-                        return;
-                    }
-                    if (!liveSessionActive || inFlight) return;
-                    inFlight = true;
-                    const loader = new Image();
-                    loader.onload = () => {
-                        if (liveSessionActive && liveImg) liveImg.src = loader.src;
-                        inFlight = false;
-                    };
-                    loader.onerror = () => { inFlight = false; };
-                    loader.src = client.withAuth(`/api/omnios/live/frame?sessionId=${encodeURIComponent(liveSessionId)}&t=${Date.now()}`);
-                }, 90);
+        if (parentWinEl) {
+            parentWinEl.__omniCleanup = closeLiveSession;
+            parentWinEl.__omniOnVisibilityChange = (visible) => {
+                if (h264Player) h264Player.setVisible(visible);
             };
+        }
 
-            liveImg.onerror = () => startFallback();
-            liveImg.src = client.withAuth(`/api/omnios/live/stream?sessionId=${encodeURIComponent(liveSessionId)}&t=${Date.now()}`);
+        const startLiveStream = () => {
+            if (!liveSessionActive) return;
+            stopLiveConnections();
 
-            clearInterval(statusPollTimer);
-            statusPollTimer = setInterval(async () => {
-                if (!document.body.contains(container)) {
-                    closeLiveSession();
-                    return;
-                }
-                if (!liveSessionActive) return;
-                try {
-                    const res = await fetch(client.withAuth(`/api/omnios/live/status?sessionId=${encodeURIComponent(liveSessionId)}`));
-                    if (!res.ok) return;
-                    const st = await res.json();
-                    const tab = getActiveTab();
-                    if (!tab || tab.url === 'about:home') return;
-                    if (st.url) {
-                        tab.url = st.url;
-                        if (tab.history[tab.historyIdx] !== st.url) tab.history[tab.historyIdx] = st.url;
-                    }
-                    if (st.title) tab.title = String(st.title).slice(0, 42);
-                    tab.loading = Boolean(st.isLoading);
-                    if (progressBar) {
-                        const pct = st.isLoading ? Math.max(18, Number(st.progress || 35)) : 0;
-                        progressBar.classList.toggle('loading', Boolean(st.isLoading));
-                        progressBar.style.width = `${pct}%`;
-                    }
-                    if (statusEl) statusEl.textContent = st.isLoading ? `Loading ${st.url || tab.url}...` : (st.url || tab.url);
-                    syncParentDataset(tab);
-                    updateChromeState();
-                } catch (_) {}
-            }, 1400);
+            if (OmniOS.H264StreamPlayer && liveCanvas) {
+                liveCanvas.classList.remove('hidden');
+                liveImg?.classList.add('hidden');
+                h264Player = new OmniOS.H264StreamPlayer({
+                    client,
+                    sessionId: liveSessionId,
+                    canvas: liveCanvas,
+                    fallbackImg: liveImg,
+                    bgColor: '#0b1120',
+                    onCanvasRectChange: (r) => { lastCanvasRect = r; },
+                    onStatus: (st) => applyLiveStatusUpdate(st)
+                });
+                h264Player.start();
+                return;
+            }
+
+            if (liveImg) {
+                liveCanvas?.classList.add('hidden');
+                liveImg.classList.remove('hidden');
+                liveImg.src = client.withAuth(`/api/omnios/live/stream?sessionId=${encodeURIComponent(liveSessionId)}&t=${Date.now()}`);
+            }
         };
 
-        const updateChromeState = () => {
+        const updateChromeState = (hwAccel = true) => {
             const tab = getActiveTab();
             if (!tab) return;
             const isHome = tab.url === 'about:home';
@@ -2721,11 +2985,11 @@ OmniOS.AppRenderers = {
             if (backBtn) backBtn.disabled = tab.historyIdx <= 0 && !liveSessionActive;
             if (fwdBtn) fwdBtn.disabled = tab.historyIdx >= tab.history.length - 1;
             if (secBadge) {
-                secBadge.textContent = isHome ? 'HOME' : (tab.url.startsWith('https://') ? 'HOST LIVE' : 'HTTP');
+                secBadge.textContent = isHome ? 'HOME' : (hwAccel ? 'GPU LIVE' : 'LIVE');
             }
             if (metaEl) {
                 const idx = tabs.findIndex(t => t.id === tab.id) + 1;
-                metaEl.textContent = `Tab ${idx}/${tabs.length} · ${isHome ? 'Ready' : 'Android Host'}`;
+                metaEl.textContent = `Tab ${idx}/${tabs.length} · ${isHome ? 'Ready' : (desktopMode ? 'Desktop 1:1' : 'Mobile')}`;
             }
             syncParentDataset(tab);
             renderTabsBar();
@@ -2804,13 +3068,12 @@ OmniOS.AppRenderers = {
             tab.loading = true;
             homeView?.classList.add('hidden');
             liveSurface?.classList.remove('hidden');
-            if (statusEl) statusEl.textContent = `Connecting Android Host to ${resolved}...`;
+            if (statusEl) statusEl.textContent = `Loading ${resolved}...`;
             if (progressBar) { progressBar.classList.add('loading'); progressBar.style.width = '30%'; }
             updateChromeState();
 
             const stageRect = liveSurface?.getBoundingClientRect();
-            const width = Math.min(1600, Math.max(960, Math.round((stageRect?.width || 1024) * 1.15)));
-            const height = Math.min(1000, Math.max(600, Math.round((stageRect?.height || 640) * 1.15)));
+            const { width, height } = computeProportionalViewport(stageRect);
 
             try {
                 if (!liveSessionActive) {
@@ -2822,7 +3085,8 @@ OmniOS.AppRenderers = {
                             mode: 'web',
                             url: resolved,
                             width,
-                            height
+                            height,
+                            preferCodec: (typeof window.VideoDecoder === 'function') ? 'h264' : 'jpeg'
                         })
                     });
                     if (res.ok) {
@@ -2841,15 +3105,27 @@ OmniOS.AppRenderers = {
             }
         };
 
-        // Direct mouse/touch/wheel interaction on in-window Live WebView Surface
+        // Exact coordinate mapping accounting for object-fit: contain letterbox rect (shared by physical pointer & Host Touchpad)
         if (liveSurface) {
-            const normCoords = (e) => {
+            const normCoordsFromClient = (clientX, clientY) => {
                 const rect = liveSurface.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return { nx: 0.5, ny: 0.5 };
+                const lx = clientX - rect.left;
+                const ly = clientY - rect.top;
+                const usingCanvas = liveCanvas && !liveCanvas.classList.contains('hidden') && lastCanvasRect.w > 10;
+                if (usingCanvas) {
+                    return {
+                        nx: Math.max(0, Math.min(1, (lx - lastCanvasRect.x) / Math.max(1, lastCanvasRect.w))),
+                        ny: Math.max(0, Math.min(1, (ly - lastCanvasRect.y) / Math.max(1, lastCanvasRect.h)))
+                    };
+                }
                 return {
-                    nx: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
-                    ny: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
+                    nx: Math.max(0, Math.min(1, lx / Math.max(1, rect.width))),
+                    ny: Math.max(0, Math.min(1, ly / Math.max(1, rect.height)))
                 };
             };
+            liveSurface.__omniNormCoords = normCoordsFromClient;
+            const normCoords = (e) => normCoordsFromClient(e.clientX, e.clientY);
             liveSurface.addEventListener('pointerdown', (e) => {
                 if (e.button !== 0) return;
                 if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
@@ -2883,7 +3159,7 @@ OmniOS.AppRenderers = {
             }, { passive: false });
         }
 
-        // Live Search Autocomplete Suggestions & Dynamic Host WebView Resizing
+        // Live Search Autocomplete Suggestions & Debounced Host VirtualDisplay Resizing
         const topSuggestBox = container.querySelector(`#br-suggest-${winId}`);
         const homeSuggestBox = container.querySelector(`#br-home-suggest-${winId}`);
         let suggestTimer = null;
@@ -2944,31 +3220,53 @@ OmniOS.AppRenderers = {
         bindAutocomplete(urlInput, topSuggestBox);
         bindAutocomplete(homeSearchInput, homeSuggestBox);
 
-        // ResizeObserver on stage/liveSurface so resizing the browser window dynamically resizes the Android Host WebView viewport
+        // Smooth scale locally while dragging; send ONE crisp proportional resize to Host VirtualDisplay on settle
         const stageEl = container.querySelector(`#br-stage-${winId}`);
         if (stageEl && typeof ResizeObserver === 'function') {
             let resizeTimer = null;
             let lastSentW = 0;
             let lastSentH = 0;
-            const ro = new ResizeObserver((entries) => {
+
+            const commitHostResize = () => {
                 if (!liveSessionActive) return;
-                const entry = entries[0];
-                if (!entry) return;
-                const w = Math.min(1920, Math.max(640, Math.round(entry.contentRect.width * 1.15)));
-                const h = Math.min(1080, Math.max(360, Math.round(entry.contentRect.height * 1.15)));
-                if (Math.abs(w - lastSentW) < 16 && Math.abs(h - lastSentH) < 16) return;
+                const rect = stageEl.getBoundingClientRect();
+                const { width, height } = computeProportionalViewport(rect);
+                if (Math.abs(width - lastSentW) < 8 && Math.abs(height - lastSentH) < 8) return;
+                lastSentW = width;
+                lastSentH = height;
+                sendLiveAction('resize', { width, height });
+            };
+
+            resizeObserver = new ResizeObserver(() => {
+                if (h264Player) {
+                    h264Player.drawCurrentFrame();
+                } else if (lastFrameBitmap) {
+                    drawFrameToCanvas(lastFrameBitmap);
+                }
+                if (!liveSessionActive) return;
+                clearTimeout(resizeTimer);
+                // Defer VirtualDisplay reallocation while actively dragging window border
+                const delay = document.body.classList.contains('omnios-window-dragging') ? 260 : 140;
+                resizeTimer = setTimeout(() => {
+                    if (document.body.classList.contains('omnios-window-dragging')) {
+                        resizeTimer = setTimeout(commitHostResize, 180);
+                    } else {
+                        commitHostResize();
+                    }
+                }, delay);
+            });
+            resizeObserver.observe(stageEl);
+
+            resizeCommitHandler = (ev) => {
+                if (ev?.detail?.winId && ev.detail.winId !== winId) return;
                 clearTimeout(resizeTimer);
                 resizeTimer = setTimeout(() => {
-                    lastSentW = w;
-                    lastSentH = h;
-                    fetch(client.withAuth('/api/omnios/live/action'), {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ sessionId: liveSessionId, action: 'resize', width: w, height: h })
-                    }).catch(() => {});
-                }, 120);
-            });
-            ro.observe(stageEl);
+                    if (h264Player) h264Player.drawCurrentFrame();
+                    else if (lastFrameBitmap) drawFrameToCanvas(lastFrameBitmap);
+                    commitHostResize();
+                }, 40);
+            };
+            window.addEventListener('omnios:window-resize-commit', resizeCommitHandler);
         }
 
         // Toolbar & Homepage Event Bindings
@@ -2989,6 +3287,12 @@ OmniOS.AppRenderers = {
                 homeSearchInput.value = '';
             }
         });
+        uaToggleBtn?.addEventListener('click', () => {
+            desktopMode = !desktopMode;
+            uaToggleBtn.textContent = desktopMode ? '🖥' : '📱';
+            sendLiveAction('toggle_ua');
+            updateChromeState();
+        });
         container.querySelector(`#br-open-host-${winId}`)?.addEventListener('click', async () => {
             const tab = getActiveTab();
             const rawTarget = (urlInput?.value?.trim()) || (tab && tab.url !== 'about:home' ? tab.url : 'https://www.google.com');
@@ -3001,7 +3305,7 @@ OmniOS.AppRenderers = {
                 });
                 const data = await res.json();
                 if (data.success) {
-                    client.showNotificationToast?.({ title: 'Host Default Browser', body: `Opened ${targetUrl} on Android Host` });
+                    client.showNotificationToast?.({ title: 'Host Browser', body: `Opened ${targetUrl}` });
                 }
             } catch (_) {}
         });
@@ -3026,11 +3330,7 @@ OmniOS.AppRenderers = {
                 tab.historyIdx--;
                 navigateTo(tab.history[tab.historyIdx], false);
             } else if (liveSessionActive) {
-                fetch(client.withAuth('/api/omnios/live/action'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sessionId: liveSessionId, action: 'back' })
-                }).catch(() => {});
+                sendLiveAction('back');
             }
         });
         fwdBtn?.addEventListener('click', () => {
@@ -3039,22 +3339,14 @@ OmniOS.AppRenderers = {
                 tab.historyIdx++;
                 navigateTo(tab.history[tab.historyIdx], false);
             } else if (liveSessionActive) {
-                fetch(client.withAuth('/api/omnios/live/action'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sessionId: liveSessionId, action: 'forward' })
-                }).catch(() => {});
+                sendLiveAction('forward');
             }
         });
         container.querySelector(`#br-reload-${winId}`)?.addEventListener('click', () => {
             const tab = getActiveTab();
             if (!tab || tab.url === 'about:home') return;
             if (liveSessionActive) {
-                fetch(client.withAuth('/api/omnios/live/action'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ sessionId: liveSessionId, action: 'reload' })
-                }).catch(() => {});
+                sendLiveAction('reload');
             } else {
                 navigateTo(tab.url, false);
             }
@@ -3202,13 +3494,28 @@ OmniOS.DesktopExtras = {
         nightOverlay.style.cssText = 'position:fixed; inset:0; pointer-events:none; z-index:99990; background:rgba(255,145,40,0.16); mix-blend-mode:multiply; display:none; transition:opacity 0.3s;';
         document.body.appendChild(nightOverlay);
 
-        // Right-click on desktop wallpaper, dock items, or file items opens context-aware menus
+        // Right-click routing: Dock -> Browser -> Window Titlebar -> File Item -> Empty Desktop
         document.addEventListener('contextmenu', (e) => {
             const dockItem = e.target.closest?.('.dock-item');
             if (dockItem) {
                 e.preventDefault();
                 this.showDockJumpList(dockItem.getAttribute('data-app-id'), e.clientX, e.clientY);
                 return;
+            }
+            const browserSurface = e.target.closest?.('.omni-browser-live-surface');
+            if (browserSurface) {
+                e.preventDefault();
+                this.showBrowserContextMenu(browserSurface, e.clientX, e.clientY);
+                return;
+            }
+            const winHeader = e.target.closest?.('.win-header');
+            if (winHeader) {
+                const winId = winHeader.closest('.os-window')?.getAttribute('data-win-id');
+                if (winId) {
+                    e.preventDefault();
+                    this.showWindowHeaderContextMenu(winId, e.clientX, e.clientY);
+                    return;
+                }
             }
             const fileItem = e.target.closest?.('.file-item, .fm-item, .hp-item, .desktop-icon');
             if (fileItem) {
@@ -3290,37 +3597,94 @@ OmniOS.DesktopExtras = {
     },
 
     tileOpenWindowsSideBySide() {
+        window.omniClient?.applyAutoTileLayout?.();
+    },
+
+    showBrowserContextMenu(surfaceEl, x, y) {
+        const menu = document.getElementById('omnios-context-menu');
         const client = window.omniClient;
-        if (!client) return;
-        const openWins = (client.state.windows || []).filter(w => !w.minimized);
-        if (openWins.length === 0) return;
-        const theme = client.adminConfig.theme || 'dex';
-        const topReserved = (theme === 'macos' || theme === 'linux') ? 28 : 0;
-        const bottomReserved = theme === 'macos' ? 70 : 52;
-        const availW = window.innerWidth;
-        const availH = Math.max(240, window.innerHeight - topReserved - bottomReserved);
+        const api = surfaceEl?.__omniBrowserApi;
+        if (!menu || !client || !api) return;
 
-        if (openWins.length === 1) {
-            client.sendWindowAction({
-                action: 'move',
-                winId: openWins[0].id,
-                x: 0,
-                y: topReserved,
-                width: availW,
-                height: availH
+        const isDesktopUa = api.isDesktopMode ? api.isDesktopMode() : true;
+        menu.innerHTML = `
+            <div style="padding:6px 11px 4px;font-size:11px;font-weight:700;opacity:0.6;text-transform:uppercase;">Browser</div>
+            <div class="ctx-item" data-br-act="back">← Back</div>
+            <div class="ctx-item" data-br-act="forward">→ Forward</div>
+            <div class="ctx-item" data-br-act="reload">↻ Reload Page</div>
+            <div class="ctx-divider"></div>
+            <div class="ctx-item" data-br-act="copy-url">📋 Copy Page URL</div>
+            <div class="ctx-item" data-br-act="toggle-ua">${isDesktopUa ? '📱 Switch to Mobile Site' : '🖥️ Switch to Desktop Site'}</div>
+            <div class="ctx-item" data-br-act="fullscreen">⛶ Host Full-Screen</div>
+            <div class="ctx-item" data-br-act="home">🏠 Home</div>
+        `;
+
+        menu.classList.remove('hidden');
+        const menuW = 224;
+        const menuH = 268;
+        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menuH - 12))}px`;
+
+        menu.querySelectorAll('.ctx-item').forEach(item => {
+            item.addEventListener('click', () => {
+                const act = item.getAttribute('data-br-act');
+                this.hideContextMenu();
+                if (act === 'back') api.back?.();
+                else if (act === 'forward') api.forward?.();
+                else if (act === 'reload') api.reload?.();
+                else if (act === 'home') api.home?.();
+                else if (act === 'toggle-ua') api.toggleUa?.();
+                else if (act === 'fullscreen') api.openFullScreen?.();
+                else if (act === 'copy-url') {
+                    const url = api.getUrl?.() || '';
+                    if (url) {
+                        navigator.clipboard?.writeText(url).catch(() => {});
+                        client.showNotificationToast?.({ title: 'URL Copied', body: url });
+                    }
+                }
             });
-            return;
-        }
+        });
+    },
 
-        const halfW = Math.round(availW / 2);
-        openWins.slice(0, 2).forEach((w, idx) => {
-            client.sendWindowAction({
-                action: 'move',
-                winId: w.id,
-                x: idx === 0 ? 0 : halfW,
-                y: topReserved,
-                width: idx === 0 ? halfW : (availW - halfW),
-                height: availH
+    showWindowHeaderContextMenu(winId, x, y) {
+        const menu = document.getElementById('omnios-context-menu');
+        const client = window.omniClient;
+        const win = client?.serverState?.windows?.[winId];
+        if (!menu || !client || !win) return;
+
+        menu.innerHTML = `
+            <div style="padding:6px 11px 4px;font-size:11px;font-weight:700;opacity:0.6;text-transform:uppercase;">${client.escapeHtml(win.title || 'Window')}</div>
+            <div class="ctx-item" data-wh-act="snap-left">◧ Snap Left Half</div>
+            <div class="ctx-item" data-wh-act="snap-right">◨ Snap Right Half</div>
+            <div class="ctx-item" data-wh-act="maximize">${win.isMaximized ? '❐ Restore Size' : '⛶ Maximize'}</div>
+            <div class="ctx-item" data-wh-act="minimize">➖ Minimize</div>
+            <div class="ctx-divider"></div>
+            <div class="ctx-item" data-wh-act="ws-1">Move to Desktop 1</div>
+            <div class="ctx-item" data-wh-act="ws-2">Move to Desktop 2</div>
+            <div class="ctx-item" data-wh-act="ws-3">Move to Desktop 3</div>
+            ${win.closable !== false ? '<div class="ctx-divider"></div><div class="ctx-item" data-wh-act="close" style="color:#f87171;">✕ Close Window</div>' : ''}
+        `;
+
+        menu.classList.remove('hidden');
+        const menuW = 216;
+        const menuH = 296;
+        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menuH - 12))}px`;
+
+        menu.querySelectorAll('.ctx-item').forEach(item => {
+            item.addEventListener('click', () => {
+                const act = item.getAttribute('data-wh-act');
+                this.hideContextMenu();
+                if (act === 'snap-left') client.snapWindowToZone?.(winId, 'left_half');
+                else if (act === 'snap-right') client.snapWindowToZone?.(winId, 'right_half');
+                else if (act === 'maximize') client.toggleWindowMaximizeLocal?.(winId);
+                else if (act === 'minimize') client.sendWindowAction({ action: 'minimize', winId });
+                else if (act === 'ws-1' || act === 'ws-2' || act === 'ws-3') {
+                    const wsNum = Number(act.split('-')[1]);
+                    OmniOS.Workspaces?.moveWindowToWorkspace?.(winId, wsNum);
+                } else if (act === 'close') {
+                    client.sendWindowAction({ action: 'close', winId });
+                }
             });
         });
     },
@@ -3416,28 +3780,26 @@ OmniOS.DesktopExtras = {
 
         const showIcons = Boolean(client.adminConfig.showDesktopIcons);
         const nightLight = Boolean(client.adminConfig.nightLightEnabled);
+        const layoutMode = client.desktopLayoutMode || 'float';
 
         menu.innerHTML = `
-            <div class="ctx-item" data-act="launcher">🚀 Open App Launcher</div>
-            <div class="ctx-item" data-act="host-connect">📡 Host Connect (Upload &amp; Clipboard)</div>
-            <div class="ctx-item" data-act="files">📁 Open Host File Manager</div>
-            <div class="ctx-item" data-act="browser">🌐 Open Cast Web Browser</div>
+            <div class="ctx-item" data-act="launcher">🚀 App Launcher</div>
+            <div class="ctx-item" data-act="host-connect">📡 Host Connect</div>
+            <div class="ctx-item" data-act="files">📁 File Manager</div>
+            <div class="ctx-item" data-act="browser">🌐 Web Browser</div>
             <div class="ctx-divider"></div>
-            <div class="ctx-item" data-act="mission">🗂️ Mission Control &amp; Workspaces</div>
-            <div class="ctx-item" data-act="tile">🪟 Tile Windows Side-by-Side</div>
-            <div class="ctx-item" data-act="toggle-icons">${showIcons ? '🙈 Hide Homepage Icons' : '🖥️ Show Homepage Icons'}</div>
-            <div class="ctx-item" data-act="toggle-night">${nightLight ? '☀️ Disable Eye Comfort Shield' : '🌙 Enable Eye Comfort Shield'}</div>
+            <div class="ctx-item" data-act="tile">🪟 Tile Open Windows</div>
+            <div class="ctx-item" data-act="layout-next">🧩 Layout: ${layoutMode === 'tile' ? 'Auto-Tile' : layoutMode === 'classic' ? 'Classic Bar' : 'Studio Float'}</div>
+            <div class="ctx-item" data-act="mission">🗂️ Workspaces</div>
             <div class="ctx-divider"></div>
-            <div class="ctx-item" data-act="theme-dex">✨ Theme: OmniOS Desktop</div>
-            <div class="ctx-item" data-act="theme-windows">🪟 Theme: Desktop 11</div>
-            <div class="ctx-item" data-act="theme-macos">🌊 Theme: FluidOS</div>
-            <div class="ctx-divider"></div>
-            <div class="ctx-item" data-act="settings">⚙️ OmniOS Desktop Settings</div>
+            <div class="ctx-item" data-act="toggle-icons">${showIcons ? '🙈 Hide Icons' : '🖥️ Show Icons'}</div>
+            <div class="ctx-item" data-act="toggle-night">${nightLight ? '☀️ Night Shield Off' : '🌙 Night Shield On'}</div>
+            <div class="ctx-item" data-act="settings">⚙️ Settings</div>
         `;
 
         menu.classList.remove('hidden');
-        const menuW = 256;
-        const menuH = 410;
+        const menuW = 228;
+        const menuH = 340;
         const left = Math.min(x, window.innerWidth - menuW - 12);
         const top = Math.min(y, window.innerHeight - menuH - 12);
         menu.style.left = `${Math.max(8, left)}px`;
@@ -3458,7 +3820,11 @@ OmniOS.DesktopExtras = {
                 } else if (act === 'mission') {
                     OmniOS.Workspaces?.toggleMissionControl();
                 } else if (act === 'tile') {
-                    this.tileOpenWindowsSideBySide();
+                    client.applyAutoTileLayout?.();
+                } else if (act === 'layout-next') {
+                    const order = ['float', 'tile', 'classic'];
+                    const nextMode = order[(order.indexOf(layoutMode) + 1) % order.length];
+                    client.setDesktopLayoutMode?.(nextMode);
                 } else if (act === 'toggle-icons') {
                     const next = !client.adminConfig.showDesktopIcons;
                     client.adminConfig.showDesktopIcons = next;
@@ -3470,18 +3836,6 @@ OmniOS.DesktopExtras = {
                     client.adminConfig.nightLightEnabled = next;
                     client.applyAdminConfigToDom();
                     client.sendAdminCommand({ cmd: 'set_night_light', nightLightEnabled: next });
-                } else if (act === 'theme-dex') {
-                    client.adminConfig.theme = 'dex';
-                    client.applyAdminConfigToDom();
-                    client.sendAdminCommand({ cmd: 'set_theme', theme: 'dex' });
-                } else if (act === 'theme-windows') {
-                    client.adminConfig.theme = 'windows';
-                    client.applyAdminConfigToDom();
-                    client.sendAdminCommand({ cmd: 'set_theme', theme: 'windows' });
-                } else if (act === 'theme-macos') {
-                    client.adminConfig.theme = 'macos';
-                    client.applyAdminConfigToDom();
-                    client.sendAdminCommand({ cmd: 'set_theme', theme: 'macos' });
                 } else if (act === 'settings') {
                     client.openApp('settings');
                 }
@@ -3496,131 +3850,67 @@ OmniOS.DesktopExtras = {
 };
 
 /* ==========================================================================
-   Continuum Dynamic Island (Top-Center Live Activity & Workspace Capsule)
+   Integrated Top Bar Activity Indicator & Host Connect Tray Actions
    ========================================================================== */
 OmniOS.ContinuumIsland = {
     resetTimer: null,
     isExpanded: false,
     expandedByDwell: false,
-    _dwellHoverTimer: null,
 
     init() {
-        const island = document.getElementById('omnios-dynamic-island');
-        if (!island) return;
+        const bindHostConnect = (btn) => {
+            btn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                window.omniClient?.openApp('host_connect');
+            });
+        };
+        bindHostConnect(document.getElementById('topbar-host-connect-btn'));
+        bindHostConnect(document.getElementById('tb-host-connect-btn'));
 
-        const compactRow = document.getElementById('di-compact-row');
-        const expandedPanel = document.getElementById('di-expanded-panel');
-        const hostConnectBtn = document.getElementById('di-host-connect-btn');
-        const missionBtn = document.getElementById('di-mission-btn');
-
-        hostConnectBtn?.addEventListener('click', (e) => {
+        document.getElementById('topbar-mission-btn')?.addEventListener('click', (e) => {
             e.stopPropagation();
-            window.omniClient?.openApp('host_connect');
+            OmniOS.Workspaces?.toggleMissionControl();
         });
 
-        compactRow?.addEventListener('click', () => {
-            this.expandedByDwell = false;
-            this.isExpanded = !this.isExpanded;
-            island.classList.toggle('expanded', this.isExpanded);
-            expandedPanel?.classList.toggle('hidden', !this.isExpanded);
-        });
-
-        // FluidOS 180ms hover dwell expansion on physical pointer enter
-        island.addEventListener('pointerenter', () => {
-            clearTimeout(this._dwellHoverTimer);
-            this._dwellHoverTimer = setTimeout(() => {
-                if (!this.isExpanded) this.expandByDwell();
-            }, 180);
-        });
-        island.addEventListener('pointerleave', () => {
-            clearTimeout(this._dwellHoverTimer);
-            if (this.expandedByDwell) this.collapse();
-        });
-
-        island.querySelectorAll('.di-ws-btn[data-ws]').forEach(btn => {
+        document.querySelectorAll('.ws-bar-pill[data-ws]').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const ws = Number(btn.getAttribute('data-ws') || 1);
                 OmniOS.Workspaces?.switchTo(ws);
             });
         });
-
-        missionBtn?.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.collapse();
-            OmniOS.Workspaces?.toggleMissionControl();
-        });
-
-        document.addEventListener('click', (e) => {
-            if (this.isExpanded && !island.contains(e.target)) {
-                this.collapse();
-            }
-        });
     },
 
-    expandByDwell() {
-        const island = document.getElementById('omnios-dynamic-island');
-        const expandedPanel = document.getElementById('di-expanded-panel');
-        this.isExpanded = true;
-        this.expandedByDwell = true;
-        island?.classList.add('expanded');
-        expandedPanel?.classList.remove('hidden');
-    },
+    expandByDwell() {},
+    collapse() {},
 
-    collapse() {
-        const island = document.getElementById('omnios-dynamic-island');
-        const expandedPanel = document.getElementById('di-expanded-panel');
-        this.isExpanded = false;
-        this.expandedByDwell = false;
-        island?.classList.remove('expanded');
-        expandedPanel?.classList.add('hidden');
-    },
-
-    showActivity(text, isBusy = false, autoResetMs = 4000) {
+    showActivity(text, isBusy = false, autoResetMs = 3200) {
+        const pill = document.getElementById('topbar-activity-pill');
         const label = document.getElementById('di-activity-text');
         const dot = document.getElementById('di-status-dot');
         if (label) label.textContent = text;
         if (dot) dot.classList.toggle('busy', Boolean(isBusy));
+        if (pill) pill.classList.remove('hidden');
         clearTimeout(this.resetTimer);
         if (autoResetMs > 0) {
             this.resetTimer = setTimeout(() => {
-                if (label) label.textContent = 'Continuum Ready';
+                if (pill) pill.classList.add('hidden');
                 if (dot) dot.classList.remove('busy');
             }, autoResetMs);
         }
     },
 
     setPlaying(playing, labelText = 'Playing Media') {
-        const wave = document.getElementById('di-waveform');
-        if (wave) wave.classList.toggle('hidden', !playing);
-        this.showActivity(playing ? labelText : 'Continuum Ready', playing, playing ? 0 : 2000);
+        if (playing) {
+            this.showActivity(labelText, true, 0);
+        } else {
+            this.showActivity('Paused', false, 1600);
+        }
     },
 
     showProgress(title, pct) {
-        const island = document.getElementById('omnios-dynamic-island');
-        const expandedPanel = document.getElementById('di-expanded-panel');
-        const row = document.getElementById('di-progress-row');
-        const titleEl = document.getElementById('di-progress-title');
-        const pctEl = document.getElementById('di-progress-pct');
-        const fillEl = document.getElementById('di-progress-fill');
-
-        if (!island || !row) return;
         const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-        island.classList.add('expanded');
-        expandedPanel?.classList.remove('hidden');
-        row.classList.remove('hidden');
-        this.isExpanded = true;
-        if (titleEl) titleEl.textContent = title;
-        if (pctEl) pctEl.textContent = `${clamped}%`;
-        if (fillEl) fillEl.style.width = `${clamped}%`;
-        this.showActivity(`${title} (${clamped}%)`, clamped < 100, clamped >= 100 ? 2500 : 0);
-
-        if (clamped >= 100) {
-            setTimeout(() => {
-                row.classList.add('hidden');
-                this.collapse();
-            }, 1800);
-        }
+        this.showActivity(`${title} · ${clamped}%`, clamped < 100, clamped >= 100 ? 2200 : 0);
     }
 };
 
@@ -3658,22 +3948,28 @@ OmniOS.Workspaces = {
 
     getWorkspaceForWindow(winId, appId) {
         if (this.windowWorkspaceMap.has(winId)) return this.windowWorkspaceMap.get(winId);
-        let defaultWs = this.activeWorkspace;
-        if (appId === 'browser') defaultWs = this.activeWorkspace === 1 ? 1 : 2;
-        if (appId === 'syncplay' || appId === 'video' || appId === 'music') defaultWs = this.activeWorkspace;
+        const defaultWs = this.activeWorkspace;
         this.windowWorkspaceMap.set(winId, defaultWs);
         return defaultWs;
+    },
+
+    moveWindowToWorkspace(winId, wsIndex) {
+        if (!winId) return;
+        const target = Math.max(1, Math.min(3, Number(wsIndex) || 1));
+        this.windowWorkspaceMap.set(winId, target);
+        this.applyWorkspaceVisibility();
+        window.omniClient?.updateDockAutoHide?.();
+        if (window.omniClient?.desktopLayoutMode === 'tile') {
+            window.omniClient.applyAutoTileLayout();
+        }
+        OmniOS.ContinuumIsland?.showActivity?.(`Moved to Desktop ${target}`, false, 1800);
     },
 
     switchTo(wsIndex) {
         const target = Math.max(1, Math.min(3, Number(wsIndex) || 1));
         this.activeWorkspace = target;
-        const names = { 1: 'Desktop 1', 2: 'Desktop 2', 3: 'Desktop 3' };
 
-        const label = document.getElementById('di-workspace-label');
-        if (label) label.textContent = names[target];
-
-        document.querySelectorAll('.di-ws-btn[data-ws]').forEach(btn => {
+        document.querySelectorAll('.ws-bar-pill[data-ws]').forEach(btn => {
             btn.classList.toggle('active', Number(btn.getAttribute('data-ws')) === target);
         });
         document.querySelectorAll('.mc-ws-tab[data-ws]').forEach(btn => {
@@ -3681,7 +3977,10 @@ OmniOS.Workspaces = {
         });
 
         this.applyWorkspaceVisibility();
-        OmniOS.ContinuumIsland?.showActivity(`Switched to ${names[target]}`, false, 2000);
+        window.omniClient?.updateDockAutoHide?.();
+        if (window.omniClient?.desktopLayoutMode === 'tile') {
+            window.omniClient.applyAutoTileLayout();
+        }
     },
 
     applyWorkspaceVisibility() {

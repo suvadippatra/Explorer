@@ -1,7 +1,10 @@
 package com.troikoss.continuum_explorer.server.omnios
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Presentation
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,48 +16,103 @@ import android.graphics.pdf.PdfRenderer
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 /**
- * Android Host Background Full-Screen Frame Streaming Engine.
+ * Hardware-Accelerated Android Host Frame Streaming Engine.
  *
- * Executes Websites (zero `<iframe>`), Full-Screen Mini-Apps, and Full-Screen PDF Reader
- * natively on the Android Host in the background and streams rendered JPEG frames at full
- * 16:9 edge-to-edge coverage to the OmniOS casting display while forwarding real mouse,
- * touch, wheel, and keyboard/shortcut events back into the Android Host engine.
+ * Architecture:
+ * 1. Zero-Copy GPU Hardware H.264 (AVC) Pipeline:
+ *    Mounts a 160 dpi (1.0x desktop CSS scale) hardware-accelerated WebView inside an off-screen
+ *    VirtualDisplay + Presentation and feeds the VirtualDisplay directly into a MediaCodec
+ *    hardware H.264 encoder InputSurface. Emits Annex-B NAL packets prefixed with [0x48, flags]
+ *    for ultra-low-latency WebCodecs VideoDecoder playback on the receiver browser.
+ *    When the page is static, the GPU does not swap buffers and MediaCodec encodes 0 FPS (0% CPU).
+ * 2. Automatic Binary JPEG Fallback:
+ *    If a receiver browser lacks WebCodecs VideoDecoder (or requests JPEG mode), seamlessly
+ *    attaches an ImageReader surface to the VirtualDisplay and streams binary JPEG frames.
+ * 3. Background Power & Visibility Hibernation:
+ *    Automatically pauses WebView timers/rendering when no active viewer is connected or when
+ *    the receiver window/tab is minimized/hidden, reducing background host CPU usage to near zero.
  */
 object OmniOSHostFrameStreamEngine {
     private const val TAG = "OmniOSHostFrameEngine"
+    private const val DESKTOP_DENSITY_DPI = DisplayMetrics.DENSITY_MEDIUM // 160 dpi => 1.0x CSS scale
+    private const val H264_MAGIC_BYTE: Byte = 0x48 // 'H'
+    private const val H264_FLAG_DELTA: Byte = 0x00
+    private const val H264_FLAG_KEYFRAME: Byte = 0x01
+
     private const val DESKTOP_USER_AGENT =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    private const val MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val captureThread = HandlerThread("OmniOS-FrameCapture", Process.THREAD_PRIORITY_MORE_FAVORABLE).apply {
+        start()
+    }
+    private val captureHandler = Handler(captureThread.looper)
+    private val encodeExecutor = Executors.newFixedThreadPool(2)
+
     private val sessions = ConcurrentHashMap<String, LiveHostSession>()
     private val sessionSeq = AtomicLong(1L)
+
+    @Volatile
+    private var hostActivityRef: WeakReference<Activity>? = null
+
+    fun registerHostActivity(activity: Activity) {
+        hostActivityRef = WeakReference(activity)
+    }
+
+    fun unregisterHostActivity(activity: Activity) {
+        val cur = hostActivityRef?.get()
+        if (cur === activity) {
+            hostActivityRef = null
+        }
+    }
 
     data class LiveSessionStatus(
         val sessionId: String,
@@ -67,6 +125,10 @@ object OmniOSHostFrameStreamEngine {
         val canGoForward: Boolean = false,
         val isLoading: Boolean = false,
         val progress: Int = 100,
+        val desktopMode: Boolean = true,
+        val hardwareAccelerated: Boolean = true,
+        val codec: String = "h264",
+        val hibernated: Boolean = false,
         val page: Int = 0,
         val pageCount: Int = 0,
         val zoom: Float = 1.0f,
@@ -86,6 +148,10 @@ object OmniOSHostFrameStreamEngine {
             put("canGoForward", canGoForward)
             put("isLoading", isLoading)
             put("progress", progress)
+            put("desktopMode", desktopMode)
+            put("hardwareAccelerated", hardwareAccelerated)
+            put("codec", codec)
+            put("hibernated", hibernated)
             put("page", page)
             put("pageCount", pageCount)
             put("zoom", zoom.toDouble())
@@ -93,6 +159,34 @@ object OmniOSHostFrameStreamEngine {
             put("pdfTheme", pdfTheme)
             put("fitMode", fitMode)
             put("frameSeq", frameSeq)
+        }
+    }
+
+    private class OffscreenWebPresentation(
+        outerContext: Context,
+        display: Display,
+        val rootContainer: FrameLayout,
+        private val useOverlayWindowType: Boolean
+    ) : Presentation(outerContext, display) {
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            window?.apply {
+                if (useOverlayWindowType) {
+                    setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                }
+                addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+                addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+                addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                setDimAmount(0f)
+                setBackgroundDrawableResource(android.R.color.white)
+            }
+            setContentView(
+                rootContainer,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
         }
     }
 
@@ -108,22 +202,51 @@ object OmniOSHostFrameStreamEngine {
         @Volatile var canGoForward: Boolean = false
         @Volatile var isLoading: Boolean = false
         @Volatile var progress: Int = 100
+        @Volatile var desktopMode: Boolean = true
+        @Volatile var hardwareAccelerated: Boolean = false
+        @Volatile var preferH264: Boolean = true
+        @Volatile var h264Active: Boolean = false
+        @Volatile var isHibernated: Boolean = false
+        @Volatile var clientVisible: Boolean = true
         @Volatile var lastTouchedMs: Long = System.currentTimeMillis()
         @Volatile var lastFrameJpeg: ByteArray? = null
+        @Volatile var h264ConfigNal: ByteArray? = null
+        @Volatile var lastH264KeyframePacket: ByteArray? = null
         @Volatile var frameSeq: Long = 0L
         @Volatile var closed: Boolean = false
         @Volatile var activeDownTime: Long = 0L
         @Volatile var pointerDown: Boolean = false
+        @Volatile var lastEncodedMs: Long = 0L
+        @Volatile var lastHwFrameMs: Long = 0L
 
-        // WebView backing (web & miniapp modes)
+        // WebView + VirtualDisplay + Hardware H.264 / ImageReader pipeline
+        var appContext: Context? = null
         var webView: WebView? = null
+        var rootContainer: FrameLayout? = null
+        var customVideoView: View? = null
+        var customViewCallback: WebChromeClient.CustomViewCallback? = null
+        var presentation: OffscreenWebPresentation? = null
         var virtualDisplay: VirtualDisplay? = null
-        var imageReader: ImageReader? = null
-        var renderBitmap: Bitmap? = null
-        var renderCanvas: Canvas? = null
-        val frameCaptureRunning = AtomicBoolean(false)
 
-        // Native PDF backing (pdf mode)
+        // Hardware MediaCodec H.264 encoder
+        var h264Encoder: MediaCodec? = null
+        var h264InputSurface: Surface? = null
+        val encoderLock = Any()
+
+        // ImageReader JPEG fallback
+        var imageReader: ImageReader? = null
+        var hwCopyBitmap: Bitmap? = null
+        var softwareBitmap: Bitmap? = null
+        var softwareCanvas: Canvas? = null
+        val readerLock = Any()
+        val encodingInFlight = AtomicBoolean(false)
+        val fallbackPumpRunning = AtomicBoolean(false)
+
+        // Real-time binary WS frame listeners & JSON status listeners
+        val frameListeners = CopyOnWriteArraySet<(ByteArray) -> Unit>()
+        val statusListeners = CopyOnWriteArraySet<(String) -> Unit>()
+
+        // Native PDF backing
         var pdfFile: File? = null
         var pdfPfd: ParcelFileDescriptor? = null
         var pdfRenderer: PdfRenderer? = null
@@ -137,6 +260,34 @@ object OmniOSHostFrameStreamEngine {
         @Volatile var pdfPanY: Float = 0f
         val pdfLock = Any()
 
+        fun publishBinaryFrame(packet: ByteArray, isJpeg: Boolean) {
+            if (closed) return
+            if (isJpeg) {
+                lastFrameJpeg = packet
+            }
+            frameSeq++
+            for (listener in frameListeners) {
+                try {
+                    listener(packet)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun publishStatusUpdate() {
+            if (closed || statusListeners.isEmpty()) return
+            val payload = JSONObject().apply {
+                put("kind", "status")
+                put("status", toStatus().toJson())
+            }.toString()
+            for (listener in statusListeners) {
+                try {
+                    listener(payload)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
         fun toStatus(): LiveSessionStatus = LiveSessionStatus(
             sessionId = sessionId,
             mode = mode,
@@ -148,6 +299,10 @@ object OmniOSHostFrameStreamEngine {
             canGoForward = canGoForward,
             isLoading = isLoading,
             progress = progress,
+            desktopMode = desktopMode,
+            hardwareAccelerated = hardwareAccelerated,
+            codec = if (h264Active) "h264" else "jpeg",
+            hibernated = isHibernated,
             page = pdfPage,
             pageCount = pdfPageCount,
             zoom = pdfZoom,
@@ -158,29 +313,119 @@ object OmniOSHostFrameStreamEngine {
         )
     }
 
+    private fun alignEven(value: Int, minVal: Int, maxVal: Int): Int {
+        val clamped = value.coerceIn(minVal, maxVal)
+        return clamped and 1.inv()
+    }
+
+    fun addFrameListener(
+        sessionId: String,
+        listener: (ByteArray) -> Unit,
+        statusListener: ((String) -> Unit)? = null,
+        preferCodec: String = "h264"
+    ): Boolean {
+        val s = sessions[sessionId] ?: return false
+        if (s.closed) return false
+        s.lastTouchedMs = System.currentTimeMillis()
+        s.clientVisible = true
+        if (s.isHibernated) {
+            setSessionHibernated(s, false)
+        }
+
+        if (s.mode != "pdf") {
+            val clientWantsH264 = preferCodec.equals("h264", ignoreCase = true)
+            if (!clientWantsH264 && s.h264Active) {
+                switchSessionCodecSurface(s, useH264 = false)
+            } else if (clientWantsH264 && !s.h264Active && s.hardwareAccelerated && s.preferH264) {
+                switchSessionCodecSurface(s, useH264 = true)
+            }
+        }
+
+        s.frameListeners.add(listener)
+        if (statusListener != null) {
+            s.statusListeners.add(statusListener)
+            try {
+                statusListener(
+                    JSONObject().apply {
+                        put("kind", "status")
+                        put("status", s.toStatus().toJson())
+                    }.toString()
+                )
+            } catch (_: Throwable) {}
+        }
+
+        if (s.h264Active) {
+            s.lastH264KeyframePacket?.let { keyPacket ->
+                try {
+                    listener(keyPacket)
+                } catch (_: Throwable) {}
+            }
+            requestH264SyncFrame(s)
+            mainHandler.post { s.webView?.postInvalidateOnAnimation() }
+        } else {
+            s.lastFrameJpeg?.let { existing ->
+                try {
+                    listener(existing)
+                } catch (_: Throwable) {}
+            } ?: run {
+                if (s.mode == "pdf") {
+                    renderPdfFrame(s)
+                } else {
+                    triggerWebFrameRefresh(s)
+                }
+            }
+        }
+        return true
+    }
+
+    fun removeFrameListener(
+        sessionId: String,
+        listener: (ByteArray) -> Unit,
+        statusListener: ((String) -> Unit)? = null
+    ) {
+        val s = sessions[sessionId] ?: return
+        s.frameListeners.remove(listener)
+        if (statusListener != null) {
+            s.statusListeners.remove(statusListener)
+        }
+    }
+
     fun openOrUpdateSession(
         context: Context,
         requestedSessionId: String?,
         mode: String,
         urlOrPath: String,
         width: Int = 1280,
-        height: Int = 720
+        height: Int = 720,
+        preferCodec: String = "h264"
     ): LiveSessionStatus {
-        val safeW = width.coerceIn(640, 1920)
-        val safeH = height.coerceIn(360, 1080)
+        val safeW = alignEven(width, 360, 1920)
+        val safeH = alignEven(height, 260, 1200)
+        val wantH264 = mode != "pdf" && preferCodec.equals("h264", ignoreCase = true)
         val sid = requestedSessionId?.trim()?.takeIf { it.isNotEmpty() }
             ?: "host-live-${sessionSeq.getAndIncrement()}"
 
         val existing = sessions[sid]
         if (existing != null && !existing.closed && existing.mode == mode) {
             existing.lastTouchedMs = System.currentTimeMillis()
+            existing.preferH264 = wantH264
+            if (existing.isHibernated) {
+                setSessionHibernated(existing, false)
+            }
             if (mode == "pdf") {
+                if (abs(existing.width - safeW) >= 4 || abs(existing.height - safeH) >= 4) {
+                    existing.width = safeW
+                    existing.height = safeH
+                }
                 if (urlOrPath.isNotBlank() && existing.pdfFile?.absolutePath != urlOrPath) {
                     openPdfInSession(existing, File(urlOrPath))
                 } else {
                     renderPdfFrame(existing)
                 }
             } else {
+                if (wantH264 != existing.h264Active && existing.hardwareAccelerated) {
+                    switchSessionCodecSurface(existing, useH264 = wantH264)
+                }
                 resizeWebSessionIfNeeded(existing, safeW, safeH)
                 if (urlOrPath.isNotBlank()) {
                     navigateWebSession(existing, urlOrPath)
@@ -189,12 +434,10 @@ object OmniOSHostFrameStreamEngine {
             return existing.toStatus()
         }
 
-        // Replace any stale session with same id
         if (existing != null) {
             closeSession(sid)
         }
 
-        // Cap concurrent background renderers to protect host memory
         if (sessions.size >= 4) {
             sessions.values.minByOrNull { it.lastTouchedMs }?.let { oldest ->
                 closeSession(oldest.sessionId)
@@ -206,7 +449,10 @@ object OmniOSHostFrameStreamEngine {
             mode = mode,
             width = safeW,
             height = safeH
-        )
+        ).apply {
+            appContext = context.applicationContext
+            preferH264 = wantH264
+        }
         sessions[sid] = session
 
         if (mode == "pdf") {
@@ -220,7 +466,6 @@ object OmniOSHostFrameStreamEngine {
     fun getStatus(sessionId: String): LiveSessionStatus? {
         val s = sessions[sessionId] ?: return null
         if (s.closed) return null
-        s.lastTouchedMs = System.currentTimeMillis()
         return s.toStatus()
     }
 
@@ -232,7 +477,7 @@ object OmniOSHostFrameStreamEngine {
             if (s.mode == "pdf") {
                 renderPdfFrame(s)
             } else {
-                captureWebViewFrameSync(s)
+                captureSoftwareFrameAsync(s)
             }
         }
         return s.lastFrameJpeg
@@ -242,11 +487,13 @@ object OmniOSHostFrameStreamEngine {
         val s = sessions[sessionId] ?: return null
         if (s.closed) return null
         s.lastTouchedMs = System.currentTimeMillis()
+        if (s.isHibernated) setSessionHibernated(s, false)
         if (s.mode == "pdf") {
             openPdfInSession(s, File(urlOrQuery))
         } else {
             navigateWebSession(s, urlOrQuery)
         }
+        s.publishStatusUpdate()
         return s.toStatus()
     }
 
@@ -254,6 +501,42 @@ object OmniOSHostFrameStreamEngine {
         val s = sessions[sessionId] ?: return null
         if (s.closed) return null
         s.lastTouchedMs = System.currentTimeMillis()
+
+        when (action) {
+            "set_visible" -> {
+                val visible = payload.optBoolean("visible", true)
+                s.clientVisible = visible
+                if (visible && s.isHibernated) {
+                    setSessionHibernated(s, false)
+                } else if (!visible && !s.isHibernated) {
+                    setSessionHibernated(s, true)
+                }
+                return s.toStatus()
+            }
+            "prefer_codec" -> {
+                val requested = payload.optString("codec", "jpeg")
+                val wantH264 = requested.equals("h264", ignoreCase = true)
+                s.preferH264 = wantH264
+                if (s.mode != "pdf") {
+                    switchSessionCodecSurface(s, useH264 = wantH264)
+                }
+                s.publishStatusUpdate()
+                return s.toStatus()
+            }
+            "request_keyframe" -> {
+                if (s.h264Active) {
+                    requestH264SyncFrame(s)
+                    mainHandler.post { s.webView?.postInvalidateOnAnimation() }
+                } else {
+                    triggerWebFrameRefresh(s)
+                }
+                return s.toStatus()
+            }
+        }
+
+        if (s.isHibernated) {
+            setSessionHibernated(s, false)
+        }
 
         if (s.mode == "pdf") {
             when (action) {
@@ -295,15 +578,15 @@ object OmniOSHostFrameStreamEngine {
                     s.pdfPanY = (s.pdfPanY + payload.optDouble("dy", 0.0).toFloat()).coerceIn(-1800f, 1800f)
                 }
                 "resize" -> {
-                    s.width = payload.optInt("width", s.width).coerceIn(640, 1920)
-                    s.height = payload.optInt("height", s.height).coerceIn(360, 1080)
+                    s.width = alignEven(payload.optInt("width", s.width), 360, 1920)
+                    s.height = alignEven(payload.optInt("height", s.height), 260, 1200)
                 }
             }
             renderPdfFrame(s)
+            s.publishStatusUpdate()
             return s.toStatus()
         }
 
-        // Web / Mini-App actions
         runOnMainBlocking {
             val wv = s.webView ?: return@runOnMainBlocking
             when (action) {
@@ -311,9 +594,14 @@ object OmniOSHostFrameStreamEngine {
                 "forward" -> if (wv.canGoForward()) wv.goForward()
                 "reload" -> wv.reload()
                 "stop" -> wv.stopLoading()
+                "toggle_ua" -> {
+                    s.desktopMode = !s.desktopMode
+                    wv.settings.userAgentString = if (s.desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                    wv.reload()
+                }
                 "resize" -> {
-                    val nw = payload.optInt("width", s.width).coerceIn(640, 1920)
-                    val nh = payload.optInt("height", s.height).coerceIn(360, 1080)
+                    val nw = alignEven(payload.optInt("width", s.width), 360, 1920)
+                    val nh = alignEven(payload.optInt("height", s.height), 260, 1200)
                     resizeWebSessionInternal(s, nw, nh)
                 }
                 "scroll_top" -> wv.scrollTo(0, 0)
@@ -321,7 +609,8 @@ object OmniOSHostFrameStreamEngine {
             s.canGoBack = wv.canGoBack()
             s.canGoForward = wv.canGoForward()
         }
-        captureWebViewFrameAsync(s)
+        triggerWebFrameRefresh(s)
+        s.publishStatusUpdate()
         return s.toStatus()
     }
 
@@ -329,6 +618,9 @@ object OmniOSHostFrameStreamEngine {
         val s = sessions[sessionId] ?: return false
         if (s.closed) return false
         s.lastTouchedMs = System.currentTimeMillis()
+        if (s.isHibernated) {
+            setSessionHibernated(s, false)
+        }
         val type = input.optString("type", "")
 
         if (s.mode == "pdf") {
@@ -345,6 +637,7 @@ object OmniOSHostFrameStreamEngine {
                         s.pdfPanY = (s.pdfPanY - dy).coerceIn(-1800f, 1800f)
                     }
                     renderPdfFrame(s)
+                    s.publishStatusUpdate()
                 }
                 "key" -> {
                     val key = input.optString("key", "")
@@ -352,18 +645,22 @@ object OmniOSHostFrameStreamEngine {
                         "ArrowRight", "PageDown", "ArrowDown", " " -> {
                             if (s.pdfPage < s.pdfPageCount - 1) s.pdfPage++
                             renderPdfFrame(s)
+                            s.publishStatusUpdate()
                         }
                         "ArrowLeft", "PageUp", "ArrowUp" -> {
                             if (s.pdfPage > 0) s.pdfPage--
                             renderPdfFrame(s)
+                            s.publishStatusUpdate()
                         }
                         "+", "=" -> {
                             s.pdfZoom = (s.pdfZoom + 0.25f).coerceIn(0.5f, 4.0f)
                             renderPdfFrame(s)
+                            s.publishStatusUpdate()
                         }
                         "-" -> {
                             s.pdfZoom = (s.pdfZoom - 0.25f).coerceIn(0.5f, 4.0f)
                             renderPdfFrame(s)
+                            s.publishStatusUpdate()
                         }
                     }
                 }
@@ -373,6 +670,7 @@ object OmniOSHostFrameStreamEngine {
 
         mainHandler.post {
             val wv = s.webView ?: return@post
+            val targetView: View = s.customVideoView ?: wv
             val nx = input.optDouble("nx", 0.5).toFloat().coerceIn(0f, 1f)
             val ny = input.optDouble("ny", 0.5).toFloat().coerceIn(0f, 1f)
             val px = nx * s.width
@@ -383,19 +681,19 @@ object OmniOSHostFrameStreamEngine {
                 when (type) {
                     "click" -> {
                         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, px, py, 0)
-                        val up = MotionEvent.obtain(now, now + 35L, MotionEvent.ACTION_UP, px, py, 0)
-                        wv.dispatchTouchEvent(down)
-                        wv.dispatchTouchEvent(up)
+                        val up = MotionEvent.obtain(now, now + 18L, MotionEvent.ACTION_UP, px, py, 0)
+                        targetView.dispatchTouchEvent(down)
+                        targetView.dispatchTouchEvent(up)
                         down.recycle()
                         up.recycle()
                     }
                     "dblclick" -> {
                         repeat(2) { idx ->
-                            val t = now + idx * 60L
+                            val t = now + idx * 45L
                             val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, px, py, 0)
-                            val up = MotionEvent.obtain(t, t + 25L, MotionEvent.ACTION_UP, px, py, 0)
-                            wv.dispatchTouchEvent(down)
-                            wv.dispatchTouchEvent(up)
+                            val up = MotionEvent.obtain(t, t + 18L, MotionEvent.ACTION_UP, px, py, 0)
+                            targetView.dispatchTouchEvent(down)
+                            targetView.dispatchTouchEvent(up)
                             down.recycle()
                             up.recycle()
                         }
@@ -404,13 +702,13 @@ object OmniOSHostFrameStreamEngine {
                         s.activeDownTime = now
                         s.pointerDown = true
                         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, px, py, 0)
-                        wv.dispatchTouchEvent(down)
+                        targetView.dispatchTouchEvent(down)
                         down.recycle()
                     }
                     "mousemove" -> {
                         if (s.pointerDown) {
                             val move = MotionEvent.obtain(s.activeDownTime, now, MotionEvent.ACTION_MOVE, px, py, 0)
-                            wv.dispatchTouchEvent(move)
+                            targetView.dispatchTouchEvent(move)
                             move.recycle()
                         } else {
                             val props = arrayOf(MotionEvent.PointerProperties().apply {
@@ -427,14 +725,14 @@ object OmniOSHostFrameStreamEngine {
                                 now, now, MotionEvent.ACTION_HOVER_MOVE, 1, props, coords,
                                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0
                             )
-                            wv.dispatchGenericMotionEvent(hover)
+                            targetView.dispatchGenericMotionEvent(hover)
                             hover.recycle()
                         }
                     }
                     "mouseup" -> {
                         if (s.pointerDown) {
                             val up = MotionEvent.obtain(s.activeDownTime, now, MotionEvent.ACTION_UP, px, py, 0)
-                            wv.dispatchTouchEvent(up)
+                            targetView.dispatchTouchEvent(up)
                             up.recycle()
                             s.pointerDown = false
                         }
@@ -449,19 +747,18 @@ object OmniOSHostFrameStreamEngine {
                         val coords = arrayOf(MotionEvent.PointerCoords().apply {
                             x = px
                             y = py
-                            setAxisValue(MotionEvent.AXIS_VSCROLL, (-dy / 45f).coerceIn(-6f, 6f))
-                            setAxisValue(MotionEvent.AXIS_HSCROLL, (dx / 45f).coerceIn(-6f, 6f))
+                            setAxisValue(MotionEvent.AXIS_VSCROLL, (-dy / 42f).coerceIn(-8f, 8f))
+                            setAxisValue(MotionEvent.AXIS_HSCROLL, (dx / 42f).coerceIn(-8f, 8f))
                         })
                         val scroll = MotionEvent.obtain(
                             now, now, MotionEvent.ACTION_SCROLL, 1, props, coords,
                             0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0
                         )
-                        wv.dispatchGenericMotionEvent(scroll)
+                        val handled = targetView.dispatchGenericMotionEvent(scroll)
                         scroll.recycle()
-                        // Also apply direct JS scroll fallback for sites without generic motion listener
-                        val jsDx = dx.toInt()
-                        val jsDy = dy.toInt()
-                        wv.evaluateJavascript("window.scrollBy($jsDx, $jsDy);", null)
+                        if (!handled && targetView === wv) {
+                            wv.evaluateJavascript("window.scrollBy(${dx.toInt()}, ${dy.toInt()});", null)
+                        }
                     }
                     "key" -> {
                         dispatchKeyToWebView(
@@ -493,7 +790,11 @@ object OmniOSHostFrameStreamEngine {
             } catch (e: Exception) {
                 Log.w(TAG, "Input dispatch error: ${e.message}")
             }
-            captureWebViewFrameAsync(s)
+            if (!s.hardwareAccelerated) {
+                triggerWebFrameRefresh(s)
+            } else {
+                s.webView?.postInvalidateOnAnimation()
+            }
         }
         return true
     }
@@ -501,23 +802,38 @@ object OmniOSHostFrameStreamEngine {
     fun closeSession(sessionId: String) {
         val s = sessions.remove(sessionId) ?: return
         s.closed = true
+        s.frameListeners.clear()
+        s.statusListeners.clear()
         synchronized(s.pdfLock) {
             runCatching { s.pdfRenderer?.close() }
             runCatching { s.pdfPfd?.close() }
             s.pdfRenderer = null
             s.pdfPfd = null
         }
+        stopH264Encoder(s)
         mainHandler.post {
+            runCatching { CookieManager.getInstance().flush() }
+            runCatching { s.customViewCallback?.onCustomViewHidden() }
+            runCatching { s.presentation?.dismiss() }
+            runCatching { s.webView?.onPause() }
             runCatching { s.webView?.stopLoading() }
             runCatching { s.webView?.destroy() }
             runCatching { s.virtualDisplay?.release() }
-            runCatching { s.imageReader?.close() }
-            runCatching { s.renderBitmap?.recycle() }
+            synchronized(s.readerLock) {
+                runCatching { s.imageReader?.close() }
+                runCatching { s.hwCopyBitmap?.recycle() }
+                s.imageReader = null
+                s.hwCopyBitmap = null
+            }
+            runCatching { s.softwareBitmap?.recycle() }
+            s.presentation = null
+            s.rootContainer = null
+            s.customVideoView = null
+            s.customViewCallback = null
             s.webView = null
             s.virtualDisplay = null
-            s.imageReader = null
-            s.renderBitmap = null
-            s.renderCanvas = null
+            s.softwareBitmap = null
+            s.softwareCanvas = null
         }
     }
 
@@ -526,29 +842,366 @@ object OmniOSHostFrameStreamEngine {
         keys.forEach { closeSession(it) }
     }
 
+    /**
+     * Puts an idle/minimized/hidden session into zero-CPU hibernation or wakes it back up.
+     */
+    private fun setSessionHibernated(session: LiveHostSession, hibernate: Boolean) {
+        if (session.closed || session.mode == "pdf" || session.isHibernated == hibernate) return
+        session.isHibernated = hibernate
+        mainHandler.post {
+            if (session.closed) return@post
+            val wv = session.webView ?: return@post
+            if (hibernate) {
+                runCatching { wv.onPause() }
+                if (sessions.values.none { !it.closed && it.mode != "pdf" && !it.isHibernated }) {
+                    runCatching { wv.pauseTimers() }
+                }
+            } else {
+                runCatching { wv.resumeTimers() }
+                runCatching { wv.onResume() }
+                if (session.h264Active) {
+                    requestH264SyncFrame(session)
+                }
+                wv.postInvalidateOnAnimation()
+            }
+        }
+    }
+
+    /**
+     * Starts a Hardware MediaCodec H.264 (video/avc) encoder with an InputSurface for zero-copy
+     * GPU frame encoding directly from VirtualDisplay.
+     */
+    private fun startH264Encoder(session: LiveHostSession, width: Int, height: Int): Surface? {
+        synchronized(session.encoderLock) {
+            stopH264EncoderLocked(session)
+            return try {
+                val safeW = alignEven(width, 360, 1920)
+                val safeH = alignEven(height, 260, 1200)
+                val bitrate = (safeW * safeH * 3).coerceIn(1_400_000, 4_800_000)
+
+                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, safeW, safeH).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    setInteger(
+                        MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
+                        setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time priority
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                    // Repeat 1 frame after 90ms so static screens settle cleanly and then use 0 FPS
+                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 90_000L)
+                }
+
+                val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                encoder.setCallback(object : MediaCodec.Callback() {
+                    override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
+
+                    override fun onOutputBufferAvailable(
+                        codec: MediaCodec,
+                        index: Int,
+                        info: MediaCodec.BufferInfo
+                    ) {
+                        if (session.closed) {
+                            runCatching { codec.releaseOutputBuffer(index, false) }
+                            return
+                        }
+                        try {
+                            if (info.size > 0) {
+                                val outBuf = codec.getOutputBuffer(index)
+                                if (outBuf != null) {
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    val nalBytes = ByteArray(info.size)
+                                    outBuf.get(nalBytes)
+
+                                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                                    val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+
+                                    if (isConfig) {
+                                        session.h264ConfigNal = nalBytes
+                                    } else {
+                                        val cfg = session.h264ConfigNal
+                                        val packet: ByteArray
+                                        if (isKey && cfg != null) {
+                                            packet = ByteArray(2 + cfg.size + nalBytes.size)
+                                            packet[0] = H264_MAGIC_BYTE
+                                            packet[1] = H264_FLAG_KEYFRAME
+                                            System.arraycopy(cfg, 0, packet, 2, cfg.size)
+                                            System.arraycopy(nalBytes, 0, packet, 2 + cfg.size, nalBytes.size)
+                                            session.lastH264KeyframePacket = packet
+                                        } else {
+                                            packet = ByteArray(2 + nalBytes.size)
+                                            packet[0] = H264_MAGIC_BYTE
+                                            packet[1] = if (isKey) H264_FLAG_KEYFRAME else H264_FLAG_DELTA
+                                            System.arraycopy(nalBytes, 0, packet, 2, nalBytes.size)
+                                            if (isKey) {
+                                                session.lastH264KeyframePacket = packet
+                                            }
+                                        }
+                                        session.lastHwFrameMs = SystemClock.uptimeMillis()
+                                        session.publishBinaryFrame(packet, isJpeg = false)
+                                    }
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "H.264 output buffer warning: ${e.message}")
+                        } finally {
+                            runCatching { codec.releaseOutputBuffer(index, false) }
+                        }
+                    }
+
+                    override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                        Log.w(TAG, "H.264 MediaCodec error, falling back to ImageReader JPEG: ${e.message}")
+                        if (!session.closed) {
+                            session.preferH264 = false
+                            mainHandler.post { switchSessionCodecSurface(session, useH264 = false) }
+                        }
+                    }
+
+                    override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                        try {
+                            val csd0 = format.getByteBuffer("csd-0")
+                            val csd1 = format.getByteBuffer("csd-1")
+                            if (csd0 != null) {
+                                val b0 = ByteArray(csd0.remaining())
+                                csd0.duplicate().get(b0)
+                                val b1 = if (csd1 != null) {
+                                    ByteArray(csd1.remaining()).also { csd1.duplicate().get(it) }
+                                } else {
+                                    ByteArray(0)
+                                }
+                                val combined = ByteArray(b0.size + b1.size)
+                                System.arraycopy(b0, 0, combined, 0, b0.size)
+                                System.arraycopy(b1, 0, combined, b0.size, b1.size)
+                                session.h264ConfigNal = combined
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }, captureHandler)
+
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                val inputSurface = encoder.createInputSurface()
+                encoder.start()
+                session.h264Encoder = encoder
+                session.h264InputSurface = inputSurface
+                session.h264Active = true
+                inputSurface
+            } catch (e: Throwable) {
+                Log.w(TAG, "Hardware H.264 MediaCodec unavailable (${e.message}), using ImageReader JPEG")
+                stopH264EncoderLocked(session)
+                null
+            }
+        }
+    }
+
+    private fun stopH264Encoder(session: LiveHostSession) {
+        synchronized(session.encoderLock) {
+            stopH264EncoderLocked(session)
+        }
+    }
+
+    private fun stopH264EncoderLocked(session: LiveHostSession) {
+        session.h264Active = false
+        val enc = session.h264Encoder
+        val surf = session.h264InputSurface
+        session.h264Encoder = null
+        session.h264InputSurface = null
+        runCatching { enc?.stop() }
+        runCatching { enc?.release() }
+        runCatching { surf?.release() }
+    }
+
+    private fun requestH264SyncFrame(session: LiveHostSession) {
+        synchronized(session.encoderLock) {
+            val enc = session.h264Encoder ?: return
+            try {
+                val params = Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                }
+                enc.setParameters(params)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun switchSessionCodecSurface(session: LiveHostSession, useH264: Boolean) {
+        if (session.closed || !session.hardwareAccelerated) return
+        val vd = session.virtualDisplay ?: return
+        try {
+            if (useH264) {
+                val h264Surf = startH264Encoder(session, session.width, session.height)
+                if (h264Surf != null) {
+                    runOnMainBlocking {
+                        vd.surface = h264Surf
+                        session.webView?.invalidate()
+                        session.webView?.postInvalidateOnAnimation()
+                    }
+                    synchronized(session.readerLock) {
+                        runCatching { session.imageReader?.close() }
+                        session.imageReader = null
+                    }
+                    requestH264SyncFrame(session)
+                    return
+                }
+            }
+            // Switch to ImageReader JPEG surface
+            stopH264Encoder(session)
+            val newReader = ImageReader.newInstance(session.width, session.height, PixelFormat.RGBA_8888, 3)
+            newReader.setOnImageAvailableListener({ r ->
+                processImageReaderFrame(session, r)
+            }, captureHandler)
+            synchronized(session.readerLock) {
+                val old = session.imageReader
+                session.imageReader = newReader
+                runCatching { old?.close() }
+            }
+            runOnMainBlocking {
+                vd.surface = newReader.surface
+                session.webView?.invalidate()
+                session.webView?.postInvalidateOnAnimation()
+                if (session.lastFrameJpeg == null) {
+                    captureSoftwareFrameAsync(session)
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed switching codec surface: ${e.message}")
+        }
+    }
+
+    private fun createDesktopDensityContext(baseContext: Context, display: Display?): Context {
+        val displayCtx = if (display != null) baseContext.createDisplayContext(display) else baseContext
+        val config = Configuration(displayCtx.resources.configuration).apply {
+            densityDpi = DESKTOP_DENSITY_DPI
+            fontScale = 1.0f
+        }
+        return displayCtx.createConfigurationContext(config)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun initWebViewSession(appContext: Context, session: LiveHostSession, initialUrl: String) {
         runOnMainBlocking {
             try {
-                val wv = WebView(appContext).apply {
+                var webViewContext: Context = createDesktopDensityContext(appContext, null)
+                var mountedInPresentation = false
+
+                try {
+                    val activeActivity = hostActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+                    val canUseOverlay = Settings.canDrawOverlays(appContext)
+                    if (activeActivity != null || canUseOverlay) {
+                        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                        val h264Surface = if (session.preferH264) {
+                            startH264Encoder(session, session.width, session.height)
+                        } else {
+                            null
+                        }
+
+                        val targetSurface: Surface = if (h264Surface != null) {
+                            h264Surface
+                        } else {
+                            val reader = ImageReader.newInstance(session.width, session.height, PixelFormat.RGBA_8888, 3)
+                            reader.setOnImageAvailableListener({ r ->
+                                processImageReaderFrame(session, r)
+                            }, captureHandler)
+                            synchronized(session.readerLock) {
+                                session.imageReader = reader
+                            }
+                            reader.surface
+                        }
+
+                        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                        val vd = dm.createVirtualDisplay(
+                            "OmniOS-Web-${session.sessionId}",
+                            session.width,
+                            session.height,
+                            DESKTOP_DENSITY_DPI,
+                            targetSurface,
+                            flags
+                        )
+
+                        if (vd != null && vd.display != null) {
+                            session.virtualDisplay = vd
+                            val presOuterContext: Context = activeActivity ?: appContext
+                            val useOverlayType = activeActivity == null
+                            webViewContext = createDesktopDensityContext(presOuterContext, vd.display)
+                            val root = FrameLayout(webViewContext).apply {
+                                setBackgroundColor(Color.WHITE)
+                                layoutParams = ViewGroup.LayoutParams(session.width, session.height)
+                            }
+                            session.rootContainer = root
+
+                            val pres = OffscreenWebPresentation(
+                                outerContext = presOuterContext,
+                                display = vd.display,
+                                rootContainer = root,
+                                useOverlayWindowType = useOverlayType
+                            )
+                            pres.show()
+                            pres.window?.setLayout(session.width, session.height)
+                            session.presentation = pres
+                            mountedInPresentation = true
+                            session.hardwareAccelerated = true
+                            Log.i(
+                                TAG,
+                                "Started Hardware VirtualDisplay WebView (${session.width}x${session.height} @ ${DESKTOP_DENSITY_DPI}dpi, h264=${session.h264Active})"
+                            )
+                        } else {
+                            stopH264Encoder(session)
+                            synchronized(session.readerLock) {
+                                runCatching { session.imageReader?.close() }
+                                session.imageReader = null
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Hardware Presentation unavailable, using 160dpi offscreen WebView fallback: ${e.message}")
+                    stopH264Encoder(session)
+                    runCatching { session.presentation?.dismiss() }
+                    runCatching { session.virtualDisplay?.release() }
+                    synchronized(session.readerLock) {
+                        runCatching { session.imageReader?.close() }
+                        session.imageReader = null
+                    }
+                    session.presentation = null
+                    session.virtualDisplay = null
+                    session.hardwareAccelerated = false
+                }
+
+                val wv = WebView(webViewContext).apply {
                     setBackgroundColor(Color.WHITE)
                     isFocusable = true
                     isFocusableInTouchMode = true
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    setInitialScale(100)
+                    if (mountedInPresentation) {
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    } else {
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    }
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         databaseEnabled = true
+                        cacheMode = WebSettings.LOAD_DEFAULT
                         useWideViewPort = true
-                        loadWithOverviewMode = true
+                        loadWithOverviewMode = false
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        userAgentString = DESKTOP_USER_AGENT
+                        userAgentString = if (session.desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
                         setSupportZoom(true)
                         builtInZoomControls = false
                         displayZoomControls = false
                         allowFileAccess = true
                         allowContentAccess = true
+                        textZoom = 100
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            offscreenPreRaster = true
+                        }
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -557,13 +1210,58 @@ object OmniOSHostFrameStreamEngine {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             session.progress = newProgress
                             session.isLoading = newProgress < 100
-                            captureWebViewFrameAsync(session)
+                            session.publishStatusUpdate()
+                            if (!session.hardwareAccelerated) triggerWebFrameRefresh(session)
                         }
 
                         override fun onReceivedTitle(view: WebView?, title: String?) {
                             if (!title.isNullOrBlank()) {
                                 session.currentTitle = title
+                                session.publishStatusUpdate()
                             }
+                        }
+
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            request ?: return
+                            val allowed = request.resources.filter {
+                                it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
+                                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                            }.toTypedArray()
+                            if (allowed.isNotEmpty()) {
+                                request.grant(allowed)
+                            } else {
+                                request.deny()
+                            }
+                        }
+
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            val root = session.rootContainer
+                            if (view == null || root == null) {
+                                callback?.onCustomViewHidden()
+                                return
+                            }
+                            session.customVideoView?.let { old -> root.removeView(old) }
+                            session.customVideoView = view
+                            session.customViewCallback = callback
+                            root.addView(
+                                view,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                            view.bringToFront()
+                        }
+
+                        override fun onHideCustomView() {
+                            val root = session.rootContainer
+                            session.customVideoView?.let { v ->
+                                root?.removeView(v)
+                            }
+                            session.customVideoView = null
+                            session.customViewCallback?.onCustomViewHidden()
+                            session.customViewCallback = null
                         }
                     }
 
@@ -577,6 +1275,16 @@ object OmniOSHostFrameStreamEngine {
                                 session.currentUrl = target
                                 return false
                             }
+                            if (target.startsWith("intent://")) {
+                                val fallbackUrl = Regex("S\\.browser_fallback_url=([^;]+)")
+                                    .find(target)
+                                    ?.groupValues?.getOrNull(1)
+                                    ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+                                if (!fallbackUrl.isNullOrBlank()) {
+                                    view?.loadUrl(fallbackUrl)
+                                }
+                                return true
+                            }
                             return true
                         }
 
@@ -585,7 +1293,8 @@ object OmniOSHostFrameStreamEngine {
                             session.isLoading = true
                             session.canGoBack = view?.canGoBack() == true
                             session.canGoForward = view?.canGoForward() == true
-                            captureWebViewFrameAsync(session)
+                            session.publishStatusUpdate()
+                            if (!session.hardwareAccelerated) triggerWebFrameRefresh(session)
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -595,46 +1304,190 @@ object OmniOSHostFrameStreamEngine {
                             session.progress = 100
                             session.canGoBack = view?.canGoBack() == true
                             session.canGoForward = view?.canGoForward() == true
-                            captureWebViewFrameAsync(session)
+                            runCatching { CookieManager.getInstance().flush() }
+                            session.publishStatusUpdate()
+                            if (!session.hardwareAccelerated) {
+                                triggerWebFrameRefresh(session)
+                            } else {
+                                if (session.h264Active) requestH264SyncFrame(session)
+                                view?.postInvalidateOnAnimation()
+                            }
                         }
                     }
                 }
 
                 session.webView = wv
-                resizeWebSessionInternal(session, session.width, session.height)
+                if (mountedInPresentation) {
+                    session.rootContainer?.addView(
+                        wv,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                    wv.onResume()
+                    wv.resumeTimers()
+                } else {
+                    allocateSoftwareSurface(session, session.width, session.height)
+                }
+
                 if (initialUrl.isNotBlank()) {
                     val normalized = normalizeUrlOrSearch(initialUrl)
                     session.currentUrl = normalized
                     session.currentTitle = normalized
                     wv.loadUrl(normalized)
                 }
-                startWebFramePump(session)
+
+                startSessionWatchdogAndFallbackPump(session)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize host WebView session: ${e.message}")
             }
         }
     }
 
+    /**
+     * Background-thread GPU frame reader for VirtualDisplay + ImageReader fallback.
+     */
+    private fun processImageReaderFrame(session: LiveHostSession, reader: ImageReader) {
+        if (session.closed || session.isHibernated) return
+        val image = try {
+            reader.acquireLatestImage()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        try {
+            val now = SystemClock.uptimeMillis()
+            if (now - session.lastEncodedMs < 32L) {
+                return
+            }
+            if (!session.encodingInFlight.compareAndSet(false, true)) {
+                return
+            }
+
+            val imgW = image.width
+            val imgH = image.height
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            val rowPadding = rowStride - pixelStride * imgW
+            val strideWidth = imgW + rowPadding / pixelStride
+
+            val snapshotBmp = synchronized(session.readerLock) {
+                if (session.closed) null
+                else {
+                    var reusable = session.hwCopyBitmap
+                    if (reusable == null || reusable.isRecycled || reusable.width != strideWidth || reusable.height != imgH) {
+                        runCatching { reusable?.recycle() }
+                        reusable = Bitmap.createBitmap(strideWidth, imgH, Bitmap.Config.ARGB_8888)
+                        session.hwCopyBitmap = reusable
+                    }
+                    reusable.copyPixelsFromBuffer(buffer)
+                    if (strideWidth == imgW) {
+                        reusable.copy(Bitmap.Config.ARGB_8888, false)
+                    } else {
+                        Bitmap.createBitmap(reusable, 0, 0, imgW, imgH)
+                    }
+                }
+            }
+
+            session.lastHwFrameMs = now
+            session.lastEncodedMs = now
+
+            if (snapshotBmp == null) {
+                session.encodingInFlight.set(false)
+                return
+            }
+
+            val quality = if (now - session.lastTouchedMs < 1500L) 74 else 82
+            encodeExecutor.execute {
+                try {
+                    if (!session.closed) {
+                        val baos = ByteArrayOutputStream(64 * 1024)
+                        snapshotBmp.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                        session.publishBinaryFrame(baos.toByteArray(), isJpeg = true)
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "HW JPEG encode warning: ${e.message}")
+                } finally {
+                    runCatching { snapshotBmp.recycle() }
+                    session.encodingInFlight.set(false)
+                }
+            }
+        } catch (e: Throwable) {
+            session.encodingInFlight.set(false)
+            Log.w(TAG, "ImageReader frame warning: ${e.message}")
+        } finally {
+            runCatching { image.close() }
+        }
+    }
+
+    private fun allocateSoftwareSurface(session: LiveHostSession, w: Int, h: Int) {
+        val wv = session.webView ?: return
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+        wv.measure(widthSpec, heightSpec)
+        wv.layout(0, 0, w, h)
+        runCatching { session.softwareBitmap?.recycle() }
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        session.softwareBitmap = bmp
+        session.softwareCanvas = Canvas(bmp)
+    }
+
     private fun resizeWebSessionIfNeeded(session: LiveHostSession, w: Int, h: Int) {
-        if (session.width == w && session.height == h) return
+        if (abs(session.width - w) < 4 && abs(session.height - h) < 4) return
         runOnMainBlocking {
             resizeWebSessionInternal(session, w, h)
         }
     }
 
     private fun resizeWebSessionInternal(session: LiveHostSession, w: Int, h: Int) {
-        session.width = w
-        session.height = h
-        val wv = session.webView ?: return
-        val widthSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
-        wv.measure(widthSpec, heightSpec)
-        wv.layout(0, 0, w, h)
+        if (session.closed) return
+        val safeW = alignEven(w, 360, 1920)
+        val safeH = alignEven(h, 260, 1200)
+        if (session.width == safeW && session.height == safeH) return
+        session.width = safeW
+        session.height = safeH
 
-        runCatching { session.renderBitmap?.recycle() }
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        session.renderBitmap = bmp
-        session.renderCanvas = Canvas(bmp)
+        val vd = session.virtualDisplay
+        val pres = session.presentation
+        if (session.hardwareAccelerated && vd != null && pres != null) {
+            try {
+                vd.resize(safeW, safeH, DESKTOP_DENSITY_DPI)
+                if (session.preferH264) {
+                    val newH264Surf = startH264Encoder(session, safeW, safeH)
+                    if (newH264Surf != null) {
+                        vd.surface = newH264Surf
+                    } else {
+                        switchSessionCodecSurface(session, useH264 = false)
+                    }
+                } else {
+                    val newReader = ImageReader.newInstance(safeW, safeH, PixelFormat.RGBA_8888, 3)
+                    newReader.setOnImageAvailableListener({ r ->
+                        processImageReaderFrame(session, r)
+                    }, captureHandler)
+                    vd.surface = newReader.surface
+                    synchronized(session.readerLock) {
+                        val oldReader = session.imageReader
+                        session.imageReader = newReader
+                        runCatching { oldReader?.close() }
+                    }
+                }
+                pres.window?.setLayout(safeW, safeH)
+                session.rootContainer?.layoutParams = ViewGroup.LayoutParams(safeW, safeH)
+                session.rootContainer?.requestLayout()
+                session.webView?.requestLayout()
+                session.webView?.postInvalidateOnAnimation()
+                session.publishStatusUpdate()
+                return
+            } catch (e: Throwable) {
+                Log.w(TAG, "VirtualDisplay resize warning: ${e.message}")
+            }
+        }
+        allocateSoftwareSurface(session, safeW, safeH)
+        triggerWebFrameRefresh(session)
+        session.publishStatusUpdate()
     }
 
     private fun navigateWebSession(session: LiveHostSession, rawUrl: String) {
@@ -645,63 +1498,120 @@ object OmniOSHostFrameStreamEngine {
             session.progress = 10
             session.webView?.loadUrl(target)
         }
-        captureWebViewFrameAsync(session)
+        if (!session.hardwareAccelerated) {
+            triggerWebFrameRefresh(session)
+        }
     }
 
-    private fun startWebFramePump(session: LiveHostSession) {
-        if (!session.frameCaptureRunning.compareAndSet(false, true)) return
-        val pump = object : Runnable {
+    /**
+     * Handles background hibernation when no client is watching, idle session cleanup,
+     * and software fallback capture ONLY when Hardware VirtualDisplay is unavailable.
+     */
+    private fun startSessionWatchdogAndFallbackPump(session: LiveHostSession) {
+        if (!session.fallbackPumpRunning.compareAndSet(false, true)) return
+        val runnable = object : Runnable {
             override fun run() {
                 if (session.closed) {
-                    session.frameCaptureRunning.set(false)
+                    session.fallbackPumpRunning.set(false)
                     return
                 }
                 val idleMs = System.currentTimeMillis() - session.lastTouchedMs
-                if (idleMs > 180_000L) {
+                if (idleMs > 300_000L && session.frameListeners.isEmpty()) {
                     closeSession(session.sessionId)
                     return
                 }
-                captureWebViewFrameOnMain(session)
-                val interval = if (idleMs < 8_000L || session.isLoading) 80L else 350L
-                mainHandler.postDelayed(this, interval)
+
+                // Automatic Background Hibernation: if no frame listeners are attached or client is hidden for >3s
+                if ((session.frameListeners.isEmpty() || !session.clientVisible) && idleMs > 3_000L) {
+                    if (!session.isHibernated) {
+                        setSessionHibernated(session, true)
+                    }
+                    mainHandler.postDelayed(this, 1800L)
+                    return
+                } else if (session.isHibernated && session.frameListeners.isNotEmpty() && session.clientVisible) {
+                    setSessionHibernated(session, false)
+                }
+
+                session.webView?.let { wv ->
+                    val prevUrl = session.currentUrl
+                    val prevTitle = session.currentTitle
+                    session.canGoBack = wv.canGoBack()
+                    session.canGoForward = wv.canGoForward()
+                    if (!wv.url.isNullOrBlank()) session.currentUrl = wv.url.orEmpty()
+                    if (!wv.title.isNullOrBlank()) session.currentTitle = wv.title.orEmpty()
+                    if (session.currentUrl != prevUrl || session.currentTitle != prevTitle) {
+                        session.publishStatusUpdate()
+                    }
+                }
+
+                if (session.hardwareAccelerated) {
+                    if (session.lastHwFrameMs == 0L || session.isLoading) {
+                        session.webView?.postInvalidateOnAnimation()
+                    }
+                    mainHandler.postDelayed(this, 1000L)
+                } else {
+                    captureSoftwareFrameAsync(session)
+                    val interval = if (idleMs < 6_000L || session.isLoading) 75L else 350L
+                    mainHandler.postDelayed(this, interval)
+                }
             }
         }
-        mainHandler.postDelayed(pump, 100L)
+        mainHandler.postDelayed(runnable, 220L)
     }
 
-    private fun captureWebViewFrameAsync(session: LiveHostSession) {
-        mainHandler.post { captureWebViewFrameOnMain(session) }
+    private fun triggerWebFrameRefresh(session: LiveHostSession) {
+        if (session.closed || session.isHibernated) return
+        mainHandler.post {
+            if (session.hardwareAccelerated) {
+                session.webView?.postInvalidateOnAnimation()
+            } else {
+                captureSoftwareFrameAsync(session)
+            }
+        }
     }
 
-    private fun captureWebViewFrameSync(session: LiveHostSession) {
-        runOnMainBlocking { captureWebViewFrameOnMain(session) }
-    }
-
-    private fun captureWebViewFrameOnMain(session: LiveHostSession) {
-        if (session.closed) return
-        val wv = session.webView ?: return
-        val bmp = session.renderBitmap ?: return
-        val canvas = session.renderCanvas ?: return
+    private fun captureSoftwareFrameAsync(session: LiveHostSession) {
+        if (session.closed || session.isHibernated) return
+        if (!session.encodingInFlight.compareAndSet(false, true)) return
+        val wv = session.webView
+        if (wv == null) {
+            session.encodingInFlight.set(false)
+            return
+        }
         try {
-            if (wv.width != session.width || wv.height != session.height) {
-                wv.measure(
-                    View.MeasureSpec.makeMeasureSpec(session.width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(session.height, View.MeasureSpec.EXACTLY)
-                )
-                wv.layout(0, 0, session.width, session.height)
+            if (session.softwareBitmap == null || session.softwareBitmap!!.isRecycled ||
+                session.softwareBitmap!!.width != session.width || session.softwareBitmap!!.height != session.height
+            ) {
+                allocateSoftwareSurface(session, session.width, session.height)
+            }
+            val bmp = session.softwareBitmap ?: run {
+                session.encodingInFlight.set(false)
+                return
+            }
+            val canvas = session.softwareCanvas ?: run {
+                session.encodingInFlight.set(false)
+                return
             }
             canvas.drawColor(Color.WHITE)
             wv.draw(canvas)
-            val baos = ByteArrayOutputStream(64 * 1024)
-            bmp.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-            session.lastFrameJpeg = baos.toByteArray()
-            session.frameSeq++
-            session.canGoBack = wv.canGoBack()
-            session.canGoForward = wv.canGoForward()
-            if (!wv.url.isNullOrBlank()) session.currentUrl = wv.url.orEmpty()
-            if (!wv.title.isNullOrBlank()) session.currentTitle = wv.title.orEmpty()
-        } catch (e: Exception) {
-            Log.w(TAG, "WebView frame capture warning: ${e.message}")
+            val copy = bmp.copy(Bitmap.Config.ARGB_8888, false)
+            encodeExecutor.execute {
+                try {
+                    if (!session.closed) {
+                        val baos = ByteArrayOutputStream(64 * 1024)
+                        copy.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+                        session.publishBinaryFrame(baos.toByteArray(), isJpeg = true)
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "SW JPEG encode warning: ${e.message}")
+                } finally {
+                    runCatching { copy.recycle() }
+                    session.encodingInFlight.set(false)
+                }
+            }
+        } catch (e: Throwable) {
+            session.encodingInFlight.set(false)
+            Log.w(TAG, "Software capture warning: ${e.message}")
         }
     }
 
@@ -745,8 +1655,8 @@ object OmniOSHostFrameStreamEngine {
             val renderer = session.pdfRenderer ?: return
             if (session.pdfPageCount <= 0) return
             val pageIdx = session.pdfPage.coerceIn(0, session.pdfPageCount - 1)
-            val canvasW = session.width.coerceIn(640, 1920)
-            val canvasH = session.height.coerceIn(360, 1080)
+            val canvasW = alignEven(session.width, 360, 1920)
+            val canvasH = alignEven(session.height, 260, 1200)
             try {
                 renderer.openPage(pageIdx).use { page ->
                     val rotated = session.pdfRotation % 180 != 0
@@ -810,8 +1720,7 @@ object OmniOSHostFrameStreamEngine {
 
                     val baos = ByteArrayOutputStream(96 * 1024)
                     frameBmp.compress(Bitmap.CompressFormat.JPEG, 88, baos)
-                    session.lastFrameJpeg = baos.toByteArray()
-                    session.frameSeq++
+                    session.publishBinaryFrame(baos.toByteArray(), isJpeg = true)
                     pageBmp.recycle()
                     frameBmp.recycle()
                 }
@@ -847,7 +1756,6 @@ object OmniOSHostFrameStreamEngine {
             kcm.getEvents(key.toCharArray())?.forEach { ev -> wv.dispatchKeyEvent(ev) }
         }
 
-        // Also dispatch synthetic KeyboardEvent inside DOM for complex web apps like Photopea
         val safeKey = JSONObject.quote(key)
         wv.evaluateJavascript(
             """

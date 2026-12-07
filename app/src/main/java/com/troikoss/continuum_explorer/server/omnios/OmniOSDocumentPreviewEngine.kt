@@ -9,18 +9,23 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import org.apache.poi.ss.usermodel.CellType
 import org.apache.poi.ss.usermodel.DataFormatter
 import org.apache.poi.ss.usermodel.WorkbookFactory
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xslf.usermodel.XSLFPictureShape
 import org.apache.poi.xslf.usermodel.XSLFTable
 import org.apache.poi.xslf.usermodel.XSLFTextShape
+import org.apache.poi.xssf.usermodel.XSSFWorkbook
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -124,6 +129,22 @@ object OmniOSDocumentPreviewEngine {
                 "doc" -> extractLegacyDocPreview(file)
                 "pptx", "ppt" -> extractPptxPreview(file)
                 "xlsx", "xls" -> extractExcelPreview(file)
+                "csv", "tsv" -> extractCsvPreview(file, if (ext == "tsv") '\t' else ',')
+                "md", "markdown" -> JSONObject().apply {
+                    put("success", true)
+                    put("docType", "markdown")
+                    put("fileName", file.name)
+                    put("filePath", file.absolutePath)
+                    put("content", file.readText(Charsets.UTF_8))
+                }
+                "txt", "json", "xml", "html", "css", "js", "ts", "kt", "java", "py", "sh", "yaml", "yml", "ini", "log" -> JSONObject().apply {
+                    put("success", true)
+                    put("docType", "code")
+                    put("ext", ext)
+                    put("fileName", file.name)
+                    put("filePath", file.absolutePath)
+                    put("content", file.readText(Charsets.UTF_8))
+                }
                 else -> JSONObject().apply {
                     put("success", false)
                     put("error", "Unsupported office format: .$ext")
@@ -351,14 +372,20 @@ object OmniOSDocumentPreviewEngine {
                 for (sIdx in 0 until workbook.numberOfSheets) {
                     val sheet = workbook.getSheetAt(sIdx) ?: continue
                     val rowsArr = JSONArray()
+                    val formulasArr = JSONArray()
                     var maxCols = 0
-                    val lastRow = minOf(sheet.lastRowNum, 250)
+                    val lastRow = minOf(sheet.lastRowNum, 300)
                     for (rIdx in 0..lastRow) {
                         val row = sheet.getRow(rIdx)
-                        if (row == null) continue
-                        val lastCell = minOf(row.lastCellNum.toInt().coerceAtLeast(0), 40)
+                        if (row == null) {
+                            rowsArr.put(JSONArray())
+                            formulasArr.put(JSONArray())
+                            continue
+                        }
+                        val lastCell = minOf(row.lastCellNum.toInt().coerceAtLeast(0), 52)
                         if (lastCell > maxCols) maxCols = lastCell
                         val rowCells = JSONArray()
+                        val rowFormulas = JSONArray()
                         for (cIdx in 0 until lastCell) {
                             val cell = row.getCell(cIdx)
                             val formatted = try {
@@ -368,16 +395,28 @@ object OmniOSDocumentPreviewEngine {
                             } catch (_: Exception) {
                                 cell?.toString().orEmpty()
                             }
+                            val rawFormula = try {
+                                if (cell != null && cell.cellType == CellType.FORMULA) {
+                                    "=" + cell.cellFormula
+                                } else {
+                                    formatted
+                                }
+                            } catch (_: Exception) {
+                                formatted
+                            }
                             rowCells.put(formatted)
+                            rowFormulas.put(rawFormula)
                         }
                         rowsArr.put(rowCells)
+                        formulasArr.put(rowFormulas)
                     }
 
                     sheetsArr.put(
                         JSONObject().apply {
                             put("name", sheet.sheetName ?: "Sheet ${sIdx + 1}")
-                            put("columns", maxCols)
+                            put("columns", maxCols.coerceAtLeast(8))
                             put("rows", rowsArr)
+                            put("formulas", formulasArr)
                         }
                     )
                 }
@@ -392,6 +431,59 @@ object OmniOSDocumentPreviewEngine {
                 }
             }
         }
+    }
+
+    private fun extractCsvPreview(file: File, delimiter: Char): JSONObject {
+        val lines = file.readLines(Charsets.UTF_8).take(400)
+        val rowsArr = JSONArray()
+        var maxCols = 8
+        for (line in lines) {
+            val rowCells = JSONArray()
+            val cells = parseCsvLine(line, delimiter)
+            if (cells.size > maxCols) maxCols = cells.size
+            cells.forEach { rowCells.put(it) }
+            rowsArr.put(rowCells)
+        }
+        val sheetObj = JSONObject().apply {
+            put("name", file.nameWithoutExtension.ifBlank { "Sheet 1" })
+            put("columns", maxCols)
+            put("rows", rowsArr)
+            put("formulas", rowsArr)
+        }
+        return JSONObject().apply {
+            put("success", true)
+            put("docType", "sheets")
+            put("fileName", file.name)
+            put("filePath", file.absolutePath)
+            put("sheetCount", 1)
+            put("sheets", JSONArray().put(sheetObj))
+        }
+    }
+
+    private fun parseCsvLine(line: String, delimiter: Char): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if (c == '"') {
+                if (inQuotes && i + 1 < line.length && line[i + 1] == '"') {
+                    sb.append('"')
+                    i++
+                } else {
+                    inQuotes = !inQuotes
+                }
+            } else if (c == delimiter && !inQuotes) {
+                out.add(sb.toString())
+                sb.clear()
+            } else {
+                sb.append(c)
+            }
+            i++
+        }
+        out.add(sb.toString())
+        return out
     }
 
     /**
@@ -966,6 +1058,343 @@ object OmniOSDocumentPreviewEngine {
             "https://$trimmed"
         } else {
             "https://html.duckduckgo.com/html/?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        }
+    }
+
+    /**
+     * Saves edits from OmniOS Office Suite back to the real host file (.docx, .xlsx, .csv, .pptx, .md, .txt/code).
+     */
+    fun saveOfficeDocumentJson(file: File, payload: JSONObject): JSONObject {
+        val ext = file.extension.lowercase(Locale.ROOT)
+        return try {
+            file.parentFile?.let { if (!it.exists()) it.mkdirs() }
+            when (ext) {
+                "docx" -> saveDocxFile(file, payload)
+                "xlsx" -> saveXlsxFile(file, payload)
+                "csv", "tsv" -> saveCsvFile(file, payload, if (ext == "tsv") '\t' else ',')
+                "pptx" -> savePptxFile(file, payload)
+                else -> {
+                    val content = payload.optString("content", "")
+                    file.writeText(content, Charsets.UTF_8)
+                    JSONObject().apply {
+                        put("success", true)
+                        put("filePath", file.absolutePath)
+                        put("fileName", file.name)
+                        put("sizeBytes", file.length())
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("success", false)
+                put("error", e.message ?: "Failed to save document")
+            }
+        }
+    }
+
+    /**
+     * Creates a new Office/Markdown/Code file in the target directory and initializes it with valid OOXML or text structure.
+     */
+    fun createNewOfficeDocument(targetDir: File, rawName: String, docType: String): JSONObject {
+        return try {
+            if (!targetDir.exists()) targetDir.mkdirs()
+            val defaultExt = when (docType.lowercase(Locale.ROOT)) {
+                "word", "docx" -> "docx"
+                "sheets", "xlsx" -> "xlsx"
+                "csv" -> "csv"
+                "slides", "pptx" -> "pptx"
+                "markdown", "md" -> "md"
+                else -> "txt"
+            }
+            val cleanBase = rawName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Untitled.$defaultExt" }
+            val finalName = if (cleanBase.contains('.')) cleanBase else "$cleanBase.$defaultExt"
+            var targetFile = File(targetDir, finalName)
+            var counter = 1
+            while (targetFile.exists()) {
+                val base = finalName.substringBeforeLast('.')
+                val ext = finalName.substringAfterLast('.', defaultExt)
+                targetFile = File(targetDir, "${base}_$counter.$ext")
+                counter++
+            }
+
+            val ext = targetFile.extension.lowercase(Locale.ROOT)
+            when (ext) {
+                "docx" -> {
+                    val initPayload = JSONObject().apply {
+                        put("blocks", JSONArray().apply {
+                            put(JSONObject().put("tag", "h1").put("text", targetFile.nameWithoutExtension))
+                            put(JSONObject().put("tag", "p").put("text", "Start typing your document here..."))
+                        })
+                    }
+                    saveDocxFile(targetFile, initPayload)
+                }
+                "xlsx" -> {
+                    val rows = JSONArray().apply {
+                        put(JSONArray().put("Item").put("Category").put("Qty").put("Price").put("Total"))
+                        put(JSONArray().put("Sample A").put("Core").put("2").put("150").put("=C2*D2"))
+                        put(JSONArray().put("Sample B").put("Add-on").put("3").put("80").put("=C3*D3"))
+                        put(JSONArray().put("Grand Total").put("").put("=SUM(C2:C3)").put("").put("=SUM(E2:E3)"))
+                    }
+                    val sheet = JSONObject().apply {
+                        put("name", "Sheet 1")
+                        put("rows", rows)
+                    }
+                    saveXlsxFile(targetFile, JSONObject().put("sheets", JSONArray().put(sheet)))
+                }
+                "pptx" -> {
+                    val slides = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("title", targetFile.nameWithoutExtension)
+                            put("bullets", JSONArray().put("Executive overview & key objectives").put("Created in OmniOS Office Suite"))
+                        })
+                    }
+                    savePptxFile(targetFile, JSONObject().put("slides", slides))
+                }
+                "md", "markdown" -> {
+                    targetFile.writeText("# ${targetFile.nameWithoutExtension}\n\n- [x] Ready to edit in OmniOS\n- [ ] Add notes and tables\n", Charsets.UTF_8)
+                }
+                else -> {
+                    targetFile.writeText("", Charsets.UTF_8)
+                }
+            }
+
+            buildOfficePreviewJson(targetFile).apply {
+                put("created", true)
+                put("filePath", targetFile.absolutePath)
+                put("fileName", targetFile.name)
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("success", false)
+                put("error", e.message ?: "Unable to create file")
+            }
+        }
+    }
+
+    /**
+     * Extracts per-page searchable text from a PDF using PdfBox-Android.
+     */
+    fun extractPdfSearchTextJson(file: File): JSONObject {
+        return try {
+            PDDocument.load(file).use { doc ->
+                val stripper = PDFTextStripper()
+                val pagesArr = JSONArray()
+                val total = minOf(doc.numberOfPages, 120)
+                for (p in 1..total) {
+                    stripper.startPage = p
+                    stripper.endPage = p
+                    val text = runCatching { stripper.getText(doc).trim() }.getOrDefault("")
+                    pagesArr.put(JSONObject().apply {
+                        put("page", p - 1)
+                        put("text", text)
+                    })
+                }
+                JSONObject().apply {
+                    put("success", true)
+                    put("pageCount", doc.numberOfPages)
+                    put("pages", pagesArr)
+                }
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("success", false)
+                put("error", e.message ?: "PDF text extraction failed")
+            }
+        }
+    }
+
+    private fun saveDocxFile(file: File, payload: JSONObject): JSONObject {
+        XWPFDocument().use { doc ->
+            val blocks = payload.optJSONArray("blocks")
+            if (blocks != null && blocks.length() > 0) {
+                for (i in 0 until blocks.length()) {
+                    val blk = blocks.optJSONObject(i) ?: continue
+                    val tag = blk.optString("tag", "p").lowercase(Locale.ROOT)
+                    if (tag == "table") {
+                        val rows = blk.optJSONArray("rows") ?: continue
+                        if (rows.length() == 0) continue
+                        val firstRow = rows.optJSONArray(0)
+                        val cols = (firstRow?.length() ?: 1).coerceAtLeast(1)
+                        val table = doc.createTable(rows.length(), cols)
+                        for (r in 0 until rows.length()) {
+                            val rArr = rows.optJSONArray(r) ?: continue
+                            val tableRow = table.getRow(r)
+                            for (c in 0 until minOf(cols, rArr.length())) {
+                                tableRow.getCell(c)?.text = rArr.optString(c, "")
+                            }
+                        }
+                    } else {
+                        val text = blk.optString("text", "").trim()
+                        if (text.isEmpty() && tag == "p") continue
+                        val para = doc.createParagraph()
+                        val run = para.createRun()
+                        when (tag) {
+                            "h1" -> {
+                                run.isBold = true
+                                run.fontSize = 22
+                            }
+                            "h2" -> {
+                                run.isBold = true
+                                run.fontSize = 17
+                            }
+                            "h3" -> {
+                                run.isBold = true
+                                run.fontSize = 14
+                            }
+                            "blockquote" -> {
+                                run.isItalic = true
+                                run.fontSize = 12
+                            }
+                            "li" -> {
+                                run.fontSize = 11
+                                run.setText("• $text")
+                            }
+                            else -> {
+                                run.fontSize = 11
+                            }
+                        }
+                        if (tag != "li") {
+                            run.setText(text)
+                        }
+                    }
+                }
+            } else {
+                val plainText = payload.optString("plainText", "")
+                plainText.lines().forEach { line ->
+                    val p = doc.createParagraph()
+                    val r = p.createRun()
+                    r.fontSize = 11
+                    r.setText(line)
+                }
+            }
+            FileOutputStream(file).use { fos ->
+                doc.write(fos)
+            }
+        }
+        return JSONObject().apply {
+            put("success", true)
+            put("filePath", file.absolutePath)
+            put("fileName", file.name)
+            put("sizeBytes", file.length())
+        }
+    }
+
+    private fun saveXlsxFile(file: File, payload: JSONObject): JSONObject {
+        XSSFWorkbook().use { wb ->
+            val sheets = payload.optJSONArray("sheets") ?: JSONArray()
+            if (sheets.length() == 0) {
+                wb.createSheet("Sheet 1")
+            } else {
+                for (sIdx in 0 until sheets.length()) {
+                    val sObj = sheets.optJSONObject(sIdx) ?: continue
+                    val rawName = sObj.optString("name", "Sheet ${sIdx + 1}").ifBlank { "Sheet ${sIdx + 1}" }
+                    val sheet = wb.createSheet(rawName)
+                    val rows = sObj.optJSONArray("rows") ?: continue
+                    for (rIdx in 0 until rows.length()) {
+                        val rArr = rows.optJSONArray(rIdx) ?: continue
+                        val row = sheet.createRow(rIdx)
+                        for (cIdx in 0 until rArr.length()) {
+                            val rawVal = rArr.optString(cIdx, "")
+                            if (rawVal.isEmpty()) continue
+                            val cell = row.createCell(cIdx)
+                            if (rawVal.startsWith("=") && rawVal.length > 1) {
+                                val expr = rawVal.substring(1).trim()
+                                try {
+                                    cell.cellFormula = expr
+                                } catch (_: Exception) {
+                                    cell.setCellValue(rawVal)
+                                }
+                            } else {
+                                val num = rawVal.toDoubleOrNull()
+                                if (num != null) {
+                                    cell.setCellValue(num)
+                                } else {
+                                    cell.setCellValue(rawVal)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            try {
+                wb.creationHelper.createFormulaEvaluator().evaluateAll()
+            } catch (_: Exception) {}
+            FileOutputStream(file).use { fos ->
+                wb.write(fos)
+            }
+        }
+        return JSONObject().apply {
+            put("success", true)
+            put("filePath", file.absolutePath)
+            put("fileName", file.name)
+            put("sizeBytes", file.length())
+        }
+    }
+
+    private fun saveCsvFile(file: File, payload: JSONObject, delimiter: Char): JSONObject {
+        val sheets = payload.optJSONArray("sheets")
+        val firstSheet = sheets?.optJSONObject(0)
+        val rows = firstSheet?.optJSONArray("rows") ?: payload.optJSONArray("rows") ?: JSONArray()
+        val sb = StringBuilder()
+        for (rIdx in 0 until rows.length()) {
+            val rArr = rows.optJSONArray(rIdx) ?: continue
+            for (cIdx in 0 until rArr.length()) {
+                if (cIdx > 0) sb.append(delimiter)
+                val v = rArr.optString(cIdx, "")
+                if (v.contains(delimiter) || v.contains('"') || v.contains('\n')) {
+                    sb.append('"').append(v.replace("\"", "\"\"")).append('"')
+                } else {
+                    sb.append(v)
+                }
+            }
+            sb.append('\n')
+        }
+        file.writeText(sb.toString(), Charsets.UTF_8)
+        return JSONObject().apply {
+            put("success", true)
+            put("filePath", file.absolutePath)
+            put("fileName", file.name)
+            put("sizeBytes", file.length())
+        }
+    }
+
+    private fun savePptxFile(file: File, payload: JSONObject): JSONObject {
+        XMLSlideShow().use { ppt ->
+            val slides = payload.optJSONArray("slides") ?: JSONArray()
+            for (i in 0 until slides.length()) {
+                val sObj = slides.optJSONObject(i) ?: continue
+                val slide = ppt.createSlide()
+                val titleText = sObj.optString("title", "Slide ${i + 1}")
+                val titleBox = slide.createTextBox()
+                val tp = titleBox.addNewTextParagraph()
+                val tr = tp.addNewTextRun()
+                tr.setText(titleText)
+                tr.fontSize = 26.0
+                tr.isBold = true
+
+                val bullets = sObj.optJSONArray("bullets")
+                if (bullets != null && bullets.length() > 0) {
+                    val bodyBox = slide.createTextBox()
+                    for (bIdx in 0 until bullets.length()) {
+                        val bText = bullets.optString(bIdx, "").trim()
+                        if (bText.isEmpty()) continue
+                        val bp = bodyBox.addNewTextParagraph()
+                        bp.isBullet = true
+                        val br = bp.addNewTextRun()
+                        br.setText(bText)
+                        br.fontSize = 18.0
+                    }
+                }
+            }
+            FileOutputStream(file).use { fos ->
+                ppt.write(fos)
+            }
+        }
+        return JSONObject().apply {
+            put("success", true)
+            put("filePath", file.absolutePath)
+            put("fileName", file.name)
+            put("sizeBytes", file.length())
         }
     }
 

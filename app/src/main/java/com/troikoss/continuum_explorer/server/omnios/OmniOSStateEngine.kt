@@ -6,7 +6,17 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
+import android.provider.Settings
+import android.telephony.CellSignalStrengthCdma
+import android.telephony.CellSignalStrengthGsm
+import android.telephony.CellSignalStrengthLte
+import android.telephony.CellSignalStrengthNr
+import android.telephony.CellSignalStrengthTdscdma
+import android.telephony.CellSignalStrengthWcdma
+import android.telephony.TelephonyManager
 import com.troikoss.continuum_explorer.server.ContinuumHubService
 import com.troikoss.continuum_explorer.server.ServerManager
 import com.troikoss.continuum_explorer.server.SyncPlayManager
@@ -90,13 +100,27 @@ data class OmniOSSystemStats(
     val cpuPercent: Int = 12,
     val ramSummary: String = "2.0 / 8.0 GB",
     val tempCelsius: Int = 34,
-    val batteryPercent: Int = 100
+    val batteryPercent: Int = 100,
+    val charging: Boolean = false,
+    val mobileBars: Int = 4,
+    val mobileType: String = "LTE",
+    val mobileDbm: Int = -82,
+    val carrierName: String = "Cellular",
+    val wifiBars: Int = 4,
+    val wifiConnected: Boolean = true
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("cpu", cpuPercent)
         put("ram", ramSummary)
         put("temp", tempCelsius)
         put("battery", batteryPercent)
+        put("charging", charging)
+        put("mobileBars", mobileBars)
+        put("mobileType", mobileType)
+        put("mobileDbm", mobileDbm)
+        put("carrierName", carrierName)
+        put("wifiBars", wifiBars)
+        put("wifiConnected", wifiConnected)
     }
 }
 
@@ -614,7 +638,15 @@ object OmniOSStateEngine {
                 val zone = json.optString("zone", "")
                 unfocusAllWindows(patches, excludeId = winId)
                 if (zone == "maximize") {
+                    val nx = if (json.has("x")) json.optInt("x", 0).coerceAtLeast(0) else 0
+                    val ny = if (json.has("y")) json.optInt("y", 0).coerceAtLeast(0) else 0
+                    val nw = if (json.has("width")) json.optInt("width", current.width).coerceAtLeast(320) else current.width
+                    val nh = if (json.has("height")) json.optInt("height", current.height).coerceAtLeast(220) else current.height
                     val updated = current.copy(
+                        x = nx,
+                        y = ny,
+                        width = nw,
+                        height = nh,
                         isMaximized = true,
                         isMinimized = false,
                         isFocused = true,
@@ -626,8 +658,16 @@ object OmniOSStateEngine {
                     windows[winId] = updated
                     patches.put(windowPatch("update", updated, needsRefresh = false))
                 } else if (zone == "unsnap" || zone.isBlank()) {
-                    val restoredW = if (current.preSnapWidth > 0) current.preSnapWidth else json.optInt("width", current.width)
-                    val restoredH = if (current.preSnapHeight > 0) current.preSnapHeight else json.optInt("height", current.height)
+                    val restoredW = when {
+                        json.has("width") -> json.optInt("width", current.width)
+                        current.preSnapWidth > 0 -> current.preSnapWidth
+                        else -> current.width
+                    }
+                    val restoredH = when {
+                        json.has("height") -> json.optInt("height", current.height)
+                        current.preSnapHeight > 0 -> current.preSnapHeight
+                        else -> current.height
+                    }
                     val nx = json.optInt("x", current.x).coerceAtLeast(0)
                     val ny = json.optInt("y", current.y).coerceAtLeast(0)
                     val updated = current.copy(
@@ -1046,11 +1086,102 @@ object OmniOSStateEngine {
             val activeNet = cm?.activeNetwork
             val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
             val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val wifiConnected = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+            // Real Wi-Fi signal strength bars (0..4)
+            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifiRssi = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && caps != null && caps.signalStrength != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED) {
+                    caps.signalStrength
+                } else {
+                    @Suppress("DEPRECATION")
+                    wifiManager?.connectionInfo?.rssi ?: -60
+                }
+            } catch (_: Exception) {
+                -60
+            }
+            val wifiBars = if (!wifiConnected) {
+                0
+            } else {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wifiManager != null) {
+                        val maxLevel = wifiManager.maxSignalLevel.coerceAtLeast(1)
+                        ((wifiManager.calculateSignalLevel(wifiRssi) * 4f) / maxLevel).toInt().coerceIn(1, 4)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.calculateSignalLevel(wifiRssi, 5).coerceIn(1, 4)
+                    }
+                } catch (_: Exception) {
+                    3
+                }
+            }
+
+            // Real Mobile Cellular Signal Strength (0..4 bars, dBm, 5G/LTE/4G/3G, carrier) via zero-permission API 28+ SignalStrength
+            val isAirplane = try {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+            } catch (_: Exception) {
+                false
+            }
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            val simState = try { tm?.simState ?: TelephonyManager.SIM_STATE_UNKNOWN } catch (_: Exception) { TelephonyManager.SIM_STATE_UNKNOWN }
+            val rawCarrier = try {
+                tm?.networkOperatorName?.takeIf { it.isNotBlank() }
+                    ?: tm?.simOperatorName?.takeIf { it.isNotBlank() }
+                    ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+
+            var mobileBars = 0
+            var mobileDbm = -110
+            var mobileType = "LTE"
+            var carrierName = rawCarrier.ifBlank { "Mobile" }
+
+            if (isAirplane) {
+                mobileBars = 0
+                mobileType = "Air"
+                carrierName = "Airplane Mode"
+            } else if (simState == TelephonyManager.SIM_STATE_ABSENT) {
+                mobileBars = 0
+                mobileType = "No SIM"
+                carrierName = "No SIM"
+            } else {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && tm != null) {
+                        val sig = tm.signalStrength
+                        if (sig != null) {
+                            mobileBars = sig.level.coerceIn(0, 4)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val cells = sig.cellSignalStrengths
+                                val primaryCell = cells.firstOrNull()
+                                if (primaryCell != null) {
+                                    mobileDbm = primaryCell.dbm
+                                }
+                                mobileType = when {
+                                    cells.any { it is CellSignalStrengthNr } -> "5G"
+                                    cells.any { it is CellSignalStrengthLte } -> "LTE"
+                                    cells.any { it is CellSignalStrengthWcdma || it is CellSignalStrengthTdscdma } -> "3G"
+                                    cells.any { it is CellSignalStrengthGsm || it is CellSignalStrengthCdma } -> "2G"
+                                    else -> "4G"
+                                }
+                            }
+                        } else {
+                            mobileBars = if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) 3 else 2
+                        }
+                    } else {
+                        mobileBars = 3
+                    }
+                } catch (_: Exception) {
+                    mobileBars = 3
+                }
+            }
+
             val nextConnLabel = when {
+                isAirplane && !wifiConnected -> "Airplane Mode"
                 caps == null -> "Hotspot / Local LAN"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> if (hasInternet) "Wi-Fi • Online" else "Wi-Fi • Local Only"
+                wifiConnected -> if (hasInternet) "Wi-Fi • Online" else "Wi-Fi • Local Only"
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet / USB • Online"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular + Hotspot"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "${carrierName.ifBlank { "Cellular" }} ($mobileType) • Hotspot"
                 else -> "Local LAN Active"
             }
             val connChanged = nextConnLabel != hostConnectivityLabel
@@ -1059,20 +1190,36 @@ object OmniOSStateEngine {
             OmniOSAudioRoutingManager.refreshDeviceAudioInfo()
             quickPanelVolume = OmniOSAudioRoutingManager.audioState.value.hostVolumePercent
 
+            val prevStats = _systemStats.value
             val stats = OmniOSSystemStats(
                 cpuPercent = memPct,
                 ramSummary = ramStr,
                 tempCelsius = tempC,
-                batteryPercent = pct
+                batteryPercent = pct,
+                charging = isCharging,
+                mobileBars = mobileBars,
+                mobileType = mobileType,
+                mobileDbm = mobileDbm,
+                carrierName = carrierName,
+                wifiBars = wifiBars,
+                wifiConnected = wifiConnected
             )
             _systemStats.value = stats
 
-            val patches = JSONArray().put(JSONObject().apply {
-                put("type", "update")
-                put("entity", "systemStats")
-                put("id", "host")
-                put("data", stats.toJson())
-            })
+            // Background efficiency: skip delta broadcast if nothing changed
+            if (stats == prevStats && !connChanged) {
+                return
+            }
+
+            val patches = JSONArray()
+            if (stats != prevStats) {
+                patches.put(JSONObject().apply {
+                    put("type", "update")
+                    put("entity", "systemStats")
+                    put("id", "host")
+                    put("data", stats.toJson())
+                })
+            }
             if (connChanged) {
                 patches.put(JSONObject().apply {
                     put("type", "update")
@@ -1081,7 +1228,9 @@ object OmniOSStateEngine {
                     put("data", buildQuickPanelJson(OmniOSAdminConfigStore.settings.value))
                 })
             }
-            onDeltaBroadcast?.invoke(patches)
+            if (patches.length() > 0) {
+                onDeltaBroadcast?.invoke(patches)
+            }
         } catch (_: Exception) {}
     }
 

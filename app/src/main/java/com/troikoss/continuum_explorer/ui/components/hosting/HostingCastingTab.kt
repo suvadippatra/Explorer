@@ -316,8 +316,8 @@ fun HostingCastingTab(
                         }
                         Surface(
                             shape = RoundedCornerShape(24.dp),
-                            color = Color(0xFF060912),
-                            border = BorderStroke(1.8.dp, statusHaloColor.copy(alpha = 0.75f)),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, statusHaloColor.copy(alpha = 0.55f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("pixel_hardware_deck_monitor")
@@ -328,25 +328,21 @@ fun HostingCastingTab(
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                // Primary Full-Width OLED Touchpad & Physical Keyboard Launcher FIRST
+                                // Primary Material 3 Touchpad & Keyboard Launcher
                                 Button(
                                     onClick = {
                                         OmniOSStateEngine.setTouchpadFullScreenVisible(true)
                                     },
                                     shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF38BDF8),
-                                        contentColor = Color(0xFF020617)
-                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp.scaled(uiScale))
                                         .testTag("cast_open_touchpad_button")
                                 ) {
                                     Text(
-                                        text = "OLED Touchpad & Physical Keyboard",
+                                        text = "Touchpad & Keyboard",
                                         style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
                                 }

@@ -38,8 +38,10 @@ import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.pingPeriod
 import io.ktor.server.websocket.timeout
 import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
+import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CoroutineName
@@ -728,6 +730,75 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     call.respondText(previewJson.toString(), ContentType.Application.Json)
                 }
 
+                post("/api/files/office/save") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val path = body.optString("path", body.optString("filePath", "")).trim()
+                        if (path.isBlank()) {
+                            call.respondText("""{"success":false,"error":"Missing file path"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val file = File(path)
+                        if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file)) {
+                            call.respondText("""{"success":false,"error":"File is outside permitted host folders"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                            return@post
+                        }
+                        val result = OmniOSDocumentPreviewEngine.saveOfficeDocumentJson(file, body)
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    } catch (e: Exception) {
+                        call.respondText("""{"success":false,"error":${JSONObject.quote(e.message ?: "Save failed")}}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/files/office/create") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val requestedDir = body.optString("dirPath", "").trim()
+                        val rawName = body.optString("fileName", "Untitled").trim()
+                        val docType = body.optString("docType", "word").trim()
+                        val defaultUploadDir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                            "OmniOS_Uploads"
+                        ).apply { if (!exists()) runCatching { mkdirs() } }
+                        val targetDir = if (requestedDir.isNotBlank() && File(requestedDir).let { it.isDirectory && OmniOSAdminConfigStore.isFilePermittedForCasting(it) }) {
+                            File(requestedDir)
+                        } else {
+                            defaultUploadDir
+                        }
+                        val created = OmniOSDocumentPreviewEngine.createNewOfficeDocument(targetDir, rawName, docType)
+                        val createdPath = created.optString("filePath", "")
+                        if (createdPath.isNotBlank()) {
+                            OmniOSAdminConfigStore.addSharedPath(createdPath)
+                        }
+                        call.respondText(created.toString(), ContentType.Application.Json)
+                    } catch (e: Exception) {
+                        call.respondText("""{"success":false,"error":${JSONObject.quote(e.message ?: "Create failed")}}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                    }
+                }
+
+                get("/api/files/pdf/text") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val path = call.request.queryParameters["path"]?.trim().orEmpty()
+                    val file = File(path)
+                    if (!OmniOSAdminConfigStore.isFilePermittedForCasting(file) || !file.isFile) {
+                        call.respondText("""{"success":false,"error":"PDF is not in host-shared paths"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                        return@get
+                    }
+                    val textJson = OmniOSDocumentPreviewEngine.extractPdfSearchTextJson(file)
+                    call.respondText(textJson.toString(), ContentType.Application.Json)
+                }
+
                 get("/api/browser/proxy") {
                     if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
                         call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
@@ -1220,6 +1291,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         val target = body.optString("url", body.optString("path", ""))
                         val width = body.optInt("width", 1280)
                         val height = body.optInt("height", 720)
+                        val preferCodec = body.optString("preferCodec", "h264").ifBlank { "h264" }
                         if (mode == "pdf" && target.isNotBlank()) {
                             val pdfFile = File(target)
                             if (!OmniOSAdminConfigStore.isFilePermittedForCasting(pdfFile)) {
@@ -1233,7 +1305,8 @@ object OmniOSHostServer : OmniOSCastingBridge {
                             mode = mode,
                             urlOrPath = target,
                             width = width,
-                            height = height
+                            height = height,
+                            preferCodec = preferCodec
                         )
                         call.respondText(status.toJson().toString(), ContentType.Application.Json)
                     } catch (e: Exception) {
@@ -1309,6 +1382,82 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     }
                 }
 
+                webSocket("/api/omnios/live/ws") {
+                    val sid = call.request.queryParameters["sessionId"].orEmpty()
+                    val preferCodec = call.request.queryParameters["codec"]?.trim()?.ifBlank { "h264" } ?: "h264"
+                    if (sid.isBlank() || OmniOSHostFrameStreamEngine.getStatus(sid) == null) {
+                        close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "Live session not found"))
+                        return@webSocket
+                    }
+                    val frameChannel = Channel<ByteArray>(capacity = Channel.CONFLATED)
+                    val statusChannel = Channel<String>(capacity = Channel.CONFLATED)
+                    val listener: (ByteArray) -> Unit = { packet ->
+                        frameChannel.trySend(packet)
+                    }
+                    val statusListener: (String) -> Unit = { jsonText ->
+                        statusChannel.trySend(jsonText)
+                    }
+                    val registered = OmniOSHostFrameStreamEngine.addFrameListener(
+                        sessionId = sid,
+                        listener = listener,
+                        statusListener = statusListener,
+                        preferCodec = preferCodec
+                    )
+                    if (!registered) {
+                        frameChannel.close()
+                        statusChannel.close()
+                        close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "Live session unavailable"))
+                        return@webSocket
+                    }
+
+                    val writerJob = launch {
+                        try {
+                            for (packet in frameChannel) {
+                                send(Frame.Binary(true, packet))
+                            }
+                        } catch (_: Throwable) {
+                            // Client disconnected cleanly
+                        }
+                    }
+
+                    val statusWriterJob = launch {
+                        try {
+                            for (statusJson in statusChannel) {
+                                send(Frame.Text(statusJson))
+                            }
+                        } catch (_: Throwable) {
+                            // Client disconnected cleanly
+                        }
+                    }
+
+                    try {
+                        for (frame in incoming) {
+                            if (frame is Frame.Text) {
+                                val msg = try { JSONObject(frame.readText()) } catch (_: Exception) { null } ?: continue
+                                val kind = msg.optString("kind", "input")
+                                if (kind == "action") {
+                                    val action = msg.optString("action", "")
+                                    if (action.isNotBlank()) {
+                                        OmniOSHostFrameStreamEngine.performAction(sid, action, msg)
+                                    }
+                                } else {
+                                    OmniOSHostFrameStreamEngine.dispatchInput(sid, msg)
+                                }
+                            }
+                        }
+                    } catch (_: ClosedReceiveChannelException) {
+                        // Clean WS close
+                    } catch (_: Throwable) {
+                        // Ignore abrupt close
+                    } finally {
+                        OmniOSHostFrameStreamEngine.removeFrameListener(sid, listener, statusListener)
+                        frameChannel.close()
+                        statusChannel.close()
+                        writerJob.cancel()
+                        statusWriterJob.cancel()
+                    }
+                }
+
                 get("/api/omnios/live/stream") {
                     val sid = call.request.queryParameters["sessionId"].orEmpty()
                     if (OmniOSHostFrameStreamEngine.getStatus(sid) == null) {
@@ -1331,7 +1480,7 @@ object OmniOSHostServer : OmniOSCastingBridge {
                                     write("\r\n".toByteArray(Charsets.US_ASCII))
                                     flush()
                                 }
-                                Thread.sleep(75L)
+                                Thread.sleep(35L)
                             }
                         }
                     } catch (_: Throwable) {

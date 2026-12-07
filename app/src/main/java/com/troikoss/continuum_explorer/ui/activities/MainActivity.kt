@@ -80,6 +80,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        com.troikoss.continuum_explorer.server.omnios.OmniOSHostFrameStreamEngine.registerHostActivity(this)
+
         // Defer runtime permission check until after the first UI frame renders
         window.decorView.post {
             requestStorageAndNotificationPermissions()
@@ -105,6 +107,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.troikoss.continuum_explorer.server.omnios.OmniOSHostFrameStreamEngine.registerHostActivity(this)
         val now = System.currentTimeMillis()
         val rootDir = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
         val currentRootMod = runCatching { rootDir?.lastModified() ?: 0L }.getOrDefault(0L)
@@ -119,6 +122,11 @@ class MainActivity : AppCompatActivity() {
             lastRootModifiedStamp = currentRootMod
             GlobalEvents.triggerRefresh()
         }
+    }
+
+    override fun onDestroy() {
+        com.troikoss.continuum_explorer.server.omnios.OmniOSHostFrameStreamEngine.unregisterHostActivity(this)
+        super.onDestroy()
     }
 
     /**

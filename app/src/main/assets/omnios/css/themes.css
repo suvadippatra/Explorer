@@ -33,7 +33,14 @@
   border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
 
-[data-os="macos"] .top-bar-center { display: none; }
+[data-os="macos"] .top-bar-center {
+  display: flex;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 6px;
+}
 
 [data-os="macos"] .taskbar {
   left: 50%;
@@ -311,9 +318,8 @@
 
 [data-os="linux"] .top-bar { display: flex; background: rgba(18, 18, 22, 0.92); }
 [data-os="linux"][data-mode="light"] .top-bar { background: rgba(242, 242, 246, 0.94); }
-[data-os="linux"] .top-menus,
-[data-os="linux"] #top-clock-right { display: none; }
-[data-os="linux"] .top-bar-center { display: flex; position: absolute; left: 50%; transform: translateX(-50%); }
+[data-os="linux"] .top-menus { display: none; }
+[data-os="linux"] .top-bar-center { display: flex; position: absolute; left: 50%; transform: translateX(-50%); align-items: center; gap: 6px; }
 
 [data-os="linux"] .taskbar {
   top: var(--topbar-h);

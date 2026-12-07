@@ -77,11 +77,16 @@ window.OmniOS = window.OmniOS || {};
 
       this.windowDragState = null;
       this.recentGeometryLocks = new Map();
+      this.desktopLayoutMode = localStorage.getItem('omnios_layout_mode') || 'float';
+      this._dockHideTimer = null;
+      this._snapPopoverHideTimer = null;
+      this._viewportResizeTimer = null;
     }
 
     init() {
       this.cacheDom();
       this.detectEnvironment();
+      document.documentElement.setAttribute('data-layout-mode', this.desktopLayoutMode);
       this.initTouch();
       this.initEventListeners();
       this.updateTopbarLogo();
@@ -184,10 +189,26 @@ window.OmniOS = window.OmniOS || {};
     }
 
     initEventListeners() {
-      window.addEventListener('pointermove', (e) => this.handleWindowPointerMove(e));
+      window.addEventListener('pointermove', (e) => {
+        this.handleWindowPointerMove(e);
+        this.onCursorEdgeCheck(e.clientX, e.clientY);
+      }, { passive: true });
       window.addEventListener('pointerup', (e) => this.handleWindowPointerUp(e));
       window.addEventListener('pointercancel', (e) => this.handleWindowPointerUp(e));
       window.addEventListener('blur', () => this.handleWindowPointerUp());
+      window.addEventListener('resize', () => {
+        clearTimeout(this._viewportResizeTimer);
+        this._viewportResizeTimer = setTimeout(() => {
+          if (this.desktopLayoutMode === 'tile') {
+            this.applyAutoTileLayout();
+          } else {
+            for (const [winId, win] of Object.entries(this.serverState.windows)) {
+              if (win.isMaximized) this.patchWindowDom(winId, win);
+            }
+          }
+          this.updateDockAutoHide();
+        }, 120);
+      });
       this.startClock();
 
       const toggleFullscreen = () => {
@@ -706,6 +727,7 @@ window.OmniOS = window.OmniOS || {};
       this.renderNotifications();
       this.renderQuickPanel();
       this.renderDesktopShortcuts();
+      this.updateSystemStatsTray();
     }
 
     applyStateDelta(delta) {
@@ -741,14 +763,19 @@ window.OmniOS = window.OmniOS || {};
         } else if (entity === 'systemStats') {
           this.serverState.systemStats = { ...this.serverState.systemStats, ...data };
           this.updateSystemMonitorView();
+          this.updateSystemStatsTray();
         }
       }
 
       if (windowCountChanged) {
         this.renderDock();
+        if (this.desktopLayoutMode === 'tile') {
+          setTimeout(() => this.applyAutoTileLayout(), 60);
+        }
       } else {
         this.updateDockRunningIndicators();
       }
+      this.updateDockAutoHide();
     }
 
     applyAdminConfig(config) {
@@ -837,6 +864,40 @@ window.OmniOS = window.OmniOS || {};
       }
     }
 
+    getSafeWorkArea(options = {}) {
+      const includeDockMargin = options.includeDockMargin !== false;
+      const containerEl = this.dom.windowContainer || document.getElementById('desktop');
+      const rect = containerEl ? containerEl.getBoundingClientRect() : null;
+      const width = Math.max(360, Math.round((rect && rect.width) || window.innerWidth || 1280));
+      const fullHeight = Math.max(280, Math.round((rect && rect.height) || window.innerHeight || 720));
+      const theme = document.documentElement.getAttribute('data-os') || this.serverState?.adminConfig?.theme || 'macos';
+      const layoutMode = this.desktopLayoutMode || 'float';
+
+      let bottomReserved = 0;
+      let dragBottomLimit = fullHeight;
+      if (layoutMode === 'classic' || theme === 'windows') {
+        bottomReserved = 52;
+        dragBottomLimit = Math.max(240, fullHeight - 52);
+      } else if (theme === 'linux') {
+        bottomReserved = 0;
+        dragBottomLimit = fullHeight;
+      } else {
+        // Floating dock mode (macOS & DeX): default spawns / tiles stay clear of dock; maximized or dragged windows use full height while dock smart-hides
+        bottomReserved = includeDockMargin ? (theme === 'dex' ? 70 : 76) : 0;
+        dragBottomLimit = fullHeight;
+      }
+
+      return {
+        left: 0,
+        top: 0,
+        width,
+        height: Math.max(240, fullHeight - bottomReserved),
+        fullHeight,
+        bottomReserved,
+        dragBottomLimit
+      };
+    }
+
     patchWindowDom(winId, win) {
       if (!this.dom.windowContainer) return;
       let winEl = this.dom.windowContainer.querySelector(`[data-win-id="${winId}"]`);
@@ -851,22 +912,39 @@ window.OmniOS = window.OmniOS || {};
       const isGeometryLocked = isActivelyDragging || Date.now() < lockExpiry;
 
       if (!isGeometryLocked) {
-        const vw = Math.max(360, window.innerWidth || 1280);
-        const vh = Math.max(320, window.innerHeight || 720);
-        const maxW = Math.max(300, vw - 24);
-        const maxH = Math.max(240, vh - 76);
-        const clampedW = Math.min(Math.max(300, Number(win.width) || 820), maxW);
-        const clampedH = Math.min(Math.max(220, Number(win.height) || 560), maxH);
-        const clampedX = Math.max(8, Math.min(Number(win.x) || 40, Math.max(8, vw - clampedW - 8)));
-        const clampedY = Math.max(8, Math.min(Number(win.y) || 28, Math.max(8, vh - clampedH - 68)));
-        winEl.style.left = `${clampedX}px`;
-        winEl.style.top = `${clampedY}px`;
-        winEl.style.width = `${clampedW}px`;
-        winEl.style.height = `${clampedH}px`;
+        const isSnapped = Boolean(win.snapZone);
+        const area = this.getSafeWorkArea({ includeDockMargin: !win.isMaximized && !isSnapped });
+        if (win.isMaximized) {
+          winEl.style.left = `${area.left}px`;
+          winEl.style.top = `${area.top}px`;
+          winEl.style.width = `${area.width}px`;
+          winEl.style.height = `${area.height}px`;
+        } else {
+          const padX = isSnapped ? 0 : (area.width > 520 ? 10 : 4);
+          const padTop = isSnapped ? 0 : 8;
+          const padBottom = isSnapped ? 0 : 8;
+          const maxW = Math.max(300, area.width - padX * 2);
+          const maxH = Math.max(220, area.height - padTop - padBottom);
+          const clampedW = Math.min(Math.max(300, Number(win.width) || 820), maxW);
+          const clampedH = Math.min(Math.max(220, Number(win.height) || 560), maxH);
+          const rawX = Number.isFinite(Number(win.x)) ? Number(win.x) : 40;
+          const rawY = Number.isFinite(Number(win.y)) ? Number(win.y) : 18;
+          const clampedX = Math.max(padX, Math.min(rawX, Math.max(padX, area.width - clampedW - padX)));
+          const clampedY = Math.max(padTop, Math.min(rawY, Math.max(padTop, area.height - clampedH - padBottom)));
+          winEl.style.left = `${Math.round(clampedX)}px`;
+          winEl.style.top = `${Math.round(clampedY)}px`;
+          winEl.style.width = `${Math.round(clampedW)}px`;
+          winEl.style.height = `${Math.round(clampedH)}px`;
+        }
       }
       winEl.style.zIndex = win.zIndex || 10;
 
-      winEl.classList.toggle('minimized', Boolean(win.isMinimized));
+      const wasMinimized = winEl.classList.contains('minimized');
+      const nowMinimized = Boolean(win.isMinimized);
+      winEl.classList.toggle('minimized', nowMinimized);
+      if (wasMinimized !== nowMinimized && typeof winEl.__omniOnVisibilityChange === 'function') {
+        try { winEl.__omniOnVisibilityChange(!nowMinimized); } catch (_) {}
+      }
       if (!isGeometryLocked) {
         winEl.classList.toggle('maximized', Boolean(win.isMaximized));
       }
@@ -898,6 +976,7 @@ window.OmniOS = window.OmniOS || {};
         OmniOS.Workspaces.getWorkspaceForWindow(winId, win.appId);
         OmniOS.Workspaces.applyWorkspaceVisibility();
       }
+      this.updateDockAutoHide?.();
     }
 
     createWindowShell(winId, win) {
@@ -906,6 +985,10 @@ window.OmniOS = window.OmniOS || {};
       el.id = `win-${winId}`;
       el.setAttribute('data-win-id', winId);
       el.setAttribute('data-app-id', win.appId);
+      const darkSurfaceApps = new Set(['browser', 'terminal', 'video', 'music', 'syncplay', 'camera', 'photo_studio', 'screen_mirror']);
+      if (darkSurfaceApps.has(win.appId)) {
+        el.setAttribute('data-win-theme', 'dark');
+      }
       const isClosable = win.closable !== false;
 
       el.innerHTML = `
@@ -918,7 +1001,7 @@ window.OmniOS = window.OmniOS || {};
             ${isClosable ? '' : '<span class="win-lock-pill">Host Locked</span>'}
             <button class="win-ctrl ctrl-pin" title="Pin Always on Top" style="font-size:11px;">📌</button>
             <button class="win-ctrl tl-dot ctrl-min" title="Minimize">&#x2212;</button>
-            <button class="win-ctrl tl-dot ctrl-max" title="Android Host Full-Screen (Shift+Click: Maximize)">&#x2922;</button>
+            <button class="win-ctrl tl-dot ctrl-max" title="Maximize (Hover for Snap Layouts)">&#x2922;</button>
             <button class="win-ctrl tl-dot ctrl-close" title="Close" ${isClosable ? '' : 'style="display:none" disabled'}>&#x2715;</button>
           </div>
         </div>
@@ -957,21 +1040,25 @@ window.OmniOS = window.OmniOS || {};
         this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'minimize', winId });
       });
 
-      el.querySelector('.ctrl-max')?.addEventListener('click', (e) => {
+      const maxBtn = el.querySelector('.ctrl-max');
+      maxBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (e.shiftKey) {
-          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
-        } else {
+        this.hideSnapLayoutPopover?.();
+        if (e.altKey) {
           this.launchWindowHostFullScreen(winId);
+        } else {
+          this.toggleWindowMaximizeLocal(winId);
         }
       });
+      this.bindMaximizeHoverSnap?.(maxBtn, winId);
 
       const titlebar = el.querySelector('.win-header');
       titlebar?.addEventListener('dblclick', (e) => {
         if (e.target.closest('.win-ctrl')) return;
-        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
+        this.toggleWindowMaximizeLocal(winId);
       });
       titlebar?.addEventListener('pointerdown', (e) => {
+        if (e.button === 2) return;
         if (e.target.closest('.win-ctrl')) return;
         e.preventDefault();
         this.startWindowDrag(e, winId, el, 'move');
@@ -979,6 +1066,7 @@ window.OmniOS = window.OmniOS || {};
 
       el.querySelectorAll('.resize-handle').forEach(handle => {
         handle.addEventListener('pointerdown', (e) => {
+          if (e.button === 2) return;
           e.preventDefault();
           e.stopPropagation();
           const dir = handle.getAttribute('data-dir') || 'se';
@@ -989,11 +1077,393 @@ window.OmniOS = window.OmniOS || {};
       return el;
     }
 
+    toggleWindowMaximizeLocal(winId) {
+      const winEl = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
+      const winState = this.serverState.windows[winId];
+      if (!winEl || !winState) {
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'maximize', winId });
+        return;
+      }
+      const nextMax = !winEl.classList.contains('maximized');
+      this.recentGeometryLocks.set(winId, Date.now() + 450);
+      winEl.classList.add('snapping');
+      setTimeout(() => winEl.classList.remove('snapping'), 240);
+
+      if (nextMax) {
+        const containerRect = (this.dom.windowContainer || document.body).getBoundingClientRect();
+        const rect = winEl.getBoundingClientRect();
+        winState.preSnapX = Math.round(rect.left - containerRect.left);
+        winState.preSnapY = Math.round(rect.top - containerRect.top);
+        winState.preSnapWidth = Math.round(rect.width);
+        winState.preSnapHeight = Math.round(rect.height);
+
+        const area = this.getSafeWorkArea({ includeDockMargin: false });
+        winEl.classList.add('maximized');
+        winEl.style.left = `${area.left}px`;
+        winEl.style.top = `${area.top}px`;
+        winEl.style.width = `${area.width}px`;
+        winEl.style.height = `${area.height}px`;
+        winState.isMaximized = true;
+        winState.snapZone = 'maximize';
+        winState.x = area.left;
+        winState.y = area.top;
+        winState.width = area.width;
+        winState.height = area.height;
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+          action: 'snap',
+          winId,
+          zone: 'maximize',
+          x: area.left,
+          y: area.top,
+          width: area.width,
+          height: area.height
+        });
+      } else {
+        const area = this.getSafeWorkArea({ includeDockMargin: true });
+        const w = Math.min(Math.max(320, winState.preSnapWidth || 820), area.width - 20);
+        const h = Math.min(Math.max(240, winState.preSnapHeight || 540), area.height - 20);
+        const x = Math.max(10, Math.min(winState.preSnapX ?? Math.round((area.width - w) / 2), area.width - w - 10));
+        const y = Math.max(10, Math.min(winState.preSnapY ?? Math.round((area.height - h) / 2), area.height - h - 10));
+        winEl.classList.remove('maximized');
+        winEl.style.left = `${x}px`;
+        winEl.style.top = `${y}px`;
+        winEl.style.width = `${w}px`;
+        winEl.style.height = `${h}px`;
+        winState.isMaximized = false;
+        winState.snapZone = null;
+        winState.x = x;
+        winState.y = y;
+        winState.width = w;
+        winState.height = h;
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+          action: 'snap',
+          winId,
+          zone: 'unsnap',
+          x,
+          y,
+          width: w,
+          height: h
+        });
+      }
+      this.updateDockAutoHide?.();
+      window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId } }));
+    }
+
+    setDesktopLayoutMode(mode) {
+      const normalized = ['float', 'tile', 'classic'].includes(mode) ? mode : 'float';
+      this.desktopLayoutMode = normalized;
+      try { localStorage.setItem('omnios_layout_mode', normalized); } catch (_) {}
+      document.documentElement.setAttribute('data-layout-mode', normalized);
+
+      if (normalized === 'tile') {
+        this.applyAutoTileLayout();
+      } else {
+        for (const [winId, win] of Object.entries(this.serverState.windows || {})) {
+          if (win && (win.isMaximized || win.snapZone)) {
+            this.patchWindowDom(winId, win);
+            window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId } }));
+          }
+        }
+      }
+      this.updateDockAutoHide();
+      this.renderQuickPanel();
+      OmniOS.ContinuumIsland?.showActivity?.(
+        normalized === 'tile' ? 'Auto-Tile Layout' : normalized === 'classic' ? 'Classic Taskbar' : 'Studio Float',
+        false,
+        2000
+      );
+    }
+
+    snapWindowToZone(winId, zone) {
+      const winEl = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
+      const winState = this.serverState.windows[winId];
+      if (!winEl || !winState) return;
+
+      if (zone === 'maximize') {
+        if (!winEl.classList.contains('maximized')) {
+          this.toggleWindowMaximizeLocal(winId);
+        }
+        return;
+      }
+
+      const area = this.getSafeWorkArea({ includeDockMargin: false });
+      const halfW = Math.round(area.width / 2);
+      const halfH = Math.round(area.height / 2);
+      const zones = {
+        left_half:    { x: 0,     y: 0,     width: halfW,              height: area.height },
+        right_half:   { x: halfW, y: 0,     width: area.width - halfW, height: area.height },
+        top_left:     { x: 0,     y: 0,     width: halfW,              height: halfH },
+        top_right:    { x: halfW, y: 0,     width: area.width - halfW, height: halfH },
+        bottom_left:  { x: 0,     y: halfH, width: halfW,              height: area.height - halfH },
+        bottom_right: { x: halfW, y: halfH, width: area.width - halfW, height: area.height - halfH }
+      };
+      const target = zones[zone];
+      if (!target) return;
+
+      if (!winState.snapZone) {
+        const containerRect = (this.dom.windowContainer || document.body).getBoundingClientRect();
+        const rect = winEl.getBoundingClientRect();
+        winState.preSnapX = Math.round(rect.left - containerRect.left);
+        winState.preSnapY = Math.round(rect.top - containerRect.top);
+        winState.preSnapWidth = Math.round(rect.width);
+        winState.preSnapHeight = Math.round(rect.height);
+      }
+
+      this.recentGeometryLocks.set(winId, Date.now() + 450);
+      winEl.classList.add('snapping');
+      setTimeout(() => winEl.classList.remove('snapping'), 240);
+      winEl.classList.remove('maximized');
+      winEl.style.left = `${target.x}px`;
+      winEl.style.top = `${target.y}px`;
+      winEl.style.width = `${target.width}px`;
+      winEl.style.height = `${target.height}px`;
+
+      winState.x = target.x;
+      winState.y = target.y;
+      winState.width = target.width;
+      winState.height = target.height;
+      winState.isMaximized = false;
+      winState.snapZone = zone;
+
+      this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+        action: 'snap',
+        winId,
+        zone,
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: target.height
+      });
+      this.updateDockAutoHide();
+      window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId } }));
+    }
+
+    applyAutoTileLayout() {
+      const activeWs = OmniOS.Workspaces?.activeWorkspace || 1;
+      const openEntries = Object.entries(this.serverState.windows || {}).filter(([winId, w]) => {
+        if (!w || w.isMinimized) return false;
+        const winWs = OmniOS.Workspaces ? OmniOS.Workspaces.getWorkspaceForWindow(winId, w.appId) : 1;
+        return winWs === activeWs;
+      });
+      if (openEntries.length === 0) return;
+
+      const area = this.getSafeWorkArea({ includeDockMargin: true });
+      const gap = 10;
+      const innerW = Math.max(300, area.width - gap * 2);
+      const innerH = Math.max(220, area.height - gap * 2);
+
+      const rects = [];
+      const count = openEntries.length;
+      if (count === 1) {
+        rects.push({ x: gap, y: gap, width: innerW, height: innerH });
+      } else if (count === 2) {
+        const halfW = Math.floor((innerW - gap) / 2);
+        rects.push({ x: gap, y: gap, width: halfW, height: innerH });
+        rects.push({ x: gap + halfW + gap, y: gap, width: innerW - halfW - gap, height: innerH });
+      } else if (count === 3) {
+        const masterW = Math.floor((innerW - gap) * 0.56);
+        const stackW = innerW - masterW - gap;
+        const halfH = Math.floor((innerH - gap) / 2);
+        rects.push({ x: gap, y: gap, width: masterW, height: innerH });
+        rects.push({ x: gap + masterW + gap, y: gap, width: stackW, height: halfH });
+        rects.push({ x: gap + masterW + gap, y: gap + halfH + gap, width: stackW, height: innerH - halfH - gap });
+      } else {
+        const cols = 2;
+        const rows = Math.ceil(count / cols);
+        const cellW = Math.floor((innerW - gap * (cols - 1)) / cols);
+        const cellH = Math.floor((innerH - gap * (rows - 1)) / rows);
+        for (let i = 0; i < count; i++) {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          rects.push({
+            x: gap + col * (cellW + gap),
+            y: gap + row * (cellH + gap),
+            width: cellW,
+            height: cellH
+          });
+        }
+      }
+
+      openEntries.forEach(([winId, winState], idx) => {
+        const r = rects[idx];
+        const winEl = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
+        if (!winEl || !r) return;
+        this.recentGeometryLocks.set(winId, Date.now() + 500);
+        winEl.classList.add('snapping');
+        setTimeout(() => winEl.classList.remove('snapping'), 240);
+        winEl.classList.remove('maximized');
+        winEl.style.left = `${r.x}px`;
+        winEl.style.top = `${r.y}px`;
+        winEl.style.width = `${r.width}px`;
+        winEl.style.height = `${r.height}px`;
+        winState.x = r.x;
+        winState.y = r.y;
+        winState.width = r.width;
+        winState.height = r.height;
+        winState.isMaximized = false;
+        winState.snapZone = null;
+        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
+          action: 'resize',
+          winId,
+          x: r.x,
+          y: r.y,
+          width: r.width,
+          height: r.height
+        });
+        window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId } }));
+      });
+      this.updateDockAutoHide();
+    }
+
+    updateDockAutoHide() {
+      const dock = this.dom.dock || document.getElementById('dock');
+      if (!dock) return;
+      const theme = document.documentElement.getAttribute('data-os') || this.serverState?.adminConfig?.theme || 'macos';
+      const layoutMode = this.desktopLayoutMode || 'float';
+      const isFloatingDock = layoutMode !== 'classic' && theme !== 'windows' && theme !== 'linux';
+      if (!isFloatingDock) {
+        dock.classList.remove('dock-autohidden', 'dock-revealed');
+        return;
+      }
+
+      const dockZoneTop = window.innerHeight - 78;
+      let shouldHide = false;
+      const winEls = this.dom.windowContainer?.querySelectorAll('.os-window:not(.minimized):not(.workspace-hidden)') || [];
+      for (const el of winEls) {
+        if (el.classList.contains('maximized')) {
+          shouldHide = true;
+          break;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > dockZoneTop) {
+          shouldHide = true;
+          break;
+        }
+      }
+
+      dock.classList.toggle('dock-autohidden', shouldHide);
+      if (!shouldHide) {
+        dock.classList.remove('dock-revealed');
+        clearTimeout(this._dockHideTimer);
+      }
+    }
+
+    onCursorEdgeCheck(clientX, clientY) {
+      const dock = this.dom.dock || document.getElementById('dock');
+      if (!dock || !dock.classList.contains('dock-autohidden')) return;
+      const vh = window.innerHeight || 720;
+      const nearBottomEdge = clientY >= vh - 18;
+      const dockRect = dock.getBoundingClientRect();
+      const overDock = dock.classList.contains('dock-revealed') &&
+        clientY >= dockRect.top - 10 &&
+        clientX >= dockRect.left - 18 &&
+        clientX <= dockRect.right + 18;
+
+      if (nearBottomEdge || overDock) {
+        clearTimeout(this._dockHideTimer);
+        if (!dock.classList.contains('dock-revealed')) {
+          dock.classList.add('dock-revealed');
+        }
+      } else if (dock.classList.contains('dock-revealed') && clientY < vh - 88) {
+        if (!this._dockHideTimer) {
+          this._dockHideTimer = setTimeout(() => {
+            this._dockHideTimer = null;
+            dock.classList.remove('dock-revealed');
+          }, 260);
+        }
+      }
+    }
+
+    bindMaximizeHoverSnap(maxBtn, winId) {
+      if (!maxBtn) return;
+      maxBtn.setAttribute('data-snap-win-id', winId);
+      maxBtn.addEventListener('pointerenter', () => {
+        clearTimeout(this._snapPopoverHideTimer);
+        this.showSnapLayoutPopover(maxBtn, winId);
+      });
+      maxBtn.addEventListener('pointerleave', () => {
+        clearTimeout(this._snapPopoverHideTimer);
+        this._snapPopoverHideTimer = setTimeout(() => this.hideSnapLayoutPopover(), 240);
+      });
+    }
+
+    showSnapLayoutPopover(anchorEl, winId) {
+      if (!anchorEl || !winId) return;
+      let pop = document.getElementById('omnios-snap-layout-popover');
+      if (!pop) {
+        pop = document.createElement('div');
+        pop.id = 'omnios-snap-layout-popover';
+        pop.className = 'snap-layout-popover hidden';
+        pop.addEventListener('pointerenter', () => clearTimeout(this._snapPopoverHideTimer));
+        pop.addEventListener('pointerleave', () => {
+          clearTimeout(this._snapPopoverHideTimer);
+          this._snapPopoverHideTimer = setTimeout(() => this.hideSnapLayoutPopover(), 220);
+        });
+        document.body.appendChild(pop);
+      }
+      clearTimeout(this._snapPopoverHideTimer);
+
+      pop.innerHTML = `
+        <button class="snap-pop-btn" data-snap-act="left_half" title="Snap Left Half">
+          <span class="snap-ico"><span class="snap-box half-l"></span></span>
+          <span>Left</span>
+        </button>
+        <button class="snap-pop-btn" data-snap-act="right_half" title="Snap Right Half">
+          <span class="snap-ico"><span class="snap-box half-r"></span></span>
+          <span>Right</span>
+        </button>
+        <button class="snap-pop-btn" data-snap-act="maximize" title="Maximize Window">
+          <span class="snap-ico"><span class="snap-box full"></span></span>
+          <span>Max</span>
+        </button>
+        <button class="snap-pop-btn" data-snap-act="host_full" title="Host Full-Screen">
+          <span class="snap-ico"><span class="snap-box host">⛶</span></span>
+          <span>Host</span>
+        </button>
+      `;
+
+      pop.querySelectorAll('.snap-pop-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const act = btn.getAttribute('data-snap-act');
+          this.hideSnapLayoutPopover();
+          if (act === 'host_full') {
+            this.launchWindowHostFullScreen(winId);
+          } else if (act === 'maximize') {
+            this.toggleWindowMaximizeLocal(winId);
+          } else {
+            this.snapWindowToZone(winId, act);
+          }
+        });
+      });
+
+      const rect = anchorEl.getBoundingClientRect();
+      const headerRect = anchorEl.closest?.('.win-header')?.getBoundingClientRect();
+      const isLeftAlignedCtrl = headerRect ? ((rect.left - headerRect.left) < headerRect.width * 0.4) : false;
+      const popW = 224;
+      const desiredLeft = isLeftAlignedCtrl ? (rect.left - 8) : (rect.right - popW + 12);
+      const left = Math.max(8, Math.min(desiredLeft, window.innerWidth - popW - 8));
+      const top = Math.min(rect.bottom + 8, window.innerHeight - 76);
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+      pop.classList.remove('hidden');
+    }
+
+    hideSnapLayoutPopover() {
+      const pop = document.getElementById('omnios-snap-layout-popover');
+      if (pop) pop.classList.add('hidden');
+    }
+
     cleanupWindowResources(winId) {
       const spSocket = this.syncPlaySockets.get(winId);
       if (spSocket) {
         try { spSocket.close(); } catch (_) {}
         this.syncPlaySockets.delete(winId);
+      }
+      const el = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
+      if (el && typeof el.__omniCleanup === 'function') {
+        try { el.__omniCleanup(); } catch (_) {}
+        el.__omniCleanup = null;
       }
     }
 
@@ -1002,7 +1472,10 @@ window.OmniOS = window.OmniOS || {};
       const el = this.dom.windowContainer?.querySelector(`[data-win-id="${winId}"]`);
       if (el) {
         el.classList.add('closing');
-        setTimeout(() => el.remove(), 300);
+        setTimeout(() => {
+          el.remove();
+          this.updateDockAutoHide?.();
+        }, 300);
       }
     }
 
@@ -1019,14 +1492,15 @@ window.OmniOS = window.OmniOS || {};
       if (!winEl) return;
 
       const winState = this.serverState.windows[winId];
+      const workArea = this.getSafeWorkArea({ includeDockMargin: true });
       const isSnappedOrMaximized = winEl.classList.contains('maximized') || Boolean(winState && winState.snapZone);
 
-      // For resize on maximized/snapped windows, unsnap immediately; for move, wait for 6px pull-away threshold
+      // For resize on maximized/snapped windows, unsnap smoothly while preserving visible frame
       if (mode === 'resize' && isSnappedOrMaximized) {
-        const restoreW = (winState && winState.preSnapWidth) || 760;
-        const restoreH = (winState && winState.preSnapHeight) || 520;
-        const centeredX = Math.max(0, winState?.x || 60);
-        const centeredY = Math.max(0, winState?.y || 40);
+        const restoreW = Math.min(workArea.width - 20, Math.max(320, (winState && winState.preSnapWidth) || 780));
+        const restoreH = Math.min(workArea.height - 20, Math.max(240, (winState && winState.preSnapHeight) || 520));
+        const centeredX = Math.max(10, Math.min(workArea.width - restoreW - 10, winState?.preSnapX ?? 48));
+        const centeredY = Math.max(10, Math.min(workArea.height - restoreH - 10, winState?.preSnapY ?? 24));
         winEl.classList.remove('maximized');
         winEl.style.width = `${restoreW}px`;
         winEl.style.height = `${restoreH}px`;
@@ -1036,11 +1510,6 @@ window.OmniOS = window.OmniOS || {};
           winState.isMaximized = false;
           winState.snapZone = null;
         }
-        this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
-          action: 'snap',
-          winId,
-          zone: 'unsnap'
-        });
       }
 
       const containerEl = this.dom.windowContainer || winEl.offsetParent || document.body;
@@ -1071,18 +1540,21 @@ window.OmniOS = window.OmniOS || {};
         dir: dir || 'se',
         startX: e.clientX,
         startY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
         initialX: relX,
         initialY: relY,
         initialW: Math.round(rect.width),
         initialH: Math.round(rect.height),
         containerW: Math.max(320, Math.round(containerRect.width || window.innerWidth)),
         containerH: Math.max(240, Math.round(containerRect.height || window.innerHeight)),
+        dragBottomLimit: workArea.dragBottomLimit,
         containerLeft: containerRect.left,
         containerTop: containerRect.top,
         pendingPullUnmaximize: mode === 'move' && isSnappedOrMaximized,
         resizeHud,
         snapTarget: null,
-        lastSent: 0
+        rafId: 0
       };
       winEl.classList.add('dragging');
       document.body.classList.add('omnios-window-dragging');
@@ -1091,9 +1563,20 @@ window.OmniOS = window.OmniOS || {};
     handleWindowPointerMove(e) {
       if (!this.windowDragState) return;
       const s = this.windowDragState;
-      const dx = e.clientX - s.startX;
-      const dy = e.clientY - s.startY;
-      const now = Date.now();
+      s.lastClientX = e.clientX;
+      s.lastClientY = e.clientY;
+      if (!s.rafId) {
+        s.rafId = requestAnimationFrame(() => {
+          if (this.windowDragState !== s) return;
+          s.rafId = 0;
+          this.applyWindowDragFrame(s);
+        });
+      }
+    }
+
+    applyWindowDragFrame(s) {
+      const dx = s.lastClientX - s.startX;
+      const dy = s.lastClientY - s.startY;
       const minTop = 0;
 
       if (s.mode === 'move') {
@@ -1101,10 +1584,13 @@ window.OmniOS = window.OmniOS || {};
           if (Math.hypot(dx, dy) < 6) return;
           s.pendingPullUnmaximize = false;
           const winState = this.serverState.windows[s.winId];
-          const restoreW = (winState && winState.preSnapWidth) || 760;
-          const restoreH = (winState && winState.preSnapHeight) || 520;
-          const centeredX = Math.max(0, Math.min(s.containerW - restoreW, Math.round(e.clientX - restoreW / 2)));
-          const centeredY = Math.max(0, Math.round(e.clientY - 18));
+          const area = this.getSafeWorkArea({ includeDockMargin: true });
+          const restoreW = Math.min(area.width - 20, Math.max(320, (winState && winState.preSnapWidth) || 780));
+          const restoreH = Math.min(area.height - 20, Math.max(240, (winState && winState.preSnapHeight) || 520));
+          const relPointerX = s.lastClientX - s.containerLeft;
+          const relPointerY = s.lastClientY - s.containerTop;
+          const centeredX = Math.max(0, Math.min(s.containerW - restoreW, Math.round(relPointerX - restoreW / 2)));
+          const centeredY = Math.max(0, Math.min(s.dragBottomLimit - 44, Math.round(relPointerY - 18)));
           s.winEl.classList.remove('maximized');
           s.winEl.style.width = `${restoreW}px`;
           s.winEl.style.height = `${restoreH}px`;
@@ -1112,42 +1598,32 @@ window.OmniOS = window.OmniOS || {};
           s.winEl.style.top = `${centeredY}px`;
           s.initialX = centeredX;
           s.initialY = centeredY;
-          s.startX = e.clientX;
-          s.startY = e.clientY;
+          s.initialW = restoreW;
+          s.initialH = restoreH;
+          s.startX = s.lastClientX;
+          s.startY = s.lastClientY;
           if (winState) {
             winState.isMaximized = false;
             winState.snapZone = null;
           }
-          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
-            action: 'snap',
-            winId: s.winId,
-            zone: 'unsnap'
-          });
           return;
         }
-        const newX = Math.max(0, Math.min(s.containerW - 80, s.initialX + dx));
-        const newY = Math.max(minTop, Math.min(s.containerH - 60, s.initialY + dy));
+        const minX = -Math.round(s.initialW * 0.55);
+        const maxX = Math.max(40, s.containerW - 96);
+        const maxY = Math.max(minTop, s.dragBottomLimit - 42);
+        const newX = Math.max(minX, Math.min(maxX, s.initialX + dx));
+        const newY = Math.max(minTop, Math.min(maxY, s.initialY + dy));
         s.winEl.style.left = `${Math.round(newX)}px`;
         s.winEl.style.top = `${Math.round(newY)}px`;
 
         if (OmniOS.SnapHelper) {
-          s.snapTarget = OmniOS.SnapHelper.computeSnapTarget(e.clientX, e.clientY, this.serverState.adminConfig.theme);
+          s.snapTarget = OmniOS.SnapHelper.computeSnapTarget(s.lastClientX, s.lastClientY, this.serverState.adminConfig.theme);
           OmniOS.SnapHelper.updateSnapOverlay(s.snapTarget);
-        }
-
-        if (now - s.lastSent > 40) {
-          s.lastSent = now;
-          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
-            action: 'move',
-            winId: s.winId,
-            x: Math.round(newX),
-            y: Math.round(newY)
-          });
         }
       } else if (s.mode === 'resize') {
         const dir = s.dir || 'se';
-        const minW = 280;
-        const minH = 200;
+        const minW = 300;
+        const minH = 220;
         let newX = s.initialX;
         let newY = s.initialY;
         let newW = s.initialW;
@@ -1158,7 +1634,7 @@ window.OmniOS = window.OmniOS || {};
           newW = Math.max(minW, Math.min(maxW, s.initialW + dx));
         }
         if (dir.includes('s')) {
-          const maxH = Math.max(minH, s.containerH - s.initialY);
+          const maxH = Math.max(minH, s.dragBottomLimit - s.initialY);
           newH = Math.max(minH, Math.min(maxH, s.initialH + dy));
         }
         if (dir.includes('w')) {
@@ -1186,24 +1662,18 @@ window.OmniOS = window.OmniOS || {};
         if (s.resizeHud) {
           s.resizeHud.textContent = `${rw} × ${rh}`;
         }
-
-        if (now - s.lastSent > 45) {
-          s.lastSent = now;
-          this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
-            action: 'resize',
-            winId: s.winId,
-            x: rx,
-            y: ry,
-            width: rw,
-            height: rh
-          });
-        }
       }
     }
 
     handleWindowPointerUp() {
       if (!this.windowDragState) return;
       const s = this.windowDragState;
+      if (s.rafId) {
+        cancelAnimationFrame(s.rafId);
+        s.rafId = 0;
+        this.applyWindowDragFrame(s);
+      }
+
       s.winEl.classList.remove('dragging');
       document.body.classList.remove('omnios-window-dragging');
       if (s.resizeHud && s.resizeHud.parentNode) {
@@ -1214,15 +1684,33 @@ window.OmniOS = window.OmniOS || {};
         OmniOS.SnapHelper.updateSnapOverlay(null);
       }
 
-      this.recentGeometryLocks.set(s.winId, Date.now() + 220);
+      // Hold a 450ms client-authoritative lock so returning state deltas never snap geometry backward
+      this.recentGeometryLocks.set(s.winId, Date.now() + 450);
 
       if (s.mode === 'move' && s.snapTarget) {
         const snap = s.snapTarget;
-        s.winEl.style.left = `${snap.x}px`;
-        s.winEl.style.top = `${snap.y}px`;
-        s.winEl.style.width = `${snap.width}px`;
-        s.winEl.style.height = `${snap.height}px`;
+        const winState = this.serverState.windows[s.winId];
+        if (winState && !winState.snapZone) {
+          winState.preSnapX = s.initialX;
+          winState.preSnapY = s.initialY;
+          winState.preSnapWidth = s.initialW;
+          winState.preSnapHeight = s.initialH;
+        }
+        s.winEl.classList.add('snapping');
+        setTimeout(() => s.winEl.classList.remove('snapping'), 240);
+        s.winEl.style.left = `${Math.round(snap.x)}px`;
+        s.winEl.style.top = `${Math.round(snap.y)}px`;
+        s.winEl.style.width = `${Math.round(snap.width)}px`;
+        s.winEl.style.height = `${Math.round(snap.height)}px`;
         s.winEl.classList.toggle('maximized', snap.zone === 'maximize');
+        if (winState) {
+          winState.x = Math.round(snap.x);
+          winState.y = Math.round(snap.y);
+          winState.width = Math.round(snap.width);
+          winState.height = Math.round(snap.height);
+          winState.isMaximized = snap.zone === 'maximize';
+          winState.snapZone = snap.zone;
+        }
         this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
           action: 'snap',
           winId: s.winId,
@@ -1233,16 +1721,18 @@ window.OmniOS = window.OmniOS || {};
           height: Math.round(snap.height)
         });
         this.windowDragState = null;
+        this.updateDockAutoHide?.();
+        window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId: s.winId } }));
         return;
       }
 
       const containerEl = this.dom.windowContainer || s.winEl.offsetParent || document.body;
       const containerRect = containerEl.getBoundingClientRect();
       const rect = s.winEl.getBoundingClientRect();
-      const finalX = Math.max(0, Math.round(rect.left - containerRect.left));
+      const finalX = Math.round(rect.left - containerRect.left);
       const finalY = Math.max(0, Math.round(rect.top - containerRect.top));
-      const finalW = Math.max(280, Math.round(rect.width));
-      const finalH = Math.max(200, Math.round(rect.height));
+      const finalW = Math.max(300, Math.round(rect.width));
+      const finalH = Math.max(220, Math.round(rect.height));
 
       const winState = this.serverState.windows[s.winId];
       if (winState) {
@@ -1250,6 +1740,8 @@ window.OmniOS = window.OmniOS || {};
         winState.y = finalY;
         winState.width = finalW;
         winState.height = finalH;
+        winState.isMaximized = false;
+        winState.snapZone = null;
       }
 
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, {
@@ -1258,9 +1750,12 @@ window.OmniOS = window.OmniOS || {};
         x: finalX,
         y: finalY,
         width: finalW,
-        height: finalH
+        height: finalH,
+        clearSnap: true
       });
       this.windowDragState = null;
+      this.updateDockAutoHide?.();
+      window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId: s.winId } }));
     }
 
     /* ==========================================================================
@@ -3051,6 +3546,36 @@ window.OmniOS = window.OmniOS || {};
       set('.sysmon-battery', `${s.battery}%`);
     }
 
+    updateSystemStatsTray() {
+      const s = this.serverState.systemStats || {};
+      const bars = Math.max(0, Math.min(4, Number(s.mobileBars ?? 4)));
+      const netType = String(s.mobileType || 'LTE');
+      const bat = Number(s.battery ?? 95);
+      const charging = Boolean(s.charging);
+      const batText = `${charging ? '⚡' : ''}${bat}%`;
+      const carrier = s.carrierName ? `${s.carrierName} · ` : '';
+      const dbm = (typeof s.mobileDbm === 'number' && s.mobileDbm < 0) ? ` (${s.mobileDbm} dBm)` : '';
+      const tooltip = `Host Mobile: ${carrier}${netType} (${bars}/4 bars)${dbm} • Battery ${bat}%${charging ? ' (Charging)' : ''}`;
+
+      const topBars = document.getElementById('topbar-sig-bars');
+      const topType = document.getElementById('topbar-sig-type');
+      const topBat = document.getElementById('topbar-sig-bat');
+      const topPill = document.getElementById('topbar-signal-pill');
+      if (topBars) topBars.setAttribute('data-bars', String(bars));
+      if (topType) topType.textContent = netType;
+      if (topBat) topBat.textContent = batText;
+      if (topPill) topPill.setAttribute('title', tooltip);
+
+      const tbBars = document.getElementById('tb-sig-bars');
+      const tbType = document.getElementById('tb-sig-type');
+      const tbBat = document.getElementById('tb-sig-bat');
+      const tbPill = document.getElementById('tb-signal-pill');
+      if (tbBars) tbBars.setAttribute('data-bars', String(bars));
+      if (tbType) tbType.textContent = netType;
+      if (tbBat) tbBat.textContent = batText;
+      if (tbPill) tbPill.setAttribute('title', tooltip);
+    }
+
     // 13. Settings App (Comprehensive Multi-Section Desktop Control Panel)
     renderSettingsApp(winId, container, appData = {}) {
       const config = this.serverState.adminConfig;
@@ -3672,102 +4197,97 @@ window.OmniOS = window.OmniOS || {};
       const nightLight = Boolean(qp.nightLightEnabled || cfg.nightLightEnabled);
       const dnd = Boolean(qp.dndEnabled || cfg.dndEnabled);
       const presentation = Boolean(qp.presentationModeEnabled || cfg.presentationModeEnabled);
-      const fullStorage = Boolean(qp.fullStorageAccess || cfg.fullStorageAccess);
+      const fullStorage = Boolean(
+        qp.fullStorageAccessEnabled ?? cfg.fullStorageAccessEnabled ?? qp.fullStorageAccess ?? cfg.fullStorageAccess
+      );
       const uiDensity = cfg.uiDensityPercent || 100;
+      const layoutMode = this.desktopLayoutMode || 'float';
 
       this.dom.quickPanel.innerHTML = `
         <div class="cc-bento-card">
-          <div class="cc-bento-grid">
-            <button class="cc-pod-btn qp-tile ${netEnabled ? 'active' : ''}" data-feature="networkServices" title="Toggle OmniOS Network Access">
-              <span class="cc-pod-icon">🌐</span>
-              <span class="cc-pod-meta">
-                <span class="cc-pod-title">Network</span>
-                <span class="cc-pod-state">${this.escapeHtml(qp.hostConnectivityLabel || (netEnabled ? 'Online' : 'Offline'))}</span>
-              </span>
+          <div class="cc-toggle-grid">
+            <button class="cc-toggle-tile ${netEnabled ? 'active' : ''}" data-feature="networkServices" title="Network">
+              <span class="cc-toggle-icon">🌐</span>
+              <span class="cc-toggle-label">Network</span>
             </button>
-            <button class="cc-pod-btn qp-tile ${qp.darkMode ? 'active' : ''}" data-feature="darkMode">
-              <span class="cc-pod-icon">${qp.darkMode ? '🌙' : '☀️'}</span>
-              <span class="cc-pod-meta">
-                <span class="cc-pod-title">Appearance</span>
-                <span class="cc-pod-state">${qp.darkMode ? 'Dark Glass' : 'Light Glass'}</span>
-              </span>
+            <button class="cc-toggle-tile ${qp.darkMode ? 'active' : ''}" data-feature="darkMode" title="Theme">
+              <span class="cc-toggle-icon">${qp.darkMode ? '🌙' : '☀️'}</span>
+              <span class="cc-toggle-label">${qp.darkMode ? 'Dark' : 'Light'}</span>
             </button>
-            <button class="cc-pod-btn qp-tile ${nightLight ? 'active' : ''}" data-feature="nightLight">
-              <span class="cc-pod-icon">🔆</span>
-              <span class="cc-pod-meta">
-                <span class="cc-pod-title">Night Shift</span>
-                <span class="cc-pod-state">${nightLight ? 'Warm On' : 'Off'}</span>
-              </span>
+            <button class="cc-toggle-tile ${nightLight ? 'active' : ''}" data-feature="nightLight" title="Night Shift">
+              <span class="cc-toggle-icon">🔆</span>
+              <span class="cc-toggle-label">Night</span>
             </button>
-            <button class="cc-pod-btn qp-tile ${presentation ? 'active' : ''}" data-feature="presentationMode">
-              <span class="cc-pod-icon">📽️</span>
-              <span class="cc-pod-meta">
-                <span class="cc-pod-title">Cinema</span>
-                <span class="cc-pod-state">${presentation ? 'Clean Stage' : 'Standard'}</span>
-              </span>
+            <button class="cc-toggle-tile ${dnd ? 'active' : ''}" data-feature="dnd" title="Do Not Disturb">
+              <span class="cc-toggle-icon">🔕</span>
+              <span class="cc-toggle-label">Focus</span>
             </button>
-            <button class="cc-pod-btn qp-tile ${dnd ? 'active' : ''}" data-feature="dnd">
-              <span class="cc-pod-icon">🔕</span>
-              <span class="cc-pod-meta">
-                <span class="cc-pod-title">Focus DND</span>
-                <span class="cc-pod-state">${dnd ? 'Silent' : 'Alerts On'}</span>
-              </span>
+            <button class="cc-toggle-tile ${presentation ? 'active' : ''}" data-feature="presentationMode" title="Cinema Mode">
+              <span class="cc-toggle-icon">📽️</span>
+              <span class="cc-toggle-label">Cinema</span>
             </button>
-            <button class="cc-pod-btn qp-tile ${fullStorage ? 'active' : ''}" data-feature="fullStorage">
-              <span class="cc-pod-icon">💾</span>
-              <span class="cc-pod-meta">
-                <span class="cc-pod-title">Storage</span>
-                <span class="cc-pod-state">${fullStorage ? 'Full Host' : 'Sandbox'}</span>
-              </span>
+            <button class="cc-toggle-tile ${fullStorage ? 'active' : ''}" data-feature="fullStorage" title="Storage Access">
+              <span class="cc-toggle-icon">💾</span>
+              <span class="cc-toggle-label">Storage</span>
             </button>
           </div>
 
-          <div class="cc-slider-pod">
-            <div class="cc-slider-head">
-              <span>☀️ Display Brightness</span>
-              <span class="font-mono qp-brightness-val">${qp.brightness || 100}%</span>
+          <div class="cc-sliders-stack">
+            <div class="cc-slider-pod">
+              <div class="cc-slider-head">
+                <span>☀️ Brightness</span>
+                <span class="font-mono qp-brightness-val">${qp.brightness || 100}%</span>
+              </div>
+              <input type="range" min="15" max="100" value="${qp.brightness || 100}" class="cc-pill-range" data-param="brightness" />
             </div>
-            <input type="range" min="15" max="100" value="${qp.brightness || 100}" class="cc-pill-range qp-slider" data-param="brightness" />
-          </div>
 
-          <div class="cc-slider-pod">
-            <div class="cc-slider-head">
-              <span>🔊 Master Volume</span>
-              <span class="font-mono qp-volume-val">${qp.volume ?? 80}%</span>
+            <div class="cc-slider-pod">
+              <div class="cc-slider-head">
+                <span>🔊 Volume</span>
+                <span class="font-mono qp-volume-val">${qp.volume ?? 80}%</span>
+              </div>
+              <input type="range" min="0" max="100" value="${qp.volume ?? 80}" class="cc-pill-range" data-param="volume" />
             </div>
-            <input type="range" min="0" max="100" value="${qp.volume ?? 80}" class="cc-pill-range qp-slider" data-param="volume" />
           </div>
 
-          <div class="cc-slider-pod">
-            <div class="cc-slider-head">
-              <span>📐 UI Scale</span>
+          <div class="cc-segment-row">
+            <span class="cc-row-label">Layout</span>
+            <div class="cc-segment-group">
+              <button class="cc-seg-btn ${layoutMode === 'float' ? 'active' : ''}" data-layout-mode="float">Float</button>
+              <button class="cc-seg-btn ${layoutMode === 'tile' ? 'active' : ''}" data-layout-mode="tile">Tile</button>
+              <button class="cc-seg-btn ${layoutMode === 'classic' ? 'active' : ''}" data-layout-mode="classic">Classic</button>
+            </div>
+          </div>
+
+          <div class="cc-segment-row">
+            <span class="cc-row-label">Audio</span>
+            <div class="cc-segment-group">
+              <button class="cc-seg-btn audio-route-btn ${audioRoute === 'receiver' ? 'active' : ''}" data-audio="receiver">Receiver</button>
+              <button class="cc-seg-btn audio-route-btn ${audioRoute === 'host' ? 'active' : ''}" data-audio="host">Host</button>
+              <button class="cc-seg-btn audio-route-btn ${audioRoute === 'both' ? 'active' : ''}" data-audio="both">Both</button>
+            </div>
+          </div>
+
+          <div class="cc-segment-row">
+            <span class="cc-row-label">Scale</span>
+            <div class="cc-stepper-group">
+              <button class="cc-step-btn" data-scale-step="-5" title="Decrease UI Scale">−</button>
               <span class="font-mono qp-density-val">${uiDensity}%</span>
-            </div>
-            <input type="range" min="85" max="135" step="5" value="${uiDensity}" class="cc-pill-range qp-slider" data-param="uiDensity" />
-          </div>
-
-          <div class="cc-slider-pod">
-            <div class="cc-slider-head">
-              <span>🎧 Audio Output</span>
-              <span style="opacity:0.75;">${this.escapeHtml(qp.audioOutputLabel || 'Receiver')}</span>
-            </div>
-            <div class="audio-route-group">
-              <button class="audio-route-btn ${audioRoute === 'receiver' ? 'active' : ''}" data-audio="receiver">Receiver</button>
-              <button class="audio-route-btn ${audioRoute === 'host' ? 'active' : ''}" data-audio="host">Host</button>
-              <button class="audio-route-btn ${audioRoute === 'both' ? 'active' : ''}" data-audio="both">Both</button>
+              <button class="cc-step-btn" data-scale-step="5" title="Increase UI Scale">+</button>
             </div>
           </div>
 
           <div class="cc-telemetry-footer">
-            <span>🔋 ${stats.battery ?? 95}%</span>
+            <span title="${this.escapeAttr(stats.carrierName || 'Mobile Network')}">📶 ${this.escapeHtml(stats.mobileType || 'LTE')} ${stats.mobileBars ?? 4}/4</span>
+            <span>🔋 ${stats.charging ? '⚡' : ''}${stats.battery ?? 95}%</span>
             <span>🌡️ ${stats.temp ?? 35}°C</span>
             <span>⚡ ${this.lastRtt}ms</span>
-            <span style="color:${cfg.touchInputEnabled ? '#34d399' : '#fbbf24'};">${cfg.touchInputEnabled ? '👆 Touch On' : '🔒 Locked'}</span>
+            <span style="color:${cfg.touchInputEnabled ? '#34d399' : '#fbbf24'};">${cfg.touchInputEnabled ? 'Touch On' : 'Locked'}</span>
           </div>
         </div>
       `;
 
-      this.dom.quickPanel.querySelectorAll('.qp-tile').forEach(tile => {
+      this.dom.quickPanel.querySelectorAll('.cc-toggle-tile').forEach(tile => {
         tile.addEventListener('click', () => {
           const feat = tile.getAttribute('data-feature');
           if (feat === 'darkMode') {
@@ -3780,9 +4300,30 @@ window.OmniOS = window.OmniOS || {};
         });
       });
 
+      this.dom.quickPanel.querySelectorAll('[data-layout-mode]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-layout-mode') || 'float';
+          this.setDesktopLayoutMode?.(mode);
+          this.renderQuickPanel();
+        });
+      });
+
       this.dom.quickPanel.querySelectorAll('.audio-route-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_audio_route', route: btn.getAttribute('data-audio') });
+        });
+      });
+
+      this.dom.quickPanel.querySelectorAll('[data-scale-step]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const step = parseInt(btn.getAttribute('data-scale-step') || '0', 10);
+          const cur = Number(this.serverState.adminConfig?.uiDensityPercent || 100);
+          const next = Math.max(85, Math.min(135, cur + step));
+          if (this.serverState.adminConfig) this.serverState.adminConfig.uiDensityPercent = next;
+          document.documentElement.style.setProperty('--omnios-ui-scale', String(next / 100));
+          const dVal = this.dom.quickPanel.querySelector('.qp-density-val');
+          if (dVal) dVal.textContent = `${next}%`;
+          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_ui_density', uiDensityPercent: next });
         });
       });
 
@@ -3811,19 +4352,6 @@ window.OmniOS = window.OmniOS || {};
         });
         bSlider.addEventListener('change', (e) => {
           this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_brightness', brightness: parseInt(e.target.value, 10) });
-        });
-      }
-
-      const dSlider = this.dom.quickPanel.querySelector('[data-param="uiDensity"]');
-      const dVal = this.dom.quickPanel.querySelector('.qp-density-val');
-      if (dSlider) {
-        dSlider.addEventListener('input', (e) => {
-          const val = parseInt(e.target.value, 10);
-          if (dVal) dVal.textContent = `${val}%`;
-          document.documentElement.style.setProperty('--omnios-ui-scale', String(val / 100));
-        });
-        dSlider.addEventListener('change', (e) => {
-          this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_ui_density', uiDensityPercent: parseInt(e.target.value, 10) });
         });
       }
     }

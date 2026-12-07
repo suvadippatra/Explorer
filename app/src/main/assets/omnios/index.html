@@ -39,23 +39,28 @@
   <!-- 3. Host Touch Lock Barrier (pointer-events: none unless Host Admin disables touch) -->
   <div id="omnios-touch-plane"></div>
 
-  <!-- 3b. Interactive 2-Stage Boot (Pure Black Minimal Spinner + Connected -> Center White Dot Expand -> "booting DEX") -->
-  <div id="omnios-boot-stage" class="boot-stage hidden">
-    <!-- Stage 1: Pure Blank Black Screen + Small Centered CSS Spinner + Top-Right Connected -->
+  <!-- 3b. Text-Free Professional DeX Desktop Boot Choreography -->
+  <div id="omnios-boot-stage" class="boot-stage hidden" aria-hidden="true">
+    <!-- Standby: Pure OLED Black + Breathing Ring Pulse -->
     <div id="boot-phase-waiting" class="boot-phase">
-      <div class="boot-connected-tag" id="boot-connected-tag">
-        <span class="boot-connected-dot"></span>
-        <span>Connected</span>
+      <div class="boot-standby-ring">
+        <div class="boot-standby-core"></div>
       </div>
-      <div class="boot-mini-spinner" aria-label="Waiting for host touchpad"></div>
     </div>
 
-    <!-- Stage 2: Center White Dot Expanding to Infinity (2s) -> Gradient "booting DEX" Fade In/Out -->
+    <!-- Activation: Precision Horizon Light Sweep + Morphing Layered Glass Desktop Geometry (Zero Text) -->
     <div id="boot-phase-dex" class="boot-phase hidden">
-      <div id="boot-dot-expand" class="boot-dot-expand"></div>
-      <div id="boot-dex-text" class="boot-dex-text" aria-label="booting DEX">
-        <span class="boot-dex-prefix">booting</span>
-        <span class="boot-dex-brand">DEX</span>
+      <div class="boot-ambient-aura" id="boot-ambient-aura"></div>
+      <div class="boot-horizon-beam" id="boot-horizon-beam"></div>
+      <div class="boot-dex-geometry" id="boot-dex-geometry">
+        <div class="boot-geo-frame">
+          <div class="boot-geo-pane boot-geo-pane-primary"></div>
+          <div class="boot-geo-pane boot-geo-pane-secondary"></div>
+          <div class="boot-geo-dock">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="boot-geo-sheen"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -88,35 +93,7 @@
   <!-- 3d. Global Presentation Red Laser Pointer Overlay (Gyro Air-Mouse / Laser Mode) -->
   <div id="omnios-global-laser" class="omnios-global-laser hidden"></div>
 
-  <!-- 3e. Top-Center Continuum Dynamic Island (Obsidian Glass Capsule) -->
-  <div id="omnios-dynamic-island" class="omnios-dynamic-island">
-    <div class="di-compact-row" id="di-compact-row">
-      <span class="di-status-dot" id="di-status-dot"></span>
-      <span class="di-workspace-pill" id="di-workspace-label">Desktop 1</span>
-      <div class="di-waveform hidden" id="di-waveform">
-        <span></span><span></span><span></span><span></span>
-      </div>
-      <span class="di-activity-text" id="di-activity-text">Continuum Ready</span>
-      <button class="di-action-chip" id="di-host-connect-btn" title="Open Host Connect">Host Connect</button>
-    </div>
-    <div class="di-expanded-panel hidden" id="di-expanded-panel">
-      <div class="di-progress-row hidden" id="di-progress-row">
-        <div class="di-progress-meta">
-          <span id="di-progress-title">Uploading to Host...</span>
-          <span id="di-progress-pct">0%</span>
-        </div>
-        <div class="di-progress-track">
-          <div class="di-progress-fill" id="di-progress-fill" style="width:0%"></div>
-        </div>
-      </div>
-      <div class="di-workspaces-bar">
-        <button class="di-ws-btn active" data-ws="1">1 · Work</button>
-        <button class="di-ws-btn" data-ws="2">2 · Web</button>
-        <button class="di-ws-btn" data-ws="3">3 · Media</button>
-        <button class="di-ws-btn" id="di-mission-btn">Mission Control</button>
-      </div>
-    </div>
-  </div>
+  <!-- Workspace switcher & activity indicator are cleanly integrated into #topbar and #dock -->
 
   <!-- 3f. Mission Control / Multi-Workspace Overview Overlay -->
   <div id="omnios-mission-control" class="omnios-mission-control hidden">
@@ -144,13 +121,37 @@
     </div>
 
     <div class="top-bar-center">
-      <button class="top-btn" id="topbar-clock-center" title="Notifications">12:00</button>
+      <div class="ws-bar-group" id="topbar-ws-switcher" role="tablist" aria-label="Workspaces">
+        <button class="ws-bar-pill active" data-ws="1" title="Desktop 1">1</button>
+        <button class="ws-bar-pill" data-ws="2" title="Desktop 2">2</button>
+        <button class="ws-bar-pill" data-ws="3" title="Desktop 3">3</button>
+        <button class="ws-bar-pill ws-mission-btn" id="topbar-mission-btn" title="Overview">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </button>
+      </div>
+      <div class="topbar-activity-pill hidden" id="topbar-activity-pill">
+        <span class="di-status-dot" id="di-status-dot"></span>
+        <span id="di-activity-text">Ready</span>
+      </div>
     </div>
 
     <div class="top-bar-right">
+      <button class="top-btn topbar-host-btn" id="topbar-host-connect-btn" title="Host Connect">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1.2" fill="currentColor"/></svg>
+        <span>Host</span>
+      </button>
+
       <div id="rtt-status-badge">
         <span class="rtt-dot optimal"></span>
         <span>-- ms</span>
+      </div>
+
+      <div class="host-signal-pill" id="topbar-signal-pill" title="Host Mobile Network &amp; Battery">
+        <span class="sig-bars" id="topbar-sig-bars" data-bars="4">
+          <i></i><i></i><i></i><i></i>
+        </span>
+        <span class="sig-type" id="topbar-sig-type">LTE</span>
+        <span class="sig-bat" id="topbar-sig-bat">95%</span>
       </div>
 
       <button class="top-btn" id="quick-panel-trigger" title="Control Center">
@@ -191,7 +192,8 @@
       <div class="hfs-hud-controls" id="hfs-hud-controls"></div>
     </div>
     <div class="hfs-viewport" id="hfs-viewport">
-      <img id="hfs-stream-img" class="hfs-stream-img" alt="Android Host Live Frame" draggable="false" />
+      <canvas id="hfs-stream-canvas" class="hfs-stream-canvas"></canvas>
+      <img id="hfs-stream-img" class="hfs-stream-img hidden" alt="Android Host Live Frame" draggable="false" />
       <div class="hfs-loading-veil hidden" id="hfs-loading-veil">
         <div class="boot-mini-spinner"></div>
         <span id="hfs-loading-text">Starting Android Host Renderer...</span>
@@ -242,9 +244,27 @@
     <div id="dock-apps" class="dock-apps"></div>
 
     <div class="tb-right">
+      <div class="ws-bar-group tb-ws-group" id="tb-ws-switcher" role="tablist" aria-label="Workspaces">
+        <button class="ws-bar-pill active" data-ws="1" title="Desktop 1">1</button>
+        <button class="ws-bar-pill" data-ws="2" title="Desktop 2">2</button>
+        <button class="ws-bar-pill" data-ws="3" title="Desktop 3">3</button>
+      </div>
+
+      <button class="tb-tray-btn" id="tb-host-connect-btn" title="Host Connect">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1.2" fill="currentColor"/></svg>
+      </button>
+
       <div id="tb-rtt-badge" class="tb-rtt-pill" title="Host Latency">
         <span class="rtt-dot optimal"></span>
         <span id="tb-rtt-text">--</span>
+      </div>
+
+      <div class="host-signal-pill tb-signal-pill" id="tb-signal-pill" title="Host Mobile Network &amp; Battery">
+        <span class="sig-bars" id="tb-sig-bars" data-bars="4">
+          <i></i><i></i><i></i><i></i>
+        </span>
+        <span class="sig-type" id="tb-sig-type">LTE</span>
+        <span class="sig-bat" id="tb-sig-bat">95%</span>
       </div>
 
       <button class="tb-tray-btn fullscreen-toggle-btn" id="tb-fullscreen-btn" title="Fullscreen">
@@ -272,6 +292,8 @@
   <script src="js/icons.js"></script>
   <script src="js/themes.js"></script>
   <script src="js/touch-controller.js"></script>
+  <script src="js/h264-stream-player.js"></script>
+  <script src="js/office-suite.js"></script>
   <script src="js/omnios-features.js"></script>
   <script src="js/sdui-client.js"></script>
 </body>

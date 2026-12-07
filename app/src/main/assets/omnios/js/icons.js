@@ -557,12 +557,11 @@ window.OmniOS = window.OmniOS || {};
         }
         return html;
       }
-
-      const os = osId || document.documentElement.getAttribute('data-os') || 'macos';
-      const pack = PACKS[os] || MACOS_ICONS;
-      const fn = pack.system_logo || MACOS_ICONS.system_logo;
-      const html = fn();
-      return size === 20 ? html : html.replace(/width="\d+" height="\d+"/, `width="${size}" height="${size}"`);
+      const s = Number(size) || 16;
+      return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="6" stroke="currentColor" stroke-width="2"/>
+        <circle cx="12" cy="12" r="3.6" fill="currentColor"/>
+      </svg>`;
     },
 
     ui: {
