@@ -248,6 +248,12 @@ window.OmniOS = window.OmniOS || {};
       document.getElementById('topbar-fullscreen-btn')?.addEventListener('click', toggleFullscreen);
       document.getElementById('tb-fullscreen-btn')?.addEventListener('click', toggleFullscreen);
 
+      document.getElementById('tb-search-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        OmniOS.DesktopExtras?.hideContextMenu?.();
+        this.toggleLauncher();
+        setTimeout(() => document.getElementById('launcher-search-input')?.focus?.(), 60);
+      });
       document.getElementById('tb-launcher-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
         OmniOS.DesktopExtras?.hideContextMenu?.();
@@ -431,14 +437,22 @@ window.OmniOS = window.OmniOS || {};
       const topClockCenter = document.getElementById('topbar-clock-center');
       const tbTime = document.getElementById('tb-clock-time');
       const tbDate = document.getElementById('tb-clock-date');
+      const ambMonth = document.getElementById('dex-amb-month');
+      const ambDayNum = document.getElementById('dex-amb-daynum');
+      const ambWeekday = document.getElementById('dex-amb-weekday');
       const update = () => {
         const now = new Date();
-        const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const dateStr = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+        const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        const weekdayShort = now.toLocaleDateString([], { weekday: 'short' });
+        const shortDate = `${weekdayShort}, ${now.getMonth() + 1}/${now.getDate()}`;
+        const fullDateStr = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
         if (topClock) topClock.textContent = timeStr;
-        if (topClockCenter) topClockCenter.textContent = `${dateStr}  ${timeStr}`;
+        if (topClockCenter) topClockCenter.textContent = `${fullDateStr}  ${timeStr}`;
         if (tbTime) tbTime.textContent = timeStr;
-        if (tbDate) tbDate.textContent = dateStr;
+        if (tbDate) tbDate.textContent = shortDate;
+        if (ambMonth) ambMonth.textContent = now.toLocaleDateString([], { month: 'short' }).toUpperCase();
+        if (ambDayNum) ambDayNum.textContent = String(now.getDate());
+        if (ambWeekday) ambWeekday.textContent = weekdayShort;
       };
       update();
       setInterval(update, 1000);
@@ -875,15 +889,19 @@ window.OmniOS = window.OmniOS || {};
 
       let bottomReserved = 0;
       let dragBottomLimit = fullHeight;
-      if (layoutMode === 'classic' || theme === 'windows') {
+      if (theme === 'dex') {
+        // Anchored full-width OmniOS DeX bottom taskbar (48px)
+        bottomReserved = 48;
+        dragBottomLimit = Math.max(240, fullHeight - 48);
+      } else if (layoutMode === 'classic' || theme === 'windows') {
         bottomReserved = 52;
         dragBottomLimit = Math.max(240, fullHeight - 52);
       } else if (theme === 'linux') {
         bottomReserved = 0;
         dragBottomLimit = fullHeight;
       } else {
-        // Floating dock mode (macOS & DeX): default spawns / tiles stay clear of dock; maximized or dragged windows use full height while dock smart-hides
-        bottomReserved = includeDockMargin ? (theme === 'dex' ? 70 : 76) : 0;
+        // Floating dock mode (macOS): default spawns / tiles stay clear of dock; maximized or dragged windows use full height while dock smart-hides
+        bottomReserved = includeDockMargin ? 76 : 0;
         dragBottomLimit = fullHeight;
       }
 
@@ -1318,9 +1336,9 @@ window.OmniOS = window.OmniOS || {};
     updateDockAutoHide() {
       const dock = this.dom.dock || document.getElementById('dock');
       if (!dock) return;
-      const theme = document.documentElement.getAttribute('data-os') || this.serverState?.adminConfig?.theme || 'macos';
+      const theme = document.documentElement.getAttribute('data-os') || this.serverState?.adminConfig?.theme || 'dex';
       const layoutMode = this.desktopLayoutMode || 'float';
-      const isFloatingDock = layoutMode !== 'classic' && theme !== 'windows' && theme !== 'linux';
+      const isFloatingDock = layoutMode !== 'classic' && theme === 'macos';
       if (!isFloatingDock) {
         dock.classList.remove('dock-autohidden', 'dock-revealed');
         return;
@@ -1546,6 +1564,10 @@ window.OmniOS = window.OmniOS || {};
         initialY: relY,
         initialW: Math.round(rect.width),
         initialH: Math.round(rect.height),
+        currentX: relX,
+        currentY: relY,
+        currentW: Math.round(rect.width),
+        currentH: Math.round(rect.height),
         containerW: Math.max(320, Math.round(containerRect.width || window.innerWidth)),
         containerH: Math.max(240, Math.round(containerRect.height || window.innerHeight)),
         dragBottomLimit: workArea.dragBottomLimit,
@@ -1556,8 +1578,12 @@ window.OmniOS = window.OmniOS || {};
         snapTarget: null,
         rafId: 0
       };
+      winEl.style.transform = '';
+      winEl.style.willChange = mode === 'move' ? 'transform' : 'transform, width, height';
       winEl.classList.add('dragging');
+      if (mode === 'resize') winEl.classList.add('resizing');
       document.body.classList.add('omnios-window-dragging');
+      if (mode === 'resize') document.body.classList.add('omnios-window-resizing');
     }
 
     handleWindowPointerMove(e) {
@@ -1565,6 +1591,15 @@ window.OmniOS = window.OmniOS || {};
       const s = this.windowDragState;
       s.lastClientX = e.clientX;
       s.lastClientY = e.clientY;
+      // When invoked from an already rAF-scheduled virtual cursor frame, apply immediately (eliminates double-rAF lag)
+      if (e._inRaf) {
+        if (s.rafId) {
+          cancelAnimationFrame(s.rafId);
+          s.rafId = 0;
+        }
+        this.applyWindowDragFrame(s);
+        return;
+      }
       if (!s.rafId) {
         s.rafId = requestAnimationFrame(() => {
           if (this.windowDragState !== s) return;
@@ -1592,6 +1627,7 @@ window.OmniOS = window.OmniOS || {};
           const centeredX = Math.max(0, Math.min(s.containerW - restoreW, Math.round(relPointerX - restoreW / 2)));
           const centeredY = Math.max(0, Math.min(s.dragBottomLimit - 44, Math.round(relPointerY - 18)));
           s.winEl.classList.remove('maximized');
+          s.winEl.style.transform = '';
           s.winEl.style.width = `${restoreW}px`;
           s.winEl.style.height = `${restoreH}px`;
           s.winEl.style.left = `${centeredX}px`;
@@ -1600,6 +1636,10 @@ window.OmniOS = window.OmniOS || {};
           s.initialY = centeredY;
           s.initialW = restoreW;
           s.initialH = restoreH;
+          s.currentX = centeredX;
+          s.currentY = centeredY;
+          s.currentW = restoreW;
+          s.currentH = restoreH;
           s.startX = s.lastClientX;
           s.startY = s.lastClientY;
           if (winState) {
@@ -1611,14 +1651,23 @@ window.OmniOS = window.OmniOS || {};
         const minX = -Math.round(s.initialW * 0.55);
         const maxX = Math.max(40, s.containerW - 96);
         const maxY = Math.max(minTop, s.dragBottomLimit - 42);
-        const newX = Math.max(minX, Math.min(maxX, s.initialX + dx));
-        const newY = Math.max(minTop, Math.min(maxY, s.initialY + dy));
-        s.winEl.style.left = `${Math.round(newX)}px`;
-        s.winEl.style.top = `${Math.round(newY)}px`;
+        const newX = Math.round(Math.max(minX, Math.min(maxX, s.initialX + dx)));
+        const newY = Math.round(Math.max(minTop, Math.min(maxY, s.initialY + dy)));
+        if (newX !== s.currentX || newY !== s.currentY) {
+          s.currentX = newX;
+          s.currentY = newY;
+          // Pure GPU-composited translation (zero layout reflow during drag)
+          s.winEl.style.transform = `translate3d(${newX - s.initialX}px, ${newY - s.initialY}px, 0)`;
+        }
 
         if (OmniOS.SnapHelper) {
-          s.snapTarget = OmniOS.SnapHelper.computeSnapTarget(s.lastClientX, s.lastClientY, this.serverState.adminConfig.theme);
-          OmniOS.SnapHelper.updateSnapOverlay(s.snapTarget);
+          const nextSnap = OmniOS.SnapHelper.computeSnapTarget(s.lastClientX, s.lastClientY, this.serverState.adminConfig.theme);
+          if ((nextSnap?.zone || null) !== (s.snapTarget?.zone || null)) {
+            s.snapTarget = nextSnap;
+            OmniOS.SnapHelper.updateSnapOverlay(nextSnap);
+          } else {
+            s.snapTarget = nextSnap;
+          }
         }
       } else if (s.mode === 'resize') {
         const dir = s.dir || 'se';
@@ -1655,10 +1704,21 @@ window.OmniOS = window.OmniOS || {};
         const rw = Math.round(newW);
         const rh = Math.round(newH);
 
-        s.winEl.style.left = `${rx}px`;
-        s.winEl.style.top = `${ry}px`;
-        s.winEl.style.width = `${rw}px`;
-        s.winEl.style.height = `${rh}px`;
+        if (rx !== s.currentX || ry !== s.currentY) {
+          s.currentX = rx;
+          s.currentY = ry;
+          const tx = rx - s.initialX;
+          const ty = ry - s.initialY;
+          s.winEl.style.transform = (tx !== 0 || ty !== 0) ? `translate3d(${tx}px, ${ty}px, 0)` : '';
+        }
+        if (rw !== s.currentW) {
+          s.currentW = rw;
+          s.winEl.style.width = `${rw}px`;
+        }
+        if (rh !== s.currentH) {
+          s.currentH = rh;
+          s.winEl.style.height = `${rh}px`;
+        }
         if (s.resizeHud) {
           s.resizeHud.textContent = `${rw} × ${rh}`;
         }
@@ -1674,8 +1734,10 @@ window.OmniOS = window.OmniOS || {};
         this.applyWindowDragFrame(s);
       }
 
-      s.winEl.classList.remove('dragging');
-      document.body.classList.remove('omnios-window-dragging');
+      s.winEl.style.transform = '';
+      s.winEl.style.willChange = '';
+      s.winEl.classList.remove('dragging', 'resizing');
+      document.body.classList.remove('omnios-window-dragging', 'omnios-window-resizing');
       if (s.resizeHud && s.resizeHud.parentNode) {
         s.resizeHud.remove();
       }
@@ -1726,13 +1788,16 @@ window.OmniOS = window.OmniOS || {};
         return;
       }
 
-      const containerEl = this.dom.windowContainer || s.winEl.offsetParent || document.body;
-      const containerRect = containerEl.getBoundingClientRect();
-      const rect = s.winEl.getBoundingClientRect();
-      const finalX = Math.round(rect.left - containerRect.left);
-      const finalY = Math.max(0, Math.round(rect.top - containerRect.top));
-      const finalW = Math.max(300, Math.round(rect.width));
-      const finalH = Math.max(220, Math.round(rect.height));
+      const finalX = Math.round(s.currentX);
+      const finalY = Math.max(0, Math.round(s.currentY));
+      const finalW = Math.max(300, Math.round(s.currentW));
+      const finalH = Math.max(220, Math.round(s.currentH));
+
+      // Commit final coordinates once after clearing GPU drag transform
+      s.winEl.style.left = `${finalX}px`;
+      s.winEl.style.top = `${finalY}px`;
+      s.winEl.style.width = `${finalW}px`;
+      s.winEl.style.height = `${finalH}px`;
 
       const winState = this.serverState.windows[s.winId];
       if (winState) {
@@ -3572,8 +3637,18 @@ window.OmniOS = window.OmniOS || {};
       const tbPill = document.getElementById('tb-signal-pill');
       if (tbBars) tbBars.setAttribute('data-bars', String(bars));
       if (tbType) tbType.textContent = netType;
-      if (tbBat) tbBat.textContent = batText;
+      if (tbBat) {
+        const isDex = (document.documentElement.getAttribute('data-os') || 'dex') === 'dex';
+        tbBat.textContent = isDex ? `${charging ? '⚡' : ''}${bat}` : batText;
+        tbBat.classList.toggle('low', bat <= 20 && !charging);
+        tbBat.classList.toggle('charging', charging);
+      }
       if (tbPill) tbPill.setAttribute('title', tooltip);
+
+      const ambNet = document.getElementById('dex-amb-net');
+      const ambBat = document.getElementById('dex-amb-bat');
+      if (ambNet) ambNet.textContent = netType;
+      if (ambBat) ambBat.textContent = batText;
     }
 
     // 13. Settings App (Comprehensive Multi-Section Desktop Control Panel)
@@ -3901,18 +3976,35 @@ window.OmniOS = window.OmniOS || {};
     renderDock() {
       const dockApps = this.dom.dockApps || document.getElementById('dock-apps');
       if (!dockApps) return;
+      const theme = document.documentElement.getAttribute('data-os') || this.serverState?.adminConfig?.theme || 'dex';
+      const allowedSet = new Set(this.serverState?.adminConfig?.allowedApps || OMNIOS_APP_CATALOG.map(a => a.id));
       const runningAppIds = new Set(Object.values(this.serverState.windows).map(w => w.appId));
 
-      // Show only currently opened or minimized apps in the taskbar (launcher grid shows all allowed apps)
-      const filtered = OMNIOS_APP_CATALOG.filter(app => runningAppIds.has(app.id));
-
-      dockApps.innerHTML = filtered.map(app => `
+      const renderDockBtn = (app, iconSize = 30) => `
         <button class="dock-item" data-app-id="${app.id}" title="${this.escapeAttr(app.name)}">
-          <div class="dock-icon-wrap">${this.getAppIconSvg(app.id, 34)}</div>
+          <div class="dock-icon-wrap">${this.getAppIconSvg(app.id, iconSize)}</div>
           <span class="dock-tooltip">${this.escapeHtml(app.name)}</span>
           <div class="dock-dot"></div>
         </button>
-      `).join('');
+      `;
+
+      if (theme === 'dex') {
+        const pinnedIds = ['files', 'browser', 'office_viewer', 'settings'];
+        const pinnedApps = pinnedIds
+          .map(id => OMNIOS_APP_CATALOG.find(a => a.id === id))
+          .filter(app => app && allowedSet.has(app.id));
+        const pinnedSet = new Set(pinnedApps.map(a => a.id));
+        const extraRunning = OMNIOS_APP_CATALOG.filter(app => runningAppIds.has(app.id) && !pinnedSet.has(app.id));
+
+        dockApps.innerHTML = [
+          pinnedApps.map(app => renderDockBtn(app, 28)).join(''),
+          extraRunning.length > 0 ? '<span class="dock-sep" aria-hidden="true"></span>' : '',
+          extraRunning.map(app => renderDockBtn(app, 28)).join('')
+        ].join('');
+      } else {
+        const filtered = OMNIOS_APP_CATALOG.filter(app => runningAppIds.has(app.id));
+        dockApps.innerHTML = filtered.map(app => renderDockBtn(app, 34)).join('');
+      }
 
       dockApps.querySelectorAll('.dock-item').forEach(item => {
         item.addEventListener('click', (e) => {
@@ -3925,7 +4017,7 @@ window.OmniOS = window.OmniOS || {};
           setTimeout(() => item.classList.remove('dock-bounce'), 640);
           this.handleDockAppClick(item.getAttribute('data-app-id'));
         });
-        item.addEventListener('pointerenter', (e) => {
+        item.addEventListener('pointerenter', () => {
           this.scheduleDockHoverPreview(item, item.getAttribute('data-app-id'));
         });
         item.addEventListener('pointerleave', () => {
@@ -3949,15 +4041,13 @@ window.OmniOS = window.OmniOS || {};
     }
 
     /**
-     * FluidWin Cosine-Lens Dock Magnification:
-     * Base size S=1.0 -> Max M=1.48 within radius R=118px using smooth raised cosine:
-     * scale = 1 + 0.48 * 0.5 * (1 + cos(pi * d / R))
+     * FluidWin Cosine-Lens Dock Magnification (macOS Dock only; DeX uses steady desktop icons):
      */
     applyFluidDockLens(cursorX, cursorY, hoveredItem = null) {
       const dockApps = this.dom.dockApps || document.getElementById('dock-apps');
       if (!dockApps) return;
       const theme = this.serverState?.adminConfig?.theme || 'dex';
-      if (theme !== 'macos' && theme !== 'dex') return;
+      if (theme !== 'macos') return;
 
       this._dockLensActive = true;
       const R = 118;

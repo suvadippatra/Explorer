@@ -167,11 +167,11 @@ object OmniOSHostFrameStreamEngine {
         display: Display,
         val rootContainer: FrameLayout,
         private val useOverlayWindowType: Boolean
-    ) : Presentation(outerContext, display) {
+    ) : Presentation(outerContext, display, android.R.style.Theme_Material_Light_NoActionBar) {
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
             window?.apply {
-                if (useOverlayWindowType) {
+                if (useOverlayWindowType && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                 }
                 addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
@@ -787,7 +787,7 @@ object OmniOSHostFrameStreamEngine {
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w(TAG, "Input dispatch error: ${e.message}")
             }
             if (!s.hardwareAccelerated) {
@@ -810,15 +810,19 @@ object OmniOSHostFrameStreamEngine {
             s.pdfRenderer = null
             s.pdfPfd = null
         }
-        stopH264Encoder(s)
         mainHandler.post {
+            // Detach VirtualDisplay surface and dismiss Presentation BEFORE releasing MediaCodec/ImageReader surfaces
+            // to prevent native BufferQueue/EGL SIGABRT crashes on Android 14-16.
             runCatching { CookieManager.getInstance().flush() }
             runCatching { s.customViewCallback?.onCustomViewHidden() }
-            runCatching { s.presentation?.dismiss() }
             runCatching { s.webView?.onPause() }
             runCatching { s.webView?.stopLoading() }
-            runCatching { s.webView?.destroy() }
+            runCatching { s.rootContainer?.removeAllViews() }
+            runCatching { s.presentation?.dismiss() }
+            runCatching { s.virtualDisplay?.surface = null }
             runCatching { s.virtualDisplay?.release() }
+            runCatching { s.webView?.destroy() }
+            stopH264Encoder(s)
             synchronized(s.readerLock) {
                 runCatching { s.imageReader?.close() }
                 runCatching { s.hwCopyBitmap?.recycle() }
@@ -867,155 +871,185 @@ object OmniOSHostFrameStreamEngine {
         }
     }
 
-    /**
-     * Starts a Hardware MediaCodec H.264 (video/avc) encoder with an InputSurface for zero-copy
-     * GPU frame encoding directly from VirtualDisplay.
-     */
-    private fun startH264Encoder(session: LiveHostSession, width: Int, height: Int): Surface? {
-        synchronized(session.encoderLock) {
-            stopH264EncoderLocked(session)
-            return try {
-                val safeW = alignEven(width, 360, 1920)
-                val safeH = alignEven(height, 260, 1200)
-                val bitrate = (safeW * safeH * 3).coerceIn(1_400_000, 4_800_000)
+    private data class PreparedEncoder(
+        val encoder: MediaCodec,
+        val inputSurface: Surface
+    )
 
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, safeW, safeH).apply {
-                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, 30)
-                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+    /**
+     * Creates and starts a new Hardware MediaCodec H.264 (video/avc) encoder without destroying
+     * the currently attached VirtualDisplay surface first. Caller must swap vd.surface before
+     * releasing the previous encoder/surface.
+     */
+    private fun createStartedH264Encoder(session: LiveHostSession, width: Int, height: Int): PreparedEncoder? {
+        val safeW = alignEven(width, 360, 1920)
+        val safeH = alignEven(height, 260, 1200)
+        val bitrate = (safeW * safeH * 3).coerceIn(1_400_000, 4_800_000)
+
+        fun buildFormat(includeOptionalKeys: Boolean): MediaFormat {
+            return MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, safeW, safeH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                if (includeOptionalKeys) {
                     setInteger(
                         MediaFormat.KEY_PROFILE,
                         MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
                         setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time priority
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     }
-                    // Repeat 1 frame after 90ms so static screens settle cleanly and then use 0 FPS
                     setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 90_000L)
                 }
-
-                val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                encoder.setCallback(object : MediaCodec.Callback() {
-                    override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
-
-                    override fun onOutputBufferAvailable(
-                        codec: MediaCodec,
-                        index: Int,
-                        info: MediaCodec.BufferInfo
-                    ) {
-                        if (session.closed) {
-                            runCatching { codec.releaseOutputBuffer(index, false) }
-                            return
-                        }
-                        try {
-                            if (info.size > 0) {
-                                val outBuf = codec.getOutputBuffer(index)
-                                if (outBuf != null) {
-                                    outBuf.position(info.offset)
-                                    outBuf.limit(info.offset + info.size)
-                                    val nalBytes = ByteArray(info.size)
-                                    outBuf.get(nalBytes)
-
-                                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                                    val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-
-                                    if (isConfig) {
-                                        session.h264ConfigNal = nalBytes
-                                    } else {
-                                        val cfg = session.h264ConfigNal
-                                        val packet: ByteArray
-                                        if (isKey && cfg != null) {
-                                            packet = ByteArray(2 + cfg.size + nalBytes.size)
-                                            packet[0] = H264_MAGIC_BYTE
-                                            packet[1] = H264_FLAG_KEYFRAME
-                                            System.arraycopy(cfg, 0, packet, 2, cfg.size)
-                                            System.arraycopy(nalBytes, 0, packet, 2 + cfg.size, nalBytes.size)
-                                            session.lastH264KeyframePacket = packet
-                                        } else {
-                                            packet = ByteArray(2 + nalBytes.size)
-                                            packet[0] = H264_MAGIC_BYTE
-                                            packet[1] = if (isKey) H264_FLAG_KEYFRAME else H264_FLAG_DELTA
-                                            System.arraycopy(nalBytes, 0, packet, 2, nalBytes.size)
-                                            if (isKey) {
-                                                session.lastH264KeyframePacket = packet
-                                            }
-                                        }
-                                        session.lastHwFrameMs = SystemClock.uptimeMillis()
-                                        session.publishBinaryFrame(packet, isJpeg = false)
-                                    }
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            Log.w(TAG, "H.264 output buffer warning: ${e.message}")
-                        } finally {
-                            runCatching { codec.releaseOutputBuffer(index, false) }
-                        }
-                    }
-
-                    override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
-                        Log.w(TAG, "H.264 MediaCodec error, falling back to ImageReader JPEG: ${e.message}")
-                        if (!session.closed) {
-                            session.preferH264 = false
-                            mainHandler.post { switchSessionCodecSurface(session, useH264 = false) }
-                        }
-                    }
-
-                    override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-                        try {
-                            val csd0 = format.getByteBuffer("csd-0")
-                            val csd1 = format.getByteBuffer("csd-1")
-                            if (csd0 != null) {
-                                val b0 = ByteArray(csd0.remaining())
-                                csd0.duplicate().get(b0)
-                                val b1 = if (csd1 != null) {
-                                    ByteArray(csd1.remaining()).also { csd1.duplicate().get(it) }
-                                } else {
-                                    ByteArray(0)
-                                }
-                                val combined = ByteArray(b0.size + b1.size)
-                                System.arraycopy(b0, 0, combined, 0, b0.size)
-                                System.arraycopy(b1, 0, combined, b0.size, b1.size)
-                                session.h264ConfigNal = combined
-                            }
-                        } catch (_: Throwable) {}
-                    }
-                }, captureHandler)
-
-                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                val inputSurface = encoder.createInputSurface()
-                encoder.start()
-                session.h264Encoder = encoder
-                session.h264InputSurface = inputSurface
-                session.h264Active = true
-                inputSurface
-            } catch (e: Throwable) {
-                Log.w(TAG, "Hardware H.264 MediaCodec unavailable (${e.message}), using ImageReader JPEG")
-                stopH264EncoderLocked(session)
-                null
             }
         }
-    }
 
-    private fun stopH264Encoder(session: LiveHostSession) {
-        synchronized(session.encoderLock) {
-            stopH264EncoderLocked(session)
+        val callback = object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
+
+            override fun onOutputBufferAvailable(
+                codec: MediaCodec,
+                index: Int,
+                info: MediaCodec.BufferInfo
+            ) {
+                if (session.closed || session.h264Encoder !== codec) {
+                    runCatching { codec.releaseOutputBuffer(index, false) }
+                    return
+                }
+                try {
+                    if (info.size > 0) {
+                        val outBuf = codec.getOutputBuffer(index)
+                        if (outBuf != null) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            val nalBytes = ByteArray(info.size)
+                            outBuf.get(nalBytes)
+
+                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+
+                            if (isConfig) {
+                                session.h264ConfigNal = nalBytes
+                            } else {
+                                val cfg = session.h264ConfigNal
+                                val packet: ByteArray
+                                if (isKey && cfg != null) {
+                                    packet = ByteArray(2 + cfg.size + nalBytes.size)
+                                    packet[0] = H264_MAGIC_BYTE
+                                    packet[1] = H264_FLAG_KEYFRAME
+                                    System.arraycopy(cfg, 0, packet, 2, cfg.size)
+                                    System.arraycopy(nalBytes, 0, packet, 2 + cfg.size, nalBytes.size)
+                                    session.lastH264KeyframePacket = packet
+                                } else {
+                                    packet = ByteArray(2 + nalBytes.size)
+                                    packet[0] = H264_MAGIC_BYTE
+                                    packet[1] = if (isKey) H264_FLAG_KEYFRAME else H264_FLAG_DELTA
+                                    System.arraycopy(nalBytes, 0, packet, 2, nalBytes.size)
+                                    if (isKey) {
+                                        session.lastH264KeyframePacket = packet
+                                    }
+                                }
+                                session.lastHwFrameMs = SystemClock.uptimeMillis()
+                                session.publishBinaryFrame(packet, isJpeg = false)
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "H.264 output buffer warning: ${e.message}")
+                } finally {
+                    runCatching { codec.releaseOutputBuffer(index, false) }
+                }
+            }
+
+            override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                Log.w(TAG, "H.264 MediaCodec error, falling back to ImageReader JPEG: ${e.message}")
+                if (!session.closed && session.h264Encoder === codec) {
+                    session.preferH264 = false
+                    mainHandler.post { switchSessionCodecSurface(session, useH264 = false) }
+                }
+            }
+
+            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                if (session.h264Encoder !== codec) return
+                try {
+                    val csd0 = format.getByteBuffer("csd-0")
+                    val csd1 = format.getByteBuffer("csd-1")
+                    if (csd0 != null) {
+                        val b0 = ByteArray(csd0.remaining())
+                        csd0.duplicate().get(b0)
+                        val b1 = if (csd1 != null) {
+                            ByteArray(csd1.remaining()).also { csd1.duplicate().get(it) }
+                        } else {
+                            ByteArray(0)
+                        }
+                        val combined = ByteArray(b0.size + b1.size)
+                        System.arraycopy(b0, 0, combined, 0, b0.size)
+                        System.arraycopy(b1, 0, combined, b0.size, b1.size)
+                        session.h264ConfigNal = combined
+                    }
+                } catch (_: Throwable) {}
+            }
         }
+
+        // First attempt with optional low-latency keys, then clean minimal fallback if HAL rejects optional keys
+        for (withOptional in listOf(true, false)) {
+            var encoder: MediaCodec? = null
+            var inputSurface: Surface? = null
+            try {
+                encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                encoder.setCallback(callback, captureHandler)
+                encoder.configure(buildFormat(withOptional), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                inputSurface = encoder.createInputSurface()
+                encoder.start()
+                return PreparedEncoder(encoder, inputSurface)
+            } catch (e: Throwable) {
+                Log.w(TAG, "H.264 MediaCodec init (optional=$withOptional) failed: ${e.message}")
+                runCatching { encoder?.stop() }
+                runCatching { encoder?.release() }
+                runCatching { inputSurface?.release() }
+            }
+        }
+        return null
     }
 
-    private fun stopH264EncoderLocked(session: LiveHostSession) {
-        session.h264Active = false
-        val enc = session.h264Encoder
-        val surf = session.h264InputSurface
-        session.h264Encoder = null
-        session.h264InputSurface = null
+    private fun releaseEncoderObjects(enc: MediaCodec?, surf: Surface?) {
         runCatching { enc?.stop() }
         runCatching { enc?.release() }
         runCatching { surf?.release() }
+    }
+
+    private fun startH264Encoder(session: LiveHostSession, width: Int, height: Int): Surface? {
+        val prepared = createStartedH264Encoder(session, width, height) ?: return null
+        val oldEnc: MediaCodec?
+        val oldSurf: Surface?
+        synchronized(session.encoderLock) {
+            oldEnc = session.h264Encoder
+            oldSurf = session.h264InputSurface
+            session.h264Encoder = prepared.encoder
+            session.h264InputSurface = prepared.inputSurface
+            session.h264ConfigNal = null
+            session.lastH264KeyframePacket = null
+            session.h264Active = true
+        }
+        releaseEncoderObjects(oldEnc, oldSurf)
+        return prepared.inputSurface
+    }
+
+    private fun stopH264Encoder(session: LiveHostSession) {
+        val oldEnc: MediaCodec?
+        val oldSurf: Surface?
+        synchronized(session.encoderLock) {
+            session.h264Active = false
+            oldEnc = session.h264Encoder
+            oldSurf = session.h264InputSurface
+            session.h264Encoder = null
+            session.h264InputSurface = null
+        }
+        releaseEncoderObjects(oldEnc, oldSurf)
     }
 
     private fun requestH264SyncFrame(session: LiveHostSession) {
@@ -1035,13 +1069,28 @@ object OmniOSHostFrameStreamEngine {
         val vd = session.virtualDisplay ?: return
         try {
             if (useH264) {
-                val h264Surf = startH264Encoder(session, session.width, session.height)
-                if (h264Surf != null) {
-                    runOnMainBlocking {
-                        vd.surface = h264Surf
-                        session.webView?.invalidate()
-                        session.webView?.postInvalidateOnAnimation()
+                val prepared = createStartedH264Encoder(session, session.width, session.height)
+                if (prepared != null) {
+                    val oldEnc: MediaCodec?
+                    val oldSurf: Surface?
+                    synchronized(session.encoderLock) {
+                        oldEnc = session.h264Encoder
+                        oldSurf = session.h264InputSurface
+                        session.h264Encoder = prepared.encoder
+                        session.h264InputSurface = prepared.inputSurface
+                        session.h264ConfigNal = null
+                        session.lastH264KeyframePacket = null
+                        session.h264Active = true
                     }
+                    // Swap VirtualDisplay surface FIRST before closing old ImageReader / old encoder
+                    runOnMainBlocking {
+                        if (!session.closed) {
+                            vd.surface = prepared.inputSurface
+                            session.webView?.invalidate()
+                            session.webView?.postInvalidateOnAnimation()
+                        }
+                    }
+                    releaseEncoderObjects(oldEnc, oldSurf)
                     synchronized(session.readerLock) {
                         runCatching { session.imageReader?.close() }
                         session.imageReader = null
@@ -1050,45 +1099,70 @@ object OmniOSHostFrameStreamEngine {
                     return
                 }
             }
-            // Switch to ImageReader JPEG surface
-            stopH264Encoder(session)
+            // Switch to ImageReader JPEG surface: create & attach BEFORE stopping old H.264 encoder!
             val newReader = ImageReader.newInstance(session.width, session.height, PixelFormat.RGBA_8888, 3)
             newReader.setOnImageAvailableListener({ r ->
                 processImageReaderFrame(session, r)
             }, captureHandler)
+            runOnMainBlocking {
+                if (!session.closed) {
+                    vd.surface = newReader.surface
+                    session.webView?.invalidate()
+                    session.webView?.postInvalidateOnAnimation()
+                }
+            }
+            stopH264Encoder(session)
             synchronized(session.readerLock) {
                 val old = session.imageReader
                 session.imageReader = newReader
                 runCatching { old?.close() }
             }
-            runOnMainBlocking {
-                vd.surface = newReader.surface
-                session.webView?.invalidate()
-                session.webView?.postInvalidateOnAnimation()
-                if (session.lastFrameJpeg == null) {
-                    captureSoftwareFrameAsync(session)
-                }
+            if (!session.closed && session.lastFrameJpeg == null) {
+                mainHandler.post { captureSoftwareFrameAsync(session) }
             }
         } catch (e: Throwable) {
             Log.w(TAG, "Failed switching codec surface: ${e.message}")
         }
     }
 
-    private fun createDesktopDensityContext(baseContext: Context, display: Display?): Context {
-        val displayCtx = if (display != null) baseContext.createDisplayContext(display) else baseContext
-        val config = Configuration(displayCtx.resources.configuration).apply {
-            densityDpi = DESKTOP_DENSITY_DPI
-            fontScale = 1.0f
+    private fun createSafeSoftwareWebViewContext(appContext: Context): Context {
+        val themed = android.view.ContextThemeWrapper(appContext, android.R.style.Theme_Material_Light_NoActionBar)
+        return try {
+            val config = Configuration(themed.resources.configuration).apply {
+                densityDpi = DESKTOP_DENSITY_DPI
+                fontScale = 1.0f
+            }
+            android.view.ContextThemeWrapper(
+                themed.createConfigurationContext(config),
+                android.R.style.Theme_Material_Light_NoActionBar
+            )
+        } catch (_: Throwable) {
+            themed
         }
-        return displayCtx.createConfigurationContext(config)
+    }
+
+    private fun teardownHardwarePresentation(session: LiveHostSession) {
+        runCatching { session.rootContainer?.removeAllViews() }
+        runCatching { session.presentation?.dismiss() }
+        runCatching { session.virtualDisplay?.surface = null }
+        runCatching { session.virtualDisplay?.release() }
+        stopH264Encoder(session)
+        synchronized(session.readerLock) {
+            runCatching { session.imageReader?.close() }
+            session.imageReader = null
+        }
+        session.presentation = null
+        session.rootContainer = null
+        session.virtualDisplay = null
+        session.hardwareAccelerated = false
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun initWebViewSession(appContext: Context, session: LiveHostSession, initialUrl: String) {
         runOnMainBlocking {
             try {
-                var webViewContext: Context = createDesktopDensityContext(appContext, null)
                 var mountedInPresentation = false
+                var createdWebView: WebView? = null
 
                 try {
                     val activeActivity = hostActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
@@ -1129,22 +1203,48 @@ object OmniOSHostFrameStreamEngine {
                             session.virtualDisplay = vd
                             val presOuterContext: Context = activeActivity ?: appContext
                             val useOverlayType = activeActivity == null
-                            webViewContext = createDesktopDensityContext(presOuterContext, vd.display)
-                            val root = FrameLayout(webViewContext).apply {
+                            // Build Presentation first so we use Presentation's own display-bound themed UiContext
+                            // (prevents Android 14-16 Chromium WebView DisplayContext crashes).
+                            val placeholderRoot = FrameLayout(presOuterContext).apply {
                                 setBackgroundColor(Color.WHITE)
                                 layoutParams = ViewGroup.LayoutParams(session.width, session.height)
                             }
-                            session.rootContainer = root
-
                             val pres = OffscreenWebPresentation(
                                 outerContext = presOuterContext,
                                 display = vd.display,
-                                rootContainer = root,
+                                rootContainer = placeholderRoot,
                                 useOverlayWindowType = useOverlayType
                             )
                             pres.show()
                             pres.window?.setLayout(session.width, session.height)
+                            val presCtx = pres.context
+                            val realRoot = FrameLayout(presCtx).apply {
+                                setBackgroundColor(Color.WHITE)
+                                layoutParams = ViewGroup.LayoutParams(session.width, session.height)
+                            }
+                            pres.setContentView(
+                                realRoot,
+                                ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                            session.rootContainer = realRoot
                             session.presentation = pres
+
+                            // Construct WebView safely with Presentation context (fallback to themed Activity context)
+                            createdWebView = try {
+                                WebView(presCtx)
+                            } catch (wvErr: Throwable) {
+                                Log.w(TAG, "WebView(presCtx) failed (${wvErr.message}), trying themed outer context")
+                                WebView(
+                                    android.view.ContextThemeWrapper(
+                                        presOuterContext,
+                                        android.R.style.Theme_Material_Light_NoActionBar
+                                    )
+                                )
+                            }
+
                             mountedInPresentation = true
                             session.hardwareAccelerated = true
                             Log.i(
@@ -1152,28 +1252,21 @@ object OmniOSHostFrameStreamEngine {
                                 "Started Hardware VirtualDisplay WebView (${session.width}x${session.height} @ ${DESKTOP_DENSITY_DPI}dpi, h264=${session.h264Active})"
                             )
                         } else {
-                            stopH264Encoder(session)
-                            synchronized(session.readerLock) {
-                                runCatching { session.imageReader?.close() }
-                                session.imageReader = null
-                            }
+                            teardownHardwarePresentation(session)
                         }
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "Hardware Presentation unavailable, using 160dpi offscreen WebView fallback: ${e.message}")
-                    stopH264Encoder(session)
-                    runCatching { session.presentation?.dismiss() }
-                    runCatching { session.virtualDisplay?.release() }
-                    synchronized(session.readerLock) {
-                        runCatching { session.imageReader?.close() }
-                        session.imageReader = null
-                    }
-                    session.presentation = null
-                    session.virtualDisplay = null
-                    session.hardwareAccelerated = false
+                    teardownHardwarePresentation(session)
+                    createdWebView = null
+                    mountedInPresentation = false
                 }
 
-                val wv = WebView(webViewContext).apply {
+                val wv = (createdWebView ?: try {
+                    WebView(createSafeSoftwareWebViewContext(appContext))
+                } catch (_: Throwable) {
+                    WebView(android.view.ContextThemeWrapper(appContext, android.R.style.Theme_Material_Light_NoActionBar))
+                }).apply {
                     setBackgroundColor(Color.WHITE)
                     isFocusable = true
                     isFocusableInTouchMode = true
@@ -1203,8 +1296,13 @@ object OmniOSHostFrameStreamEngine {
                             offscreenPreRaster = true
                         }
                     }
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true) }
+                    }
+                    runCatching {
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    }
 
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -1313,6 +1411,30 @@ object OmniOSHostFrameStreamEngine {
                                 view?.postInvalidateOnAnimation()
                             }
                         }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean {
+                            Log.w(TAG, "WebView render process gone (didCrash=${detail?.didCrash()}), recovering cleanly without crashing host app")
+                            val failedWv = view ?: session.webView
+                            runCatching { session.rootContainer?.removeView(failedWv) }
+                            runCatching { failedWv?.destroy() }
+                            if (session.webView === failedWv) {
+                                session.webView = null
+                            }
+                            if (!session.closed) {
+                                val recoverUrl = session.currentUrl.ifBlank { "https://www.google.com" }
+                                session.preferH264 = false
+                                teardownHardwarePresentation(session)
+                                mainHandler.postDelayed({
+                                    if (!session.closed) {
+                                        initWebViewSession(appContext, session, recoverUrl)
+                                    }
+                                }, 180L)
+                            }
+                            return true
+                        }
                     }
                 }
 
@@ -1339,8 +1461,8 @@ object OmniOSHostFrameStreamEngine {
                 }
 
                 startSessionWatchdogAndFallbackPump(session)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize host WebView session: ${e.message}")
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to initialize host WebView session: ${e.message}", e)
             }
         }
     }
@@ -1456,9 +1578,22 @@ object OmniOSHostFrameStreamEngine {
             try {
                 vd.resize(safeW, safeH, DESKTOP_DENSITY_DPI)
                 if (session.preferH264) {
-                    val newH264Surf = startH264Encoder(session, safeW, safeH)
-                    if (newH264Surf != null) {
-                        vd.surface = newH264Surf
+                    val prepared = createStartedH264Encoder(session, safeW, safeH)
+                    if (prepared != null) {
+                        val oldEnc: MediaCodec?
+                        val oldSurf: Surface?
+                        synchronized(session.encoderLock) {
+                            oldEnc = session.h264Encoder
+                            oldSurf = session.h264InputSurface
+                            session.h264Encoder = prepared.encoder
+                            session.h264InputSurface = prepared.inputSurface
+                            session.h264ConfigNal = null
+                            session.lastH264KeyframePacket = null
+                            session.h264Active = true
+                        }
+                        // Swap VirtualDisplay surface FIRST before stopping/releasing old encoder
+                        vd.surface = prepared.inputSurface
+                        releaseEncoderObjects(oldEnc, oldSurf)
                     } else {
                         switchSessionCodecSurface(session, useH264 = false)
                     }
@@ -1812,17 +1947,27 @@ object OmniOSHostFrameStreamEngine {
 
     private fun runOnMainBlocking(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
+            try {
+                block()
+            } catch (t: Throwable) {
+                Log.e(TAG, "Main thread operation failed safely: ${t.message}", t)
+            }
             return
         }
         val latch = CountDownLatch(1)
         mainHandler.post {
             try {
                 block()
+            } catch (t: Throwable) {
+                Log.e(TAG, "Main thread operation failed safely: ${t.message}", t)
             } finally {
                 latch.countDown()
             }
         }
-        latch.await(2500L, TimeUnit.MILLISECONDS)
+        try {
+            latch.await(2500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 }

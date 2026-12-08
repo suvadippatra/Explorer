@@ -587,7 +587,7 @@ body.touch-disabled-mode .taskbar {
 html[data-layout-mode="classic"] #quick-panel,
 html[data-layout-mode="classic"] #notification-center {
   top: auto;
-  bottom: 64px;
+  bottom: 56px;
   right: 12px;
 }
 
@@ -1867,7 +1867,22 @@ body.omnios-boot-ready #desktop {
   animation: none !important;
   transition: none !important;
   user-select: none !important;
-  box-shadow: 0 28px 68px rgba(0, 0, 0, 0.62), 0 0 0 1.5px var(--accent, #38bdf8) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.38), 0 0 0 1.5px var(--accent, #38bdf8) !important;
+}
+
+.os-window.dragging .win-header {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.os-window.dragging:not(.resizing) .win-body {
+  contain: layout style paint !important;
+}
+
+.os-window.resizing .win-body {
+  contain: layout style !important;
 }
 
 body.omnios-window-dragging,
@@ -2093,9 +2108,28 @@ body.omnios-window-dragging .os-window .win-body {
 }
 
 /* ==========================================================================
-   macOS Hover Traffic-Light Window Controls (Reveal Colors & Glyphs on Hover)
+   Taskbar Center Container & Search Button Base (Cross-Theme Compatible)
    ========================================================================== */
-.win-controls.macos-traffic-lights {
+.tb-center {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tb-search-icon-btn {
+  display: none;
+}
+[data-os="macos"] .tb-left,
+[data-os="linux"] .tb-left {
+  display: none;
+}
+[data-os="linux"] .tb-center {
+  flex-direction: column;
+}
+
+/* ==========================================================================
+   macOS Hover Traffic-Light Window Controls (Scoped Strictly to macOS Theme)
+   ========================================================================== */
+[data-os="macos"] .win-controls.macos-traffic-lights {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -2103,7 +2137,7 @@ body.omnios-window-dragging .os-window .win-body {
   border-radius: 999px;
 }
 
-.win-controls.macos-traffic-lights .win-ctrl.tl-dot {
+[data-os="macos"] .win-controls.macos-traffic-lights .win-ctrl.tl-dot {
   width: 13px;
   height: 13px;
   min-width: 13px;
@@ -2124,55 +2158,55 @@ body.omnios-window-dragging .os-window .win-body {
   transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, color 0.14s ease, box-shadow 0.16s ease;
 }
 
-.win-controls.macos-traffic-lights .ctrl-pin {
+[data-os="macos"] .win-controls.macos-traffic-lights .ctrl-pin {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.16s ease;
 }
 
-.win-header:hover .win-controls.macos-traffic-lights .ctrl-pin,
-.win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-pin {
+[data-os="macos"] .win-header:hover .win-controls.macos-traffic-lights .ctrl-pin,
+[data-os="macos"] .win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-pin {
   opacity: 0.78;
   pointer-events: auto;
 }
 
-.win-header:hover .win-controls.macos-traffic-lights .win-ctrl.tl-dot,
-.win-header.virtual-hovered .win-controls.macos-traffic-lights .win-ctrl.tl-dot,
-.win-controls.macos-traffic-lights:hover .win-ctrl.tl-dot {
+[data-os="macos"] .win-header:hover .win-controls.macos-traffic-lights .win-ctrl.tl-dot,
+[data-os="macos"] .win-header.virtual-hovered .win-controls.macos-traffic-lights .win-ctrl.tl-dot,
+[data-os="macos"] .win-controls.macos-traffic-lights:hover .win-ctrl.tl-dot {
   opacity: 1;
   transform: scale(1);
 }
 
-.win-header:hover .win-controls.macos-traffic-lights .ctrl-close.tl-dot,
-.win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-close.tl-dot,
-.win-controls.macos-traffic-lights:hover .ctrl-close.tl-dot {
+[data-os="macos"] .win-header:hover .win-controls.macos-traffic-lights .ctrl-close.tl-dot,
+[data-os="macos"] .win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-close.tl-dot,
+[data-os="macos"] .win-controls.macos-traffic-lights:hover .ctrl-close.tl-dot {
   background: #FF5F56;
   border-color: #E0443E;
   box-shadow: 0 0 8px rgba(255, 95, 86, 0.45);
 }
 
-.win-header:hover .win-controls.macos-traffic-lights .ctrl-min.tl-dot,
-.win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-min.tl-dot,
-.win-controls.macos-traffic-lights:hover .ctrl-min.tl-dot {
+[data-os="macos"] .win-header:hover .win-controls.macos-traffic-lights .ctrl-min.tl-dot,
+[data-os="macos"] .win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-min.tl-dot,
+[data-os="macos"] .win-controls.macos-traffic-lights:hover .ctrl-min.tl-dot {
   background: #FFBD2E;
   border-color: #DEA123;
   box-shadow: 0 0 8px rgba(255, 189, 46, 0.45);
 }
 
-.win-header:hover .win-controls.macos-traffic-lights .ctrl-max.tl-dot,
-.win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-max.tl-dot,
-.win-controls.macos-traffic-lights:hover .ctrl-max.tl-dot {
+[data-os="macos"] .win-header:hover .win-controls.macos-traffic-lights .ctrl-max.tl-dot,
+[data-os="macos"] .win-header.virtual-hovered .win-controls.macos-traffic-lights .ctrl-max.tl-dot,
+[data-os="macos"] .win-controls.macos-traffic-lights:hover .ctrl-max.tl-dot {
   background: #27C93F;
   border-color: #1AAB29;
   box-shadow: 0 0 8px rgba(39, 201, 63, 0.45);
 }
 
-.win-controls.macos-traffic-lights:hover .win-ctrl.tl-dot,
-.win-controls.macos-traffic-lights.virtual-hovered .win-ctrl.tl-dot {
+[data-os="macos"] .win-controls.macos-traffic-lights:hover .win-ctrl.tl-dot,
+[data-os="macos"] .win-controls.macos-traffic-lights.virtual-hovered .win-ctrl.tl-dot {
   color: rgba(15, 23, 42, 0.85);
 }
 
-.win-controls.macos-traffic-lights .win-ctrl.tl-dot:active {
+[data-os="macos"] .win-controls.macos-traffic-lights .win-ctrl.tl-dot:active {
   transform: scale(0.88);
 }
 

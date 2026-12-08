@@ -825,7 +825,8 @@ OmniOS.RemoteInputSynthesizer = {
         if (client && client.dragContext) {
             client.handleWindowPointerMove({
                 clientX: this.cursorX,
-                clientY: this.cursorY
+                clientY: this.cursorY,
+                _inRaf: true
             });
             return;
         }

@@ -175,6 +175,25 @@
 
   <!-- 5. Desktop Stage & Windows Layer -->
   <div id="desktop" class="desktop" tabindex="0">
+    <!-- Subtle OmniOS DeX Ambient Desktop Widgets (Visible in DeX theme behind windows) -->
+    <div id="dex-ambient-widgets" class="dex-ambient-widgets" aria-hidden="true">
+      <div class="dex-amb-card dex-amb-date-card">
+        <span class="dex-amb-kicker" id="dex-amb-month">FEB</span>
+        <span class="dex-amb-daynum" id="dex-amb-daynum">18</span>
+        <span class="dex-amb-weekday" id="dex-amb-weekday">Wed</span>
+      </div>
+      <div class="dex-amb-card dex-amb-host-card">
+        <div class="dex-amb-host-row">
+          <span class="dex-amb-live-dot"></span>
+          <span class="dex-amb-brand">OmniOS</span>
+        </div>
+        <div class="dex-amb-host-meta">
+          <span id="dex-amb-net">5G</span>
+          <span class="dex-amb-sep">·</span>
+          <span id="dex-amb-bat">95%</span>
+        </div>
+      </div>
+    </div>
     <div id="desktop-icons" class="desktop-icons"></div>
     <div id="snap-preview-overlay" class="snap-preview-overlay hidden"></div>
     <div id="window-container" class="windows-layer"></div>
@@ -218,40 +237,57 @@
   <!-- 8. Notification Center Overlay -->
   <div id="notification-center" class="notification-center"></div>
 
-  <!-- 9. Pixel-Accurate Taskbar / Dock (DeX, Windows 11, macOS, Linux GNOME) -->
+  <!-- 9. Pixel-Accurate Taskbar / Dock (OmniOS DeX, Windows 11, macOS, Linux GNOME) -->
   <nav id="dock" class="taskbar">
     <div class="tb-left">
-      <button class="tb-launcher-btn" id="tb-launcher-btn" title="Apps">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-          <circle cx="5" cy="5" r="2.2"/><circle cx="12" cy="5" r="2.2"/><circle cx="19" cy="5" r="2.2"/>
-          <circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="19" cy="12" r="2.2"/>
-          <circle cx="5" cy="19" r="2.2"/><circle cx="12" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/>
-        </svg>
-      </button>
       <div class="dex-nav-buttons">
         <button class="dex-nav-btn" id="dex-nav-recents" title="Mission Control &amp; Workspaces">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="5" x2="6" y2="19"/><line x1="12" y1="5" x2="12" y2="19"/><line x1="18" y1="5" x2="18" y2="19"/></svg>
         </button>
         <button class="dex-nav-btn" id="dex-nav-home" title="Show Desktop">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="6.8"/></svg>
         </button>
         <button class="dex-nav-btn" id="dex-nav-back" title="Minimize Active">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
       </div>
-    </div>
-
-    <div id="dock-apps" class="dock-apps"></div>
-
-    <div class="tb-right">
       <div class="ws-bar-group tb-ws-group" id="tb-ws-switcher" role="tablist" aria-label="Workspaces">
         <button class="ws-bar-pill active" data-ws="1" title="Desktop 1">1</button>
         <button class="ws-bar-pill" data-ws="2" title="Desktop 2">2</button>
         <button class="ws-bar-pill" data-ws="3" title="Desktop 3">3</button>
       </div>
+    </div>
 
+    <div class="tb-center">
+      <button class="tb-search-icon-btn" id="tb-search-btn" title="Search Apps &amp; Web">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+      </button>
+      <button class="tb-launcher-btn" id="tb-launcher-btn" title="All Apps">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="5" cy="5" r="2.1"/><circle cx="12" cy="5" r="2.1"/><circle cx="19" cy="5" r="2.1"/>
+          <circle cx="5" cy="12" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="19" cy="12" r="2.1"/>
+          <circle cx="5" cy="19" r="2.1"/><circle cx="12" cy="19" r="2.1"/><circle cx="19" cy="19" r="2.1"/>
+        </svg>
+      </button>
+      <div id="dock-apps" class="dock-apps"></div>
+    </div>
+
+    <div class="tb-right">
       <button class="tb-tray-btn" id="tb-host-connect-btn" title="Host Connect">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1.2" fill="currentColor"/></svg>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1.2" fill="currentColor"/></svg>
+      </button>
+
+      <button class="tb-tray-btn fullscreen-toggle-btn" id="tb-fullscreen-btn" title="Fullscreen">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+      </button>
+
+      <button class="tb-tray-btn" id="tb-quick-panel-trigger" title="Quick Settings">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+      </button>
+
+      <button class="tb-tray-btn" id="tb-notif-trigger" title="Notifications">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+        <span class="notif-badge hidden" id="tb-notif-badge">0</span>
       </button>
 
       <div id="tb-rtt-badge" class="tb-rtt-pill" title="Host Latency">
@@ -263,26 +299,13 @@
         <span class="sig-bars" id="tb-sig-bars" data-bars="4">
           <i></i><i></i><i></i><i></i>
         </span>
-        <span class="sig-type" id="tb-sig-type">LTE</span>
-        <span class="sig-bat" id="tb-sig-bat">95%</span>
+        <span class="sig-type" id="tb-sig-type">5G</span>
+        <span class="sig-bat tb-bat-pill" id="tb-sig-bat">95</span>
       </div>
 
-      <button class="tb-tray-btn fullscreen-toggle-btn" id="tb-fullscreen-btn" title="Fullscreen">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-      </button>
-
-      <button class="tb-tray-btn" id="tb-quick-panel-trigger" title="Quick Settings">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
-      </button>
-
-      <button class="tb-tray-btn" id="tb-notif-trigger" title="Notifications">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-        <span class="notif-badge hidden" id="tb-notif-badge">0</span>
-      </button>
-
-      <button class="tb-clock-btn" id="tb-clock-btn" title="Clock & Notifications">
-        <span id="tb-clock-time" style="font-weight:600;">12:00</span>
-        <span id="tb-clock-date" style="font-size:0.68rem;opacity:0.72;">Mon</span>
+      <button class="tb-clock-btn" id="tb-clock-btn" title="Clock &amp; Notifications">
+        <span id="tb-clock-time" style="font-weight:600;">12:00 PM</span>
+        <span id="tb-clock-date" style="font-size:0.68rem;opacity:0.78;">Wed, 2/18</span>
       </button>
     </div>
   </nav>

@@ -1389,7 +1389,11 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         close(CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "Live session not found"))
                         return@webSocket
                     }
-                    val frameChannel = Channel<ByteArray>(capacity = Channel.CONFLATED)
+                    val frameChannel = if (preferCodec.equals("h264", ignoreCase = true)) {
+                        Channel<ByteArray>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                    } else {
+                        Channel<ByteArray>(capacity = Channel.CONFLATED)
+                    }
                     val statusChannel = Channel<String>(capacity = Channel.CONFLATED)
                     val listener: (ByteArray) -> Unit = { packet ->
                         frameChannel.trySend(packet)
