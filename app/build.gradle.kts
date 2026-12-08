@@ -12,8 +12,8 @@ android {
         applicationId = "com.troikoss.continuum_explorer"
         minSdk = 26
         targetSdk = 36
-        val defaultVersionCode = 202031
-        val defaultVersionName = "0.0.21"
+        val defaultVersionCode = 201930
+        val defaultVersionName = "0.0.20"
         val envRunNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
         val envRunAttempt = System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1
         val propVersionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull()
