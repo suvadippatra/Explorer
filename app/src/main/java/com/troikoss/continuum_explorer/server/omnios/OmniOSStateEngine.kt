@@ -439,6 +439,7 @@ object OmniOSStateEngine {
                 put("id", win.id)
             })
         }
+        OmniOSHostFrameStreamEngine.applyProjectionResolutionPreset(settings.resolutionPreset)
         onAdminConfigBroadcast?.invoke(settings.toJson())
         emitQuickPanelDelta()
         if (patches.length() > 0) {
@@ -593,7 +594,8 @@ object OmniOSStateEngine {
                 return
             }
             val initData = json.optJSONObject("appData") ?: JSONObject()
-            openAppWindow(appId, initData)
+            val customTitle = initData.optString("title", "").takeIf { it.isNotBlank() }
+            openAppWindow(appId, initData, customTitle = customTitle)
             return
         }
 
@@ -810,6 +812,18 @@ object OmniOSStateEngine {
                 quickPanelVolume = json.optInt("volume", quickPanelVolume).coerceIn(0, 100)
                 OmniOSAudioRoutingManager.setHostVolumePercent(quickPanelVolume)
                 emitQuickPanelDelta()
+            }
+
+            appId == "system" && action == "set_resolution" -> {
+                val resId = json.optString("resolution", "auto")
+                OmniOSAdminConfigStore.setProjectionResolution(resId)
+            }
+
+            appId == "system" && action == "dismiss_android_notification" -> {
+                val key = json.optString("key", "")
+                if (key.isNotBlank()) {
+                    OmniOSNotificationBridge.dismissNotification(key)
+                }
             }
 
             appId == "system" && action == "dismiss_notification" -> {
@@ -1038,6 +1052,42 @@ object OmniOSStateEngine {
         onDeltaBroadcast?.invoke(patches)
     }
 
+    fun broadcastAndroidNotificationEvent(
+        action: String,
+        item: AndroidMirroredNotification,
+        suppressToast: Boolean
+    ) {
+        val patches = JSONArray().put(JSONObject().apply {
+            put("type", "add")
+            put("entity", "androidNotification")
+            put("id", item.key)
+            put("data", item.toJson().apply {
+                put("eventAction", action)
+                put("suppressToast", suppressToast)
+            })
+        })
+        onDeltaBroadcast?.invoke(patches)
+    }
+
+    fun broadcastAndroidNotificationRemoved(key: String) {
+        val patches = JSONArray().put(JSONObject().apply {
+            put("type", "remove")
+            put("entity", "androidNotification")
+            put("id", key)
+        })
+        onDeltaBroadcast?.invoke(patches)
+    }
+
+    fun broadcastAndroidNotificationFeed(feed: JSONArray) {
+        val patches = JSONArray().put(JSONObject().apply {
+            put("type", "replace")
+            put("entity", "androidNotifications")
+            put("id", "feed")
+            put("data", feed)
+        })
+        onDeltaBroadcast?.invoke(patches)
+    }
+
     fun refreshSystemMetrics(context: Context) {
         try {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -1248,6 +1298,7 @@ object OmniOSStateEngine {
             put("adminConfig", admin.toJson())
             put("windows", winObj)
             put("notifications", notifArr)
+            put("androidNotifications", OmniOSNotificationBridge.buildNotificationsJsonArray())
             put("quickPanel", buildQuickPanelJson(admin))
             put("systemStats", _systemStats.value.toJson())
             put("syncPlay", SyncPlayManager.buildStateJson("STATE"))
@@ -1308,6 +1359,8 @@ object OmniOSStateEngine {
             put("presentationModeEnabled", admin.presentationModeEnabled)
             put("fullStorageAccessEnabled", admin.fullStorageAccessEnabled)
             put("touchInputEnabled", admin.touchInputEnabled)
+            put("projectionResolution", admin.projectionResolution)
+            put("projectionResolutionLabel", admin.resolutionPreset.label)
         }
     }
 

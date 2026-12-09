@@ -249,9 +249,14 @@ OmniOS.H264StreamPlayer = class H264StreamPlayer {
         if (!canvas) return;
 
         const rect = canvas.getBoundingClientRect();
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const cw = Math.max(1, Math.round(rect.width * dpr));
-        const ch = Math.max(1, Math.round(rect.height * dpr));
+        const stageScale = (window.OmniOS?.ResolutionStage?.getScale?.()) || 1;
+        const logicalW = Math.max(1, rect.width / stageScale);
+        const logicalH = Math.max(1, rect.height / stageScale);
+        const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+        const budgetScale = Math.min(1, 3840 / Math.max(1, logicalW * rawDpr), 2160 / Math.max(1, logicalH * rawDpr));
+        const renderScale = Math.max(0.5, rawDpr * budgetScale);
+        const cw = Math.max(1, Math.round(logicalW * renderScale));
+        const ch = Math.max(1, Math.round(logicalH * renderScale));
 
         if (!src) return;
 
@@ -297,10 +302,10 @@ OmniOS.H264StreamPlayer = class H264StreamPlayer {
         }
 
         this.lastCanvasRect = {
-            x: dx / dpr,
-            y: dy / dpr,
-            w: Math.max(1, dw / dpr),
-            h: Math.max(1, dh / dpr)
+            x: dx / renderScale,
+            y: dy / renderScale,
+            w: Math.max(1, dw / renderScale),
+            h: Math.max(1, dh / renderScale)
         };
         if (this.onCanvasRectChange) {
             this.onCanvasRectChange(this.lastCanvasRect);

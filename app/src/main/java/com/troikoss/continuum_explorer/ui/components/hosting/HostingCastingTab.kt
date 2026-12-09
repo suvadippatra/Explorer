@@ -95,10 +95,13 @@ import com.troikoss.continuum_explorer.managers.SettingsManager
 import com.troikoss.continuum_explorer.server.ServerManager
 import com.troikoss.continuum_explorer.server.SyncPlayRoomState
 import com.troikoss.continuum_explorer.server.UnifiedServerState
+import com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore
 import com.troikoss.continuum_explorer.server.omnios.OmniOSDiscoveryManager
 import com.troikoss.continuum_explorer.server.omnios.OmniOSDisplayProjectionManager
+import com.troikoss.continuum_explorer.server.omnios.OmniOSNotificationBridge
 import com.troikoss.continuum_explorer.server.omnios.OmniOSPairingManager
 import com.troikoss.continuum_explorer.server.omnios.OmniOSQrRole
+import com.troikoss.continuum_explorer.server.omnios.OmniOSResolutionPreset
 import com.troikoss.continuum_explorer.server.omnios.OmniOSStateEngine
 import com.troikoss.continuum_explorer.server.omnios.OmniOSWirelessAdbDesktopManager
 import com.troikoss.continuum_explorer.server.omnios.OutboundInviteState
@@ -1294,6 +1297,130 @@ fun HostingCastingTab(
                                         ) {
                                             Text("Turn On Web Casting", fontWeight = FontWeight.Bold, maxLines = 1)
                                         }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.25f))
+
+                            // Live Projection Resolution Selector (TV / Monitor Compatibility: Auto, 720p, 900p, 1080p, 1440p, 4K)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Resolution",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                    val activePreset = adminSettings.resolutionPreset
+                                    Text(
+                                        text = if (activePreset.width > 0) "${activePreset.width}×${activePreset.height}" else "Auto Fit",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = cs.primary
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OmniOSResolutionPreset.entries.forEach { preset ->
+                                        val selected = adminSettings.projectionResolution == preset.id
+                                        Surface(
+                                            onClick = { OmniOSAdminConfigStore.setProjectionResolution(preset.id) },
+                                            shape = CircleShape,
+                                            color = if (selected) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.6f),
+                                            contentColor = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .height(32.dp.scaled(uiScale))
+                                                .testTag("cast_resolution_${preset.id}")
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Minimalist OS Bridge Status Row (Notification Bridge + External Display)
+                            val notifAccessGranted = remember(isCastingRunning) {
+                                OmniOSNotificationBridge.isNotificationAccessEnabled(context)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        if (!OmniOSNotificationBridge.openNotificationAccessSettings(context)) {
+                                            Toast.makeText(context, "Notification Access unavailable", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (notifAccessGranted) cs.primaryContainer.copy(alpha = 0.7f) else cs.surfaceContainerHighest.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp.scaled(uiScale))
+                                        .testTag("cast_notification_bridge_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (notifAccessGranted) Color(0xFF10B981) else cs.outline)
+                                        )
+                                        Text(
+                                            text = if (notifAccessGranted) "Notifications On" else "Enable Notifications",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (notifAccessGranted) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = { OmniOSDisplayProjectionManager.refreshExternalDisplays() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (externalDisplays.isNotEmpty()) cs.primaryContainer.copy(alpha = 0.7f) else cs.surfaceContainerHighest.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .height(34.dp.scaled(uiScale))
+                                        .testTag("cast_external_displays_chip")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    ) {
+                                        Text(
+                                            text = if (externalDisplays.isNotEmpty()) "${externalDisplays.size} Display" else "USB-C Ready",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (externalDisplays.isNotEmpty()) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }

@@ -97,3 +97,37 @@
 -dontwarn java.sql.**
 -dontwarn javax.sql.**
 -dontwarn javax.transaction.**
+
+# Ktor CIO & WebSockets embedded server reflection entrypoints
+-keep class io.ktor.server.cio.** { *; }
+-keep class io.ktor.server.engine.** { *; }
+-keep class io.ktor.websocket.** { *; }
+-keep class io.ktor.http.** { *; }
+-keep class io.ktor.utils.io.** { *; }
+
+# Apache POI, XMLBeans & PDFBox document rendering engines
+-keep class org.apache.poi.** { *; }
+-keep class org.apache.xmlbeans.** { *; }
+-keep class org.openxmlformats.schemas.** { *; }
+-keep class com.tom_roush.pdfbox.** { *; }
+
+# Code Editor, Archive, Photo Editor, Media3, CameraX & ML Kit
+-keep class io.github.rosemoe.sora.** { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class androidx.media3.** { *; }
+-keep class androidx.camera.** { *; }
+-keep class net.lingala.zip4j.** { *; }
+-keep class com.burhanrashid52.photoeditor.** { *; }
+
+# WebView @JavascriptInterface bridges & Kotlin Serialization
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes *Annotation*, InnerClasses
+-keep,includedescriptorclasses class **$$serializer { *; }
+-keepclassmembers class * {
+    *** Companion;
+}
+-keepclasseswithmembers class * {
+    kotlinx.serialization.KSerializer serializer(...);
+}

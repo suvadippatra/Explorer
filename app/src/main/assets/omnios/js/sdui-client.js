@@ -92,6 +92,8 @@ window.OmniOS = window.OmniOS || {};
       this.updateTopbarLogo();
       this.applyBrightness(this.serverState.quickPanel.brightness || 100);
       this.applyDarkMode(this.serverState.quickPanel.darkMode !== false);
+      OmniOS.ResolutionStage?.init?.();
+      OmniOS.OSMultitasking?.init?.(this);
       this.connect();
     }
 
@@ -251,8 +253,13 @@ window.OmniOS = window.OmniOS || {};
       document.getElementById('tb-search-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
         OmniOS.DesktopExtras?.hideContextMenu?.();
-        this.toggleLauncher();
-        setTimeout(() => document.getElementById('launcher-search-input')?.focus?.(), 60);
+        if (OmniOS.OSMultitasking?.openSpotlight) {
+          this.closePopups();
+          OmniOS.OSMultitasking.openSpotlight();
+        } else {
+          this.toggleLauncher();
+          setTimeout(() => document.getElementById('launcher-search-input')?.focus?.(), 60);
+        }
       });
       document.getElementById('tb-launcher-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -642,6 +649,10 @@ window.OmniOS = window.OmniOS || {};
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'open', appId, appData });
     }
 
+    launchApp(appId, appData = {}) {
+      return this.openApp(appId, appData);
+    }
+
     focusWindow(winId) {
       if (!winId) return;
       this.send(OmniOSProtocol.OPCODES.WINDOW_ACTION, { action: 'focus', winId });
@@ -739,6 +750,9 @@ window.OmniOS = window.OmniOS || {};
       this.renderLauncher();
       this.renderWindows();
       this.renderNotifications();
+      if (Array.isArray(state.androidNotifications)) {
+        OmniOS.OSMultitasking?.setAndroidNotifications?.(state.androidNotifications);
+      }
       this.renderQuickPanel();
       this.renderDesktopShortcuts();
       this.updateSystemStatsTray();
@@ -774,6 +788,18 @@ window.OmniOS = window.OmniOS || {};
         } else if (entity === 'quickPanel') {
           this.serverState.quickPanel = { ...this.serverState.quickPanel, ...data };
           this.renderQuickPanel();
+        } else if (entity === 'androidNotifications') {
+          if ((type === 'replace' || type === 'sync') && Array.isArray(data)) {
+            OmniOS.OSMultitasking?.setAndroidNotifications?.(data);
+          }
+        } else if (entity === 'androidNotification') {
+          if (type === 'add' || type === 'update') {
+            OmniOS.OSMultitasking?.pushAndroidNotification?.(data);
+          } else if (type === 'remove') {
+            OmniOS.OSMultitasking?.removeAndroidNotification?.(id || data?.key);
+          } else if ((type === 'sync' || type === 'replace') && Array.isArray(data)) {
+            OmniOS.OSMultitasking?.setAndroidNotifications?.(data);
+          }
         } else if (entity === 'systemStats') {
           this.serverState.systemStats = { ...this.serverState.systemStats, ...data };
           this.updateSystemMonitorView();
@@ -829,6 +855,12 @@ window.OmniOS = window.OmniOS || {};
         document.documentElement.style.setProperty('--omnios-ui-scale', String(uiScale));
       }
 
+      if (this.serverState.adminConfig.projectionResolution !== undefined || config.resolutionPreset !== undefined) {
+        const resVal = config.projectionResolution || config.resolutionPreset?.id || this.serverState.adminConfig.projectionResolution;
+        OmniOS.ResolutionStage?.applyResolutionPreset?.(resVal);
+        this.renderQuickPanel();
+      }
+
       if (this.serverState.adminConfig.brightness !== undefined) {
         this.applyBrightness(this.serverState.adminConfig.brightness);
       }
@@ -881,9 +913,9 @@ window.OmniOS = window.OmniOS || {};
     getSafeWorkArea(options = {}) {
       const includeDockMargin = options.includeDockMargin !== false;
       const containerEl = this.dom.windowContainer || document.getElementById('desktop');
-      const rect = containerEl ? containerEl.getBoundingClientRect() : null;
-      const width = Math.max(360, Math.round((rect && rect.width) || window.innerWidth || 1280));
-      const fullHeight = Math.max(280, Math.round((rect && rect.height) || window.innerHeight || 720));
+      const logical = OmniOS.ResolutionStage?.getLogicalSize?.() || { width: window.innerWidth || 1280, height: window.innerHeight || 720 };
+      const width = Math.max(360, Math.round((containerEl && containerEl.offsetWidth) || logical.width));
+      const fullHeight = Math.max(280, Math.round((containerEl && containerEl.offsetHeight) || logical.height));
       const theme = document.documentElement.getAttribute('data-os') || this.serverState?.adminConfig?.theme || 'macos';
       const layoutMode = this.desktopLayoutMode || 'float';
 
@@ -1254,6 +1286,9 @@ window.OmniOS = window.OmniOS || {};
       });
       this.updateDockAutoHide();
       window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId } }));
+      if (zone === 'left_half' || zone === 'right_half') {
+        OmniOS.OSMultitasking?.showSnapAssist?.(winId, zone);
+      }
     }
 
     applyAutoTileLayout() {
@@ -1533,8 +1568,13 @@ window.OmniOS = window.OmniOS || {};
       const containerEl = this.dom.windowContainer || winEl.offsetParent || document.body;
       const containerRect = containerEl.getBoundingClientRect();
       const rect = winEl.getBoundingClientRect();
-      const relX = Math.round(rect.left - containerRect.left);
-      const relY = Math.round(rect.top - containerRect.top);
+      const stageScale = OmniOS.ResolutionStage?.getScale?.() || 1;
+      const relX = Math.round((rect.left - containerRect.left) / stageScale);
+      const relY = Math.round((rect.top - containerRect.top) / stageScale);
+      const logicalW = Math.round(winEl.offsetWidth || (rect.width / stageScale));
+      const logicalH = Math.round(winEl.offsetHeight || (rect.height / stageScale));
+      const logicalContainerW = Math.max(320, Math.round(containerEl.offsetWidth || (containerRect.width / stageScale) || window.innerWidth));
+      const logicalContainerH = Math.max(240, Math.round(containerEl.offsetHeight || (containerRect.height / stageScale) || window.innerHeight));
 
       if (e && e.target && typeof e.target.setPointerCapture === 'function' && typeof e.pointerId === 'number') {
         try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1548,7 +1588,7 @@ window.OmniOS = window.OmniOS || {};
           resizeHud.className = 'win-resize-hud';
           winEl.appendChild(resizeHud);
         }
-        resizeHud.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+        resizeHud.textContent = `${logicalW} × ${logicalH}`;
       }
 
       this.windowDragState = {
@@ -1556,20 +1596,21 @@ window.OmniOS = window.OmniOS || {};
         winEl,
         mode,
         dir: dir || 'se',
+        stageScale,
         startX: e.clientX,
         startY: e.clientY,
         lastClientX: e.clientX,
         lastClientY: e.clientY,
         initialX: relX,
         initialY: relY,
-        initialW: Math.round(rect.width),
-        initialH: Math.round(rect.height),
+        initialW: logicalW,
+        initialH: logicalH,
         currentX: relX,
         currentY: relY,
-        currentW: Math.round(rect.width),
-        currentH: Math.round(rect.height),
-        containerW: Math.max(320, Math.round(containerRect.width || window.innerWidth)),
-        containerH: Math.max(240, Math.round(containerRect.height || window.innerHeight)),
+        currentW: logicalW,
+        currentH: logicalH,
+        containerW: logicalContainerW,
+        containerH: logicalContainerH,
         dragBottomLimit: workArea.dragBottomLimit,
         containerLeft: containerRect.left,
         containerTop: containerRect.top,
@@ -1610,8 +1651,9 @@ window.OmniOS = window.OmniOS || {};
     }
 
     applyWindowDragFrame(s) {
-      const dx = s.lastClientX - s.startX;
-      const dy = s.lastClientY - s.startY;
+      const scale = s.stageScale || OmniOS.ResolutionStage?.getScale?.() || 1;
+      const dx = (s.lastClientX - s.startX) / scale;
+      const dy = (s.lastClientY - s.startY) / scale;
       const minTop = 0;
 
       if (s.mode === 'move') {
@@ -1622,8 +1664,8 @@ window.OmniOS = window.OmniOS || {};
           const area = this.getSafeWorkArea({ includeDockMargin: true });
           const restoreW = Math.min(area.width - 20, Math.max(320, (winState && winState.preSnapWidth) || 780));
           const restoreH = Math.min(area.height - 20, Math.max(240, (winState && winState.preSnapHeight) || 520));
-          const relPointerX = s.lastClientX - s.containerLeft;
-          const relPointerY = s.lastClientY - s.containerTop;
+          const relPointerX = (s.lastClientX - s.containerLeft) / scale;
+          const relPointerY = (s.lastClientY - s.containerTop) / scale;
           const centeredX = Math.max(0, Math.min(s.containerW - restoreW, Math.round(relPointerX - restoreW / 2)));
           const centeredY = Math.max(0, Math.min(s.dragBottomLimit - 44, Math.round(relPointerY - 18)));
           s.winEl.classList.remove('maximized');
@@ -1785,6 +1827,9 @@ window.OmniOS = window.OmniOS || {};
         this.windowDragState = null;
         this.updateDockAutoHide?.();
         window.dispatchEvent(new CustomEvent('omnios:window-resize-commit', { detail: { winId: s.winId } }));
+        if (snap.zone === 'left_half' || snap.zone === 'right_half') {
+          OmniOS.OSMultitasking?.showSnapAssist?.(s.winId, snap.zone);
+        }
         return;
       }
 
@@ -4173,9 +4218,15 @@ window.OmniOS = window.OmniOS || {};
           this.handleDockAppClick(appId);
         });
       });
+
+      OmniOS.OSMultitasking?.enhanceLauncher?.(this);
     }
 
     filterLauncherTiles(query) {
+      if (OmniOS.OSMultitasking && OmniOS.OSMultitasking._launcherTab !== 'omnios') {
+        OmniOS.OSMultitasking.enhanceLauncher(this);
+        return;
+      }
       const grid = this.dom.launcherGrid || document.getElementById('launcher-grid');
       if (!grid) return;
       const q = (query || '').trim().toLowerCase();
@@ -4444,6 +4495,8 @@ window.OmniOS = window.OmniOS || {};
           this.send(OmniOSProtocol.OPCODES.ADMIN_COMMAND, { cmd: 'set_brightness', brightness: parseInt(e.target.value, 10) });
         });
       }
+
+      OmniOS.OSMultitasking?.enhanceQuickPanel?.(this);
     }
 
     toggleQuickPanel() {
@@ -4519,6 +4572,8 @@ window.OmniOS = window.OmniOS || {};
           this.send(OmniOSProtocol.OPCODES.APP_ACTION, { appId: 'system', action: 'dismiss_notification', id: btn.getAttribute('data-id') });
         });
       });
+
+      OmniOS.OSMultitasking?.enhanceNotificationCenter?.(this);
     }
 
     toggleNotificationCenter() {

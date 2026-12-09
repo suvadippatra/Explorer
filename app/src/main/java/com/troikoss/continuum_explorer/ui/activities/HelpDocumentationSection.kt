@@ -77,8 +77,11 @@ fun HelpDocumentationSection(
                 icon = Icons.Default.Cast,
                 items = listOf(
                     HelpTopicItem("Desktop Cast Card Buttons", "Start/Stop toggles the OmniOS Desktop server; Copy, QR, and Browser share the Web Cast URL; Built-In launches OmniOS on the current screen; Touchpad opens the 60fps fullscreen touchpad, keyboard, D-Pad & scrollbar controller; Host QR and Scan QR pair devices."),
+                    HelpTopicItem("Projection Resolution", "Switch live between Auto, 720p, 900p, 1080p, 1440p, and 4K so older 720p/1080p TVs stay smooth while high-DPI monitors stay crisp; caps both desktop stage scaling and hardware H.264 stream encoding."),
+                    HelpTopicItem("OS Bridges", "Enable Notifications mirrors live Android notifications as desktop toasts with remote dismiss; Phone Apps in the 9-dot Launcher opens installed Android apps on secondary displays or host; USB-C Ready auto-projects edge-to-edge on wired monitors."),
+                    HelpTopicItem("Projected Browser & OS Multitasking", "Multi-tab Browser & pinned Web Apps (Docs, Sheets, Notion, Figma, ChatGPT, WhatsApp Web) support zoom, Ctrl+F find, clipboard paste, and Downloads; use Ctrl+Space for Spotlight Search, Alt+Tab to switch windows, right-click wallpaper/taskbar for menus, and edge-drag for Snap Assist."),
                     HelpTopicItem("Displays & LAN Card Buttons", "Wireless Cast opens system Wireless Display projection; Project casts to wired USB-C/HDMI monitors; Copy USB copies the ADB reverse command; Scan refreshes nearby LAN receivers; Cast sends a live invite."),
-                    HelpTopicItem("Workspace Card Tabs", "Apps toggles which My Suite and Desktop apps are available on cast clients; Files adds or removes downloadable files and folders; Display adjusts theme, dark mode, UI scale, font scale, brightness, and audio routing.")
+                    HelpTopicItem("Workspace Card Tabs", "Apps toggles which My Suite and Desktop apps are available on cast clients; Files adds or removes downloadable files and folders; Display adjusts theme, dark mode, resolution, UI scale, font scale, brightness, and audio routing.")
                 )
             ),
             HelpGuideSection(

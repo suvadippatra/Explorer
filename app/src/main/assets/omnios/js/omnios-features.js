@@ -604,8 +604,9 @@ OmniOS.RemoteInputSynthesizer = {
             laserEl.classList.add('hidden');
             return;
         }
-        this.cursorX = Math.max(8, Math.min(window.innerWidth - 16, this.cursorX + dx));
-        this.cursorY = Math.max(8, Math.min(window.innerHeight - 16, this.cursorY + dy));
+        const stageBounds = OmniOS.ResolutionStage?.getLogicalSize?.() || { width: window.innerWidth, height: window.innerHeight };
+        this.cursorX = Math.max(8, Math.min(stageBounds.width - 16, this.cursorX + dx));
+        this.cursorY = Math.max(8, Math.min(stageBounds.height - 16, this.cursorY + dy));
         laserEl.classList.remove('hidden');
         laserEl.style.transform = `translate3d(${Math.round(this.cursorX - 9)}px, ${Math.round(this.cursorY - 9)}px, 0)`;
     },
@@ -1072,42 +1073,45 @@ OmniOS.RemoteInputSynthesizer = {
         }
 
         if (isRightClick) {
+            const clientPt = OmniOS.ResolutionStage?.stageToClient
+                ? OmniOS.ResolutionStage.stageToClient(this.cursorX, this.cursorY)
+                : { x: this.cursorX, y: this.cursorY };
             const dockItem = rawTarget.closest ? rawTarget.closest('.dock-item') : null;
             if (dockItem && OmniOS.DesktopExtras?.showDockJumpList) {
-                OmniOS.DesktopExtras.showDockJumpList(dockItem.getAttribute('data-app-id'), this.cursorX, this.cursorY);
+                OmniOS.DesktopExtras.showDockJumpList(dockItem.getAttribute('data-app-id'), clientPt.x, clientPt.y);
                 return;
             }
             const browserSurface = rawTarget.closest ? rawTarget.closest('.omni-browser-live-surface') : null;
             if (browserSurface && OmniOS.DesktopExtras?.showBrowserContextMenu) {
-                OmniOS.DesktopExtras.showBrowserContextMenu(browserSurface, this.cursorX, this.cursorY);
+                OmniOS.DesktopExtras.showBrowserContextMenu(browserSurface, clientPt.x, clientPt.y);
                 return;
             }
             const winHeader = rawTarget.closest ? rawTarget.closest('.win-header') : null;
             if (winHeader && OmniOS.DesktopExtras?.showWindowHeaderContextMenu) {
                 const headerWinId = this.resolveWinId(winHeader.closest('.os-window'));
                 if (headerWinId) {
-                    OmniOS.DesktopExtras.showWindowHeaderContextMenu(headerWinId, this.cursorX, this.cursorY);
+                    OmniOS.DesktopExtras.showWindowHeaderContextMenu(headerWinId, clientPt.x, clientPt.y);
                     return;
                 }
             }
             const fileItem = rawTarget.closest ? rawTarget.closest('.file-item, .fm-item, .hp-item, .desktop-icon') : null;
             if (fileItem && OmniOS.DesktopExtras?.showFileActionMenu) {
-                OmniOS.DesktopExtras.showFileActionMenu(fileItem, this.cursorX, this.cursorY);
+                OmniOS.DesktopExtras.showFileActionMenu(fileItem, clientPt.x, clientPt.y);
                 return;
             }
             const ev = this.createMouseEvent(win, 'contextmenu', {
                 bubbles: true,
                 cancelable: true,
                 view: win,
-                clientX: iframe ? localX : this.cursorX,
-                clientY: iframe ? localY : this.cursorY,
+                clientX: iframe ? localX : clientPt.x,
+                clientY: iframe ? localY : clientPt.y,
                 button: 2
             });
             const dispatchEl = iframe ? target : rawTarget;
             const notCancelled = dispatchEl.dispatchEvent(ev);
             const insideWindow = Boolean(rawTarget.closest && rawTarget.closest('.os-window'));
             if (!iframe && !insideWindow && notCancelled && OmniOS.DesktopExtras) {
-                OmniOS.DesktopExtras.showContextMenu(this.cursorX, this.cursorY);
+                OmniOS.DesktopExtras.showContextMenu(clientPt.x, clientPt.y);
             }
             return;
         }
@@ -3483,28 +3487,38 @@ OmniOS.DesktopExtras = {
             }
         });
 
-        // Desktop right-click context menu container
-        const menu = document.createElement('div');
-        menu.id = 'omnios-context-menu';
-        menu.className = 'omnios-context-menu hidden';
-        document.body.appendChild(menu);
+        // Reuse existing desktop right-click context menu container (avoid duplicate IDs)
+        let menu = document.getElementById('omnios-context-menu');
+        if (!menu) {
+            menu = document.createElement('div');
+            menu.id = 'omnios-context-menu';
+            menu.className = 'omnios-context-menu hidden';
+            document.body.appendChild(menu);
+        }
 
         // Night Light / Eye Comfort Shield overlay
-        const nightOverlay = document.createElement('div');
-        nightOverlay.id = 'omnios-night-light-overlay';
-        nightOverlay.style.cssText = 'position:fixed; inset:0; pointer-events:none; z-index:99990; background:rgba(255,145,40,0.16); mix-blend-mode:multiply; display:none; transition:opacity 0.3s;';
-        document.body.appendChild(nightOverlay);
+        if (!document.getElementById('omnios-night-light-overlay')) {
+            const nightOverlay = document.createElement('div');
+            nightOverlay.id = 'omnios-night-light-overlay';
+            nightOverlay.style.cssText = 'position:fixed; inset:0; pointer-events:none; z-index:99990; background:rgba(255,145,40,0.16); mix-blend-mode:multiply; display:none; transition:opacity 0.3s;';
+            document.body.appendChild(nightOverlay);
+        }
 
-        // Right-click routing: Dock -> Browser -> Window Titlebar -> File Item -> Empty Desktop
+        // Unified Right-click routing: Dock -> Browser -> Window Titlebar -> File Item -> Empty Desktop
         document.addEventListener('contextmenu', (e) => {
             const dockItem = e.target.closest?.('.dock-item');
             if (dockItem) {
                 e.preventDefault();
-                this.showDockJumpList(dockItem.getAttribute('data-app-id'), e.clientX, e.clientY);
+                if (OmniOS.OSMultitasking?.showDockContextMenu) {
+                    OmniOS.OSMultitasking.showDockContextMenu(dockItem, e.clientX, e.clientY);
+                } else {
+                    this.showDockJumpList(dockItem.getAttribute('data-app-id'), e.clientX, e.clientY);
+                }
                 return;
             }
             const browserSurface = e.target.closest?.('.omni-browser-live-surface');
             if (browserSurface) {
+                if (e.defaultPrevented) return;
                 e.preventDefault();
                 this.showBrowserContextMenu(browserSurface, e.clientX, e.clientY);
                 return;
@@ -3524,9 +3538,13 @@ OmniOS.DesktopExtras = {
                 this.showFileActionMenu(fileItem, e.clientX, e.clientY);
                 return;
             }
-            if (!e.target.closest?.('.os-window')) {
+            if (!e.target.closest?.('.os-window, #topbar, #dock, #quick-panel, #notification-center, #launcher-overlay')) {
                 e.preventDefault();
-                this.showContextMenu(e.clientX, e.clientY);
+                if (OmniOS.OSMultitasking?.showDesktopContextMenu) {
+                    OmniOS.OSMultitasking.showDesktopContextMenu(e.clientX, e.clientY);
+                } else {
+                    this.showContextMenu(e.clientX, e.clientY);
+                }
             }
         });
 
@@ -3621,10 +3639,12 @@ OmniOS.DesktopExtras = {
         `;
 
         menu.classList.remove('hidden');
+        const pt = OmniOS.ResolutionStage?.clientToStage ? OmniOS.ResolutionStage.clientToStage(x, y) : { x, y };
+        const bounds = OmniOS.ResolutionStage?.getLogicalSize?.() || { width: window.innerWidth, height: window.innerHeight };
         const menuW = 224;
         const menuH = 268;
-        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menuW - 12))}px`;
-        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menuH - 12))}px`;
+        menu.style.left = `${Math.max(8, Math.min(pt.x, bounds.width - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(pt.y, bounds.height - menuH - 12))}px`;
 
         menu.querySelectorAll('.ctx-item').forEach(item => {
             item.addEventListener('click', () => {
@@ -3667,10 +3687,12 @@ OmniOS.DesktopExtras = {
         `;
 
         menu.classList.remove('hidden');
+        const pt = OmniOS.ResolutionStage?.clientToStage ? OmniOS.ResolutionStage.clientToStage(x, y) : { x, y };
+        const bounds = OmniOS.ResolutionStage?.getLogicalSize?.() || { width: window.innerWidth, height: window.innerHeight };
         const menuW = 216;
         const menuH = 296;
-        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menuW - 12))}px`;
-        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menuH - 12))}px`;
+        menu.style.left = `${Math.max(8, Math.min(pt.x, bounds.width - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(pt.y, bounds.height - menuH - 12))}px`;
 
         menu.querySelectorAll('.ctx-item').forEach(item => {
             item.addEventListener('click', () => {
@@ -3753,10 +3775,12 @@ OmniOS.DesktopExtras = {
         `;
 
         menu.classList.remove('hidden');
+        const pt = OmniOS.ResolutionStage?.clientToStage ? OmniOS.ResolutionStage.clientToStage(x, y) : { x, y };
+        const bounds = OmniOS.ResolutionStage?.getLogicalSize?.() || { width: window.innerWidth, height: window.innerHeight };
         const menuW = 224;
         const menuH = 160;
-        menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - menuW - 12))}px`;
-        menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - menuH - 12))}px`;
+        menu.style.left = `${Math.max(8, Math.min(pt.x, bounds.width - menuW - 12))}px`;
+        menu.style.top = `${Math.max(8, Math.min(pt.y, bounds.height - menuH - 12))}px`;
 
         menu.querySelectorAll('.ctx-item').forEach(item => {
             item.addEventListener('click', () => {
@@ -3966,7 +3990,12 @@ OmniOS.Workspaces = {
         OmniOS.ContinuumIsland?.showActivity?.(`Moved to Desktop ${target}`, false, 1800);
     },
 
+    switchWorkspace(wsIndex) {
+        return this.switchTo(wsIndex);
+    },
+
     switchTo(wsIndex) {
+        const prev = this.activeWorkspace || 1;
         const target = Math.max(1, Math.min(3, Number(wsIndex) || 1));
         this.activeWorkspace = target;
 
@@ -3976,6 +4005,17 @@ OmniOS.Workspaces = {
         document.querySelectorAll('.mc-ws-tab[data-ws]').forEach(btn => {
             btn.classList.toggle('active', Number(btn.getAttribute('data-ws')) === target);
         });
+
+        // Smooth horizontal GPU slide animation on workspace change
+        const wc = document.getElementById('window-container');
+        if (wc && prev !== target) {
+            const cls = target > prev ? 'ws-slide-from-right' : 'ws-slide-from-left';
+            wc.classList.remove('ws-slide-from-right', 'ws-slide-from-left');
+            void wc.offsetWidth;
+            wc.classList.add(cls);
+            clearTimeout(this._slideTimer);
+            this._slideTimer = setTimeout(() => wc.classList.remove('ws-slide-from-right', 'ws-slide-from-left'), 280);
+        }
 
         this.applyWorkspaceVisibility();
         window.omniClient?.updateDockAutoHide?.();

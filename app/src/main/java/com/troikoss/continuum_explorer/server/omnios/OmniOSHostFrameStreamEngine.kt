@@ -129,6 +129,9 @@ object OmniOSHostFrameStreamEngine {
         val hardwareAccelerated: Boolean = true,
         val codec: String = "h264",
         val hibernated: Boolean = false,
+        val pageZoomPercent: Int = 100,
+        val findMatches: Int = 0,
+        val findActiveIndex: Int = 0,
         val page: Int = 0,
         val pageCount: Int = 0,
         val zoom: Float = 1.0f,
@@ -152,6 +155,9 @@ object OmniOSHostFrameStreamEngine {
             put("hardwareAccelerated", hardwareAccelerated)
             put("codec", codec)
             put("hibernated", hibernated)
+            put("pageZoomPercent", pageZoomPercent)
+            put("findMatches", findMatches)
+            put("findActiveIndex", findActiveIndex)
             put("page", page)
             put("pageCount", pageCount)
             put("zoom", zoom.toDouble())
@@ -208,6 +214,9 @@ object OmniOSHostFrameStreamEngine {
         @Volatile var h264Active: Boolean = false
         @Volatile var isHibernated: Boolean = false
         @Volatile var clientVisible: Boolean = true
+        @Volatile var pageZoomPercent: Int = 100
+        @Volatile var findMatches: Int = 0
+        @Volatile var findActiveIndex: Int = 0
         @Volatile var lastTouchedMs: Long = System.currentTimeMillis()
         @Volatile var lastFrameJpeg: ByteArray? = null
         @Volatile var h264ConfigNal: ByteArray? = null
@@ -303,6 +312,9 @@ object OmniOSHostFrameStreamEngine {
             hardwareAccelerated = hardwareAccelerated,
             codec = if (h264Active) "h264" else "jpeg",
             hibernated = isHibernated,
+            pageZoomPercent = pageZoomPercent,
+            findMatches = findMatches,
+            findActiveIndex = findActiveIndex,
             page = pdfPage,
             pageCount = pdfPageCount,
             zoom = pdfZoom,
@@ -316,6 +328,39 @@ object OmniOSHostFrameStreamEngine {
     private fun alignEven(value: Int, minVal: Int, maxVal: Int): Int {
         val clamped = value.coerceIn(minVal, maxVal)
         return clamped and 1.inv()
+    }
+
+    private fun clampToActiveResolutionPreset(width: Int, height: Int): Pair<Int, Int> {
+        val preset = OmniOSAdminConfigStore.settings.value.resolutionPreset
+        val maxW = preset.streamMaxWidth.coerceIn(640, 1920)
+        val maxH = preset.streamMaxHeight.coerceIn(360, 1200)
+        var targetW = width.coerceAtLeast(360)
+        var targetH = height.coerceAtLeast(260)
+        if (targetW > maxW || targetH > maxH) {
+            val ratio = minOf(maxW.toFloat() / targetW.toFloat(), maxH.toFloat() / targetH.toFloat())
+            targetW = (targetW * ratio).toInt()
+            targetH = (targetH * ratio).toInt()
+        }
+        return alignEven(targetW, 360, maxW) to alignEven(targetH, 260, maxH)
+    }
+
+    /**
+     * Re-caps any active live streaming sessions when the host changes the Projection Resolution preset.
+     */
+    fun applyProjectionResolutionPreset(preset: OmniOSResolutionPreset) {
+        val maxW = preset.streamMaxWidth.coerceIn(640, 1920)
+        val maxH = preset.streamMaxHeight.coerceIn(360, 1200)
+        for (session in sessions.values) {
+            if (session.closed || session.mode == "pdf") continue
+            if (session.width > maxW || session.height > maxH) {
+                val (nw, nh) = clampToActiveResolutionPreset(session.width, session.height)
+                mainHandler.post {
+                    if (!session.closed) {
+                        resizeWebSessionInternal(session, nw, nh)
+                    }
+                }
+            }
+        }
     }
 
     fun addFrameListener(
@@ -399,8 +444,7 @@ object OmniOSHostFrameStreamEngine {
         height: Int = 720,
         preferCodec: String = "h264"
     ): LiveSessionStatus {
-        val safeW = alignEven(width, 360, 1920)
-        val safeH = alignEven(height, 260, 1200)
+        val (safeW, safeH) = clampToActiveResolutionPreset(width, height)
         val wantH264 = mode != "pdf" && preferCodec.equals("h264", ignoreCase = true)
         val sid = requestedSessionId?.trim()?.takeIf { it.isNotEmpty() }
             ?: "host-live-${sessionSeq.getAndIncrement()}"
@@ -438,10 +482,11 @@ object OmniOSHostFrameStreamEngine {
             closeSession(sid)
         }
 
-        if (sessions.size >= 4) {
-            sessions.values.minByOrNull { it.lastTouchedMs }?.let { oldest ->
-                closeSession(oldest.sessionId)
-            }
+        if (sessions.size >= 6) {
+            sessions.values
+                .sortedWith(compareByDescending<LiveHostSession> { it.isHibernated }.thenBy { it.lastTouchedMs })
+                .firstOrNull()
+                ?.let { oldest -> closeSession(oldest.sessionId) }
         }
 
         val session = LiveHostSession(
@@ -599,9 +644,69 @@ object OmniOSHostFrameStreamEngine {
                     wv.settings.userAgentString = if (s.desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
                     wv.reload()
                 }
+                "set_zoom" -> {
+                    val z = payload.optInt("zoom", 100).coerceIn(50, 200)
+                    s.pageZoomPercent = z
+                    wv.settings.textZoom = z
+                    wv.evaluateJavascript("document.documentElement.style.zoom='${z}%';", null)
+                }
+                "zoom_in" -> {
+                    val z = (s.pageZoomPercent + 10).coerceIn(50, 200)
+                    s.pageZoomPercent = z
+                    wv.settings.textZoom = z
+                    wv.evaluateJavascript("document.documentElement.style.zoom='${z}%';", null)
+                }
+                "zoom_out" -> {
+                    val z = (s.pageZoomPercent - 10).coerceIn(50, 200)
+                    s.pageZoomPercent = z
+                    wv.settings.textZoom = z
+                    wv.evaluateJavascript("document.documentElement.style.zoom='${z}%';", null)
+                }
+                "reset_zoom" -> {
+                    s.pageZoomPercent = 100
+                    wv.settings.textZoom = 100
+                    wv.evaluateJavascript("document.documentElement.style.zoom='100%';", null)
+                }
+                "find_in_page" -> {
+                    val query = payload.optString("query", "")
+                    if (query.isBlank()) {
+                        wv.clearMatches()
+                        s.findMatches = 0
+                        s.findActiveIndex = 0
+                    } else {
+                        wv.findAllAsync(query)
+                    }
+                }
+                "find_next" -> {
+                    val forward = payload.optBoolean("forward", true)
+                    wv.findNext(forward)
+                }
+                "find_clear" -> {
+                    wv.clearMatches()
+                    s.findMatches = 0
+                    s.findActiveIndex = 0
+                }
+                "clipboard_paste" -> {
+                    val txt = payload.optString("text", "")
+                    if (txt.isNotEmpty()) {
+                        val escaped = JSONObject.quote(txt)
+                        wv.evaluateJavascript(
+                            "(function(){var el=document.activeElement;if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA')){var st=el.selectionStart||0,en=el.selectionEnd||st;el.value=el.value.slice(0,st)+$escaped+el.value.slice(en);el.selectionStart=el.selectionEnd=st+$escaped.length;el.dispatchEvent(new Event('input',{bubbles:true}));}else if(el&&el.isContentEditable){document.execCommand('insertText',false,$escaped);}})();",
+                            null
+                        )
+                    }
+                }
+                "select_all" -> {
+                    wv.evaluateJavascript(
+                        "(function(){var el=document.activeElement;if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA')){el.select();}else{document.execCommand('selectAll');}})();",
+                        null
+                    )
+                }
                 "resize" -> {
-                    val nw = alignEven(payload.optInt("width", s.width), 360, 1920)
-                    val nh = alignEven(payload.optInt("height", s.height), 260, 1200)
+                    val (nw, nh) = clampToActiveResolutionPreset(
+                        payload.optInt("width", s.width),
+                        payload.optInt("height", s.height)
+                    )
                     resizeWebSessionInternal(s, nw, nh)
                 }
                 "scroll_top" -> wv.scrollTo(0, 0)
@@ -612,6 +717,77 @@ object OmniOSHostFrameStreamEngine {
         triggerWebFrameRefresh(s)
         s.publishStatusUpdate()
         return s.toStatus()
+    }
+
+    /**
+     * Copies (or cuts) the active selection inside the isolated Host WebView, mirrors it to
+     * Android's system ClipboardManager, and returns the selected text to the projected desktop.
+     */
+    fun extractSelectionForClipboard(context: Context, sessionId: String, cut: Boolean = false): String {
+        val s = sessions[sessionId] ?: return ""
+        if (s.closed || s.mode == "pdf") return ""
+        s.lastTouchedMs = System.currentTimeMillis()
+        val latch = CountDownLatch(1)
+        var captured = ""
+        val js = if (cut) {
+            """
+            (function(){
+              var el=document.activeElement;
+              if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA')){
+                var st=el.selectionStart||0,en=el.selectionEnd||st;
+                var sel=el.value.slice(st,en);
+                if(sel){
+                  el.value=el.value.slice(0,st)+el.value.slice(en);
+                  el.selectionStart=el.selectionEnd=st;
+                  el.dispatchEvent(new Event('input',{bubbles:true}));
+                }
+                return sel||'';
+              }
+              var t=(window.getSelection&&window.getSelection().toString())||'';
+              if(t){try{document.execCommand('cut');}catch(e){}}
+              return t;
+            })();
+            """.trimIndent()
+        } else {
+            """
+            (function(){
+              var el=document.activeElement;
+              if(el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA')){
+                var st=el.selectionStart||0,en=el.selectionEnd||st;
+                return el.value.slice(st,en)||'';
+              }
+              return (window.getSelection&&window.getSelection().toString())||'';
+            })();
+            """.trimIndent()
+        }
+        mainHandler.post {
+            val wv = s.webView
+            if (wv == null) {
+                latch.countDown()
+                return@post
+            }
+            try {
+                wv.evaluateJavascript(js) { raw ->
+                    try {
+                        if (raw != null && raw != "null") {
+                            captured = org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+                        }
+                    } catch (_: Exception) {}
+                    if (captured.isNotEmpty()) {
+                        runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("OmniOS Web", captured))
+                        }
+                    }
+                    latch.countDown()
+                }
+            } catch (_: Throwable) {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(800, TimeUnit.MILLISECONDS) }
+        if (cut) triggerWebFrameRefresh(s)
+        return captured
     }
 
     fun dispatchInput(sessionId: String, input: JSONObject): Boolean {
@@ -1304,6 +1480,18 @@ object OmniOSHostFrameStreamEngine {
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     }
 
+                    setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+                        if (isDoneCounting) {
+                            session.findMatches = numberOfMatches
+                            session.findActiveIndex = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
+                            session.publishStatusUpdate()
+                        }
+                    }
+
+                    setDownloadListener { downloadUrl, userAgent, contentDisposition, mimeType, _ ->
+                        handleWebViewDownload(downloadUrl, userAgent, contentDisposition, mimeType)
+                    }
+
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             session.progress = newProgress
@@ -1403,6 +1591,15 @@ object OmniOSHostFrameStreamEngine {
                             session.canGoBack = view?.canGoBack() == true
                             session.canGoForward = view?.canGoForward() == true
                             runCatching { CookieManager.getInstance().flush() }
+                            if (session.pageZoomPercent != 100) {
+                                view?.evaluateJavascript("document.documentElement.style.zoom='${session.pageZoomPercent}%';", null)
+                            }
+                            if (session.desktopMode) {
+                                view?.evaluateJavascript(
+                                    "(function(){if(document.getElementById('omnios-desktop-polish'))return;var s=document.createElement('style');s.id='omnios-desktop-polish';s.textContent='html{-webkit-text-size-adjust:none;}::-webkit-scrollbar{width:10px;height:10px;}::-webkit-scrollbar-thumb{background:rgba(148,163,184,0.45);border-radius:6px;}::-webkit-scrollbar-track{background:transparent;}';(document.head||document.documentElement).appendChild(s);})();",
+                                    null
+                                )
+                            }
                             session.publishStatusUpdate()
                             if (!session.hardwareAccelerated) {
                                 triggerWebFrameRefresh(session)
@@ -1566,8 +1763,7 @@ object OmniOSHostFrameStreamEngine {
 
     private fun resizeWebSessionInternal(session: LiveHostSession, w: Int, h: Int) {
         if (session.closed) return
-        val safeW = alignEven(w, 360, 1920)
-        val safeH = alignEven(h, 260, 1200)
+        val (safeW, safeH) = clampToActiveResolutionPreset(w, h)
         if (session.width == safeW && session.height == safeH) return
         session.width = safeW
         session.height = safeH
@@ -1943,6 +2139,63 @@ object OmniOSHostFrameStreamEngine {
         if (!trimmed.contains(" ") && trimmed.contains(".")) return "https://$trimmed"
         val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
         return "https://www.google.com/search?q=$encoded"
+    }
+
+    private fun handleWebViewDownload(
+        downloadUrl: String?,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?
+    ) {
+        if (downloadUrl.isNullOrBlank() || !(downloadUrl.startsWith("http://") || downloadUrl.startsWith("https://"))) return
+        encodeExecutor.execute {
+            try {
+                val guessedName = android.webkit.URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
+                    .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                    .ifBlank { "OmniOS_Download_${System.currentTimeMillis()}" }
+                val dlDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                if (!dlDir.exists()) dlDir.mkdirs()
+                var target = File(dlDir, guessedName)
+                if (target.exists()) {
+                    val base = guessedName.substringBeforeLast('.', guessedName)
+                    val ext = guessedName.substringAfterLast('.', "")
+                    val suffix = if (ext.isNotEmpty() && base != guessedName) ".$ext" else ""
+                    var idx = 1
+                    while (target.exists() && idx < 200) {
+                        target = File(dlDir, "${base}_($idx)$suffix")
+                        idx++
+                    }
+                }
+                val conn = (java.net.URL(downloadUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                    if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
+                    val cookies = runCatching { CookieManager.getInstance().getCookie(downloadUrl) }.getOrNull()
+                    if (!cookies.isNullOrBlank()) setRequestProperty("Cookie", cookies)
+                }
+                conn.inputStream.use { input ->
+                    target.outputStream().buffered(64 * 1024).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                conn.disconnect()
+                OmniOSAdminConfigStore.addSharedPath(dlDir.absolutePath)
+                OmniOSStateEngine.pushNotification(
+                    title = "Download Complete",
+                    body = "${target.name} saved to Downloads.",
+                    actionLabel = "Show in Files",
+                    actionAppId = "files",
+                    actionFilePath = target.absolutePath
+                )
+            } catch (e: Throwable) {
+                Log.w(TAG, "WebView download failed: ${e.message}")
+                OmniOSStateEngine.pushNotification(
+                    title = "Download Failed",
+                    body = e.message ?: "Unable to download file."
+                )
+            }
+        }
     }
 
     private fun runOnMainBlocking(block: () -> Unit) {

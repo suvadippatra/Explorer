@@ -23,6 +23,30 @@ data class OmniOSAppDescriptor(
     val defaultEnabled: Boolean = true
 )
 
+enum class OmniOSResolutionPreset(
+    val id: String,
+    val label: String,
+    val width: Int,
+    val height: Int,
+    val streamMaxWidth: Int,
+    val streamMaxHeight: Int,
+    val adbSpec: String
+) {
+    AUTO("auto", "Auto", 0, 0, 1920, 1080, "1920x1080/240"),
+    HD_720("720p", "720p", 1280, 720, 1280, 720, "1280x720/160"),
+    HD_900("900p", "900p", 1600, 900, 1600, 900, "1600x900/200"),
+    FHD_1080("1080p", "1080p", 1920, 1080, 1920, 1080, "1920x1080/240"),
+    QHD_1440("1440p", "1440p", 2560, 1440, 1920, 1080, "2560x1440/320"),
+    UHD_4K("4k", "4K", 3840, 2160, 1920, 1080, "3840x2160/480");
+
+    companion object {
+        fun fromId(raw: String?): OmniOSResolutionPreset {
+            val normalized = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == normalized } ?: AUTO
+        }
+    }
+}
+
 /**
  * Persisted Host Admin Governance configuration for OmniOS Casting.
  * Strictly authoritative on the Android host device and pushed in real time
@@ -47,10 +71,13 @@ data class OmniOSAdminSettings(
     val dndEnabled: Boolean = false,
     val presentationModeEnabled: Boolean = false,
     val activeCastMethod: String = "web", // "wireless" | "web" | "wired" | "receiver" | "builtin"
+    val projectionResolution: String = "auto", // "auto" | "720p" | "900p" | "1080p" | "1440p" | "4k"
     val settingsVisibility: Map<String, Boolean> = defaultSettingsVisibility(),
     val sharedCastPaths: List<String> = emptyList(),
     val customIcons: Map<String, String> = emptyMap()
 ) {
+    val resolutionPreset: OmniOSResolutionPreset
+        get() = OmniOSResolutionPreset.fromId(projectionResolution)
     fun toJson(): JSONObject = JSONObject().apply {
         put("touchInputEnabled", touchInputEnabled)
         put("audioRoute", audioRoute)
@@ -69,6 +96,17 @@ data class OmniOSAdminSettings(
         put("dndEnabled", dndEnabled)
         put("presentationModeEnabled", presentationModeEnabled)
         put("activeCastMethod", activeCastMethod)
+        put("projectionResolution", projectionResolution)
+        put("resolutionPreset", JSONObject().apply {
+            val preset = resolutionPreset
+            put("id", preset.id)
+            put("label", preset.label)
+            put("width", preset.width)
+            put("height", preset.height)
+            put("streamMaxWidth", preset.streamMaxWidth)
+            put("streamMaxHeight", preset.streamMaxHeight)
+            put("adbSpec", preset.adbSpec)
+        })
         put("allowedApps", JSONArray(allowedApps.toList()))
         put("settingsVisibility", JSONObject().apply {
             settingsVisibility.forEach { (k, v) -> put(k, v) }
@@ -150,6 +188,7 @@ object OmniOSAdminConfigStore {
     private const val KEY_DND_ENABLED = "dnd_enabled"
     private const val KEY_PRESENTATION_MODE = "presentation_mode_enabled"
     private const val KEY_ACTIVE_CAST_METHOD = "active_cast_method"
+    private const val KEY_PROJECTION_RESOLUTION = "projection_resolution"
     private const val KEY_SETTINGS_VIS = "settings_visibility"
     private const val KEY_SHARED_PATHS = "shared_cast_paths"
 
@@ -220,6 +259,7 @@ object OmniOSAdminConfigStore {
             dndEnabled = sp.getBoolean(KEY_DND_ENABLED, false),
             presentationModeEnabled = sp.getBoolean(KEY_PRESENTATION_MODE, false),
             activeCastMethod = sp.getString(KEY_ACTIVE_CAST_METHOD, "web") ?: "web",
+            projectionResolution = OmniOSResolutionPreset.fromId(sp.getString(KEY_PROJECTION_RESOLUTION, "auto")).id,
             settingsVisibility = visMap,
             sharedCastPaths = emptyList()
         )
@@ -247,6 +287,7 @@ object OmniOSAdminConfigStore {
             putBoolean(KEY_DND_ENABLED, updated.dndEnabled)
             putBoolean(KEY_PRESENTATION_MODE, updated.presentationModeEnabled)
             putString(KEY_ACTIVE_CAST_METHOD, updated.activeCastMethod)
+            putString(KEY_PROJECTION_RESOLUTION, updated.projectionResolution)
             putString(KEY_SETTINGS_VIS, JSONObject().apply {
                 updated.settingsVisibility.forEach { (k, v) -> put(k, v) }
             }.toString())
@@ -366,6 +407,11 @@ object OmniOSAdminConfigStore {
             else -> "web"
         }
         persistAndNotify { it.copy(activeCastMethod = normalized) }
+    }
+
+    fun setProjectionResolution(resolutionId: String) {
+        val preset = OmniOSResolutionPreset.fromId(resolutionId)
+        persistAndNotify { it.copy(projectionResolution = preset.id) }
     }
 
     fun setSettingSectionVisible(section: String, visible: Boolean) {

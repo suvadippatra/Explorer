@@ -310,6 +310,22 @@
     </div>
   </nav>
 
+  <!-- OS Multitasking Overlays (Spotlight, Alt+Tab HUD, Snap Assist, Context Menu, Phone Notification Toasts) -->
+  <div id="omnios-spotlight-overlay" class="omnios-spotlight-overlay hidden" role="dialog" aria-label="Spotlight Search">
+    <div class="omnios-spotlight-box">
+      <div class="omnios-spotlight-input-row">
+        <span class="omnios-spotlight-glyph">⌕</span>
+        <input type="text" id="omnios-spotlight-input" class="omnios-spotlight-input" placeholder="Search OmniOS apps, Web apps, Phone apps, files, or display..." autocomplete="off" spellcheck="false" />
+        <span class="omnios-spotlight-kbd">ESC</span>
+      </div>
+      <div id="omnios-spotlight-results" class="omnios-spotlight-results"></div>
+    </div>
+  </div>
+  <div id="omnios-alttab-hud" class="omnios-alttab-hud hidden" aria-label="Window Switcher"></div>
+  <div id="omnios-snap-assist" class="omnios-snap-assist hidden" aria-label="Snap Assist"></div>
+  <div id="omnios-context-menu" class="omnios-context-menu hidden" role="menu"></div>
+  <div id="omnios-android-toast-stack" class="omnios-android-toast-stack" aria-live="polite"></div>
+
   <!-- Script Pipeline -->
   <script src="js/protocol.js"></script>
   <script src="js/icons.js"></script>
@@ -318,6 +334,10 @@
   <script src="js/h264-stream-player.js"></script>
   <script src="js/office-suite.js"></script>
   <script src="js/omnios-features.js"></script>
+  <script src="js/boot-sequence.js"></script>
+  <script src="js/input-engine.js"></script>
+  <script src="js/browser-app.js"></script>
+  <script src="js/os-multitasking.js"></script>
   <script src="js/sdui-client.js"></script>
 </body>
 </html>

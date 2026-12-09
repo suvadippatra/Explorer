@@ -56,6 +56,7 @@ import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -392,6 +393,9 @@ object OmniOSHostServer : OmniOSCastingBridge {
                         if (json.has("activeCastMethod")) {
                             OmniOSAdminConfigStore.setActiveCastMethod(json.getString("activeCastMethod"))
                         }
+                        if (json.has("projectionResolution")) {
+                            OmniOSAdminConfigStore.setProjectionResolution(json.getString("projectionResolution"))
+                        }
                         if (json.has("allowedApps")) {
                             val arr = json.getJSONArray("allowedApps")
                             val set = mutableSetOf<String>()
@@ -657,7 +661,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                             File(
                                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                                 "OmniOS_Uploads"
-                            ).apply { if (!exists()) mkdirs() }
+                            ).apply {
+                                if (!exists()) mkdirs()
+                                OmniOSAdminConfigStore.addSharedPath(absolutePath)
+                            }
                         }
                         if (!OmniOSAdminConfigStore.isFilePermittedForCasting(baseDir) || !baseDir.isDirectory) {
                             call.respondText("""{"success":false,"error":"Target directory not permitted"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
@@ -1284,6 +1291,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
 
                 // --- 8. ANDROID HOST BACKGROUND LIVE FRAME STREAM ENGINE (ZERO-IFRAME WEB, MINI-APPS & FULL-SCREEN PDF) ---
                 post("/api/omnios/live/open") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val body = JSONObject(call.receiveText().ifBlank { "{}" })
                         val sid = body.optString("sessionId", "").ifBlank { null }
@@ -1315,6 +1326,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/omnios/live/navigate") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val body = JSONObject(call.receiveText().ifBlank { "{}" })
                         val sid = body.optString("sessionId", "")
@@ -1331,6 +1346,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/omnios/live/action") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val body = JSONObject(call.receiveText().ifBlank { "{}" })
                         val sid = body.optString("sessionId", "")
@@ -1346,7 +1365,32 @@ object OmniOSHostServer : OmniOSCastingBridge {
                     }
                 }
 
+                post("/api/omnios/live/clipboard/copy") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val sid = body.optString("sessionId", "").trim()
+                        val cut = body.optBoolean("cut", false)
+                        val text = withContext(Dispatchers.IO) {
+                            OmniOSHostFrameStreamEngine.extractSelectionForClipboard(appContext, sid, cut)
+                        }
+                        call.respondText(
+                            JSONObject().put("success", true).put("text", text).toString(),
+                            ContentType.Application.Json
+                        )
+                    } catch (_: Exception) {
+                        call.respondText("""{"success":false,"text":""}""", ContentType.Application.Json)
+                    }
+                }
+
                 post("/api/omnios/live/input") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     try {
                         val body = JSONObject(call.receiveText().ifBlank { "{}" })
                         val sid = body.optString("sessionId", "")
@@ -1362,6 +1406,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/omnios/live/status") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val sid = call.request.queryParameters["sessionId"].orEmpty()
                     val status = OmniOSHostFrameStreamEngine.getStatus(sid)
                     if (status == null) {
@@ -1372,6 +1420,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/omnios/live/frame") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val sid = call.request.queryParameters["sessionId"].orEmpty()
                     val frame = OmniOSHostFrameStreamEngine.getLatestFrame(sid)
                     if (frame == null) {
@@ -1383,6 +1435,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 webSocket("/api/omnios/live/ws") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Unauthorized session"))
+                        return@webSocket
+                    }
                     val sid = call.request.queryParameters["sessionId"].orEmpty()
                     val preferCodec = call.request.queryParameters["codec"]?.trim()?.ifBlank { "h264" } ?: "h264"
                     if (sid.isBlank() || OmniOSHostFrameStreamEngine.getStatus(sid) == null) {
@@ -1463,6 +1519,10 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 get("/api/omnios/live/stream") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
                     val sid = call.request.queryParameters["sessionId"].orEmpty()
                     if (OmniOSHostFrameStreamEngine.getStatus(sid) == null) {
                         call.respond(HttpStatusCode.NotFound, "Live session not found")
@@ -1493,12 +1553,104 @@ object OmniOSHostServer : OmniOSCastingBridge {
                 }
 
                 post("/api/omnios/live/close") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
                     val body = try { JSONObject(call.receiveText().ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
                     val sid = body.optString("sessionId", call.request.queryParameters["sessionId"].orEmpty())
                     if (sid.isNotBlank()) {
                         OmniOSHostFrameStreamEngine.closeSession(sid)
                     }
                     call.respondText("""{"ok":true}""", ContentType.Application.Json)
+                }
+
+                // --- 9. ANDROID OS BRIDGES (INSTALLED APPS, MIRRORED NOTIFICATIONS, PROJECTION RESOLUTION) ---
+                post("/api/omnios/display/resolution") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    val body = try { JSONObject(call.receiveText().ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    val resId = body.optString("resolution", "auto")
+                    OmniOSAdminConfigStore.setProjectionResolution(resId)
+                    val preset = OmniOSAdminConfigStore.settings.value.resolutionPreset
+                    val resp = JSONObject().apply {
+                        put("success", true)
+                        put("resolution", preset.id)
+                        put("label", preset.label)
+                        put("width", preset.width)
+                        put("height", preset.height)
+                    }
+                    call.respondText(resp.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/omnios/apps") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val query = call.request.queryParameters["q"].orEmpty()
+                    val force = call.request.queryParameters["refresh"] == "1"
+                    val json = OmniOSInstalledAppsBridge.getInstalledAppsJson(appContext, query, force)
+                    call.respondText(json.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/omnios/apps/icon") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val pkg = call.request.queryParameters["pkg"].orEmpty()
+                    val png = OmniOSInstalledAppsBridge.getAppIconPng(appContext, pkg)
+                    if (png != null) {
+                        call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+                        call.respondBytes(png, ContentType.Image.PNG)
+                    } else {
+                        call.respond(HttpStatusCode.NotFound, "Icon unavailable")
+                    }
+                }
+
+                post("/api/omnios/apps/launch") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    val body = try { JSONObject(call.receiveText().ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    val pkg = body.optString("packageName", "").trim()
+                    val preferSecondary = body.optBoolean("preferSecondaryDisplay", true)
+                    val result = OmniOSInstalledAppsBridge.launchInstalledApp(appContext, pkg, preferSecondary)
+                    call.respondText(result.toString(), ContentType.Application.Json)
+                }
+
+                get("/api/omnios/notifications/android") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@get
+                    }
+                    val resp = JSONObject().apply {
+                        put("success", true)
+                        put("enabled", OmniOSNotificationBridge.isNotificationAccessEnabled(appContext))
+                        put("connected", OmniOSNotificationBridge.isConnected.value)
+                        put("notifications", OmniOSNotificationBridge.buildNotificationsJsonArray())
+                    }
+                    call.respondText(resp.toString(), ContentType.Application.Json)
+                }
+
+                post("/api/omnios/notifications/dismiss") {
+                    if (!OmniOSSessionAuth.isRequestAuthorized(call)) {
+                        call.respond(HttpStatusCode.Unauthorized, "Unauthorized session")
+                        return@post
+                    }
+                    val body = try { JSONObject(call.receiveText().ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    val key = body.optString("key", "")
+                    val clearAll = body.optBoolean("clearAll", false)
+                    val ok = if (clearAll) {
+                        OmniOSNotificationBridge.clearAllClearable()
+                    } else {
+                        OmniOSNotificationBridge.dismissNotification(key)
+                    }
+                    call.respondText(JSONObject().put("success", ok).toString(), ContentType.Application.Json)
                 }
             }
         }

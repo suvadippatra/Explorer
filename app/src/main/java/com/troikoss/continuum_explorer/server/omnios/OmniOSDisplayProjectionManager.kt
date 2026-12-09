@@ -174,7 +174,10 @@ object OmniOSDisplayProjectionManager {
             return
         }
 
-        val url = "http://127.0.0.1:$port/?mode=wired_display"
+        val preset = OmniOSAdminConfigStore.settings.value.resolutionPreset
+        val physW = targetDisplay.mode?.physicalWidth ?: 1920
+        val physH = targetDisplay.mode?.physicalHeight ?: 1080
+        val url = "http://127.0.0.1:$port/?mode=wired_display&res=${preset.id}&w=$physW&h=$physH"
         mainHandler.post {
             try {
                 dismissActivePresentationOnMain()
@@ -254,8 +257,8 @@ object OmniOSDisplayProjectionManager {
     /**
      * Generates the ADB command to create a virtual 2nd hardware display on Android (`overlay_display_devices`).
      */
-    fun getAdbVirtualDisplayCommand(spec: String = "1920x1080/240"): String {
-        val clean = spec.ifBlank { "1920x1080/240" }
+    fun getAdbVirtualDisplayCommand(spec: String = OmniOSAdminConfigStore.settings.value.resolutionPreset.adbSpec): String {
+        val clean = spec.ifBlank { OmniOSAdminConfigStore.settings.value.resolutionPreset.adbSpec }
         return "adb shell settings put global overlay_display_devices $clean"
     }
 
@@ -335,6 +338,9 @@ object OmniOSDisplayProjectionManager {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(Color.BLACK)
+                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                isFocusable = true
+                isFocusableInTouchMode = true
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
@@ -350,6 +356,7 @@ object OmniOSDisplayProjectionManager {
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         retries = 0
+                        view?.requestFocus()
                     }
 
                     override fun onReceivedError(
@@ -365,6 +372,19 @@ object OmniOSDisplayProjectionManager {
                                 }
                             }, 350L)
                         }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?
+                    ): Boolean {
+                        Log.w(TAG, "External Presentation WebView renderer crashed; reloading safely")
+                        view?.postDelayed({
+                            if (webView != null) {
+                                view.loadUrl(targetUrl)
+                            }
+                        }, 250L)
+                        return true
                     }
                 }
                 webChromeClient = WebChromeClient()

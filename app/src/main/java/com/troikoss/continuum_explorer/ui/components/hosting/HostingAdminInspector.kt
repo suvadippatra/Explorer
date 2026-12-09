@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.troikoss.continuum_explorer.server.omnios.OmniOSAdminConfigStore
 import com.troikoss.continuum_explorer.server.omnios.OmniOSAppCatalog
+import com.troikoss.continuum_explorer.server.omnios.OmniOSResolutionPreset
 import com.troikoss.continuum_explorer.ui.theme.LocalUiScale
 import com.troikoss.continuum_explorer.ui.theme.scaled
 import java.io.File
@@ -457,6 +458,57 @@ fun HostingAdminInspector(
                         selectedValue = settings.theme,
                         onSelect = { OmniOSAdminConfigStore.setTheme(it) }
                     )
+
+                    // Projection Resolution Pills (TV / Monitor compatibility)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Resolution",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurfaceVariant
+                            )
+                            val activePreset = settings.resolutionPreset
+                            Text(
+                                text = if (activePreset.width > 0) "${activePreset.width}×${activePreset.height}" else "Auto Fit",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OmniOSResolutionPreset.entries.forEach { preset ->
+                                val isSelected = settings.projectionResolution == preset.id
+                                Surface(
+                                    onClick = { OmniOSAdminConfigStore.setProjectionResolution(preset.id) },
+                                    shape = CircleShape,
+                                    color = if (isSelected) cs.primary else cs.surfaceContainerHighest.copy(alpha = 0.65f),
+                                    contentColor = if (isSelected) cs.onPrimary else cs.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .height(30.dp.scaled(uiScale))
+                                        .testTag("admin_resolution_${preset.id}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // Audio Routing Pills
                     AdminOptionPillRow(

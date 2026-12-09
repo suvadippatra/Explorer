@@ -30,6 +30,12 @@ object OmniOSWirelessAdbDesktopManager {
 
     const val PRESET_FHD = "1920x1080/240"
     const val PRESET_HD = "1280x720/160"
+    const val PRESET_QHD = "2560x1440/320"
+    const val PRESET_4K = "3840x2160/480"
+
+    fun getRecommendedResolutionSpec(): String {
+        return OmniOSAdminConfigStore.settings.value.resolutionPreset.adbSpec
+    }
 
     data class WirelessAdbDesktopStatus(
         val hasWriteSecureSettings: Boolean = false,

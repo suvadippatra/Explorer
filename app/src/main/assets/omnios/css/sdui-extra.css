@@ -4303,6 +4303,916 @@ html[data-layout-mode="classic"] #dock .tb-right {
   border-color: #38bdf8;
 }
 
+/* ==========================================================================
+   Live Fixed-Resolution Projection Stage (720p / 900p / 1080p / 1440p / 4K)
+   ========================================================================== */
+html[data-projection-res]:not([data-projection-res="auto"]) {
+  background: #000000 !important;
+  overflow: hidden !important;
+}
+
+body.omnios-fixed-resolution {
+  position: fixed !important;
+  margin: 0 !important;
+  transform-origin: 0 0 !important;
+  overflow: hidden !important;
+  box-shadow: 0 0 48px rgba(0, 0, 0, 0.85);
+}
+
+/* Refined GPU-Composited Desktop Fade-In Choreography */
+body.omnios-preboot #desktop,
+body.omnios-preboot #topbar,
+body.omnios-preboot #dock {
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.omnios-preboot #wallpaper-img {
+  transform: scale(1.035);
+}
+
+body.omnios-boot-revealing #desktop {
+  transition: opacity 620ms cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 1;
+}
+
+body.omnios-boot-revealing #wallpaper-img {
+  transition: transform 760ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: scale(1);
+}
+
+body.omnios-boot-revealing #topbar {
+  animation: omnios-fade-slide-down 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+body.omnios-boot-revealing #dock {
+  animation: omnios-fade-slide-up 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes omnios-fade-slide-down {
+  from { opacity: 0; transform: translate3d(0, -14px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes omnios-fade-slide-up {
+  from { opacity: 0; transform: translate3d(0, 18px, 0); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* ==========================================================================
+   Upgraded Projected Desktop Browser Chrome (Tabs, Bookmarks, Zoom, Find Bar)
+   ========================================================================== */
+.omni-browser-nav-group,
+.omni-browser-tools-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.omni-browser-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.45);
+  flex-shrink: 0;
+}
+
+.omni-browser-tab.active .omni-browser-tab-dot {
+  background: #38bdf8;
+}
+
+.omni-browser-tab-dot.loading {
+  background: #f59e0b;
+  animation: omnios-tab-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes omnios-tab-pulse {
+  0%, 100% { opacity: 0.4; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.2); }
+}
+
+.omni-browser-sec-badge.secure {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.38);
+}
+
+.omni-browser-sec-badge.warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+.omni-browser-inline-btn {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.omni-browser-inline-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+}
+
+.omni-browser-go-btn {
+  border-radius: 999px !important;
+  padding: 3px 10px !important;
+}
+
+.omni-browser-zoom-pill {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  overflow: hidden;
+  height: 28px;
+}
+
+.omni-zoom-step,
+.omni-zoom-val {
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 7px;
+  height: 100%;
+  cursor: pointer;
+}
+
+.omni-zoom-step:hover,
+.omni-zoom-val:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.omni-browser-nav-btn.br-accent-green {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+
+.omni-browser-nav-btn.br-accent-sky {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #e0f2fe;
+}
+
+.omni-browser-bookmarks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: rgba(11, 17, 32, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.omni-browser-bookmarks::-webkit-scrollbar {
+  display: none;
+}
+
+.omni-bm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.omni-bm-pill:hover {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #f8fafc;
+}
+
+.omni-bm-dot {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.omni-browser-findbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: #131c31;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.omni-find-input {
+  flex: 1;
+  max-width: 280px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  color: #f8fafc;
+  padding: 4px 10px;
+  font-size: 12px;
+  outline: none;
+}
+
+.omni-find-input:focus {
+  border-color: #38bdf8;
+}
+
+.omni-find-count {
+  font-size: 11px;
+  color: #94a3b8;
+  min-width: 44px;
+  text-align: center;
+}
+
+.omni-find-btn {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.omni-find-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.omni-browser-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omni-browser-status-meta {
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+/* ==========================================================================
+   Spotlight Global Command Palette (Ctrl+Space)
+   ========================================================================== */
+.omnios-spotlight-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 98000;
+  background: rgba(2, 6, 23, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12vh;
+}
+
+.omnios-spotlight-box {
+  width: min(620px, 92%);
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-radius: 18px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.omnios-spotlight-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.omnios-spotlight-glyph {
+  font-size: 18px;
+  color: #38bdf8;
+}
+
+.omnios-spotlight-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  font-size: 15px;
+  outline: none;
+}
+
+.omnios-spotlight-kbd {
+  font-size: 10px;
+  font-weight: 700;
+  color: #94a3b8;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.omnios-spotlight-results {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.omnios-spotlight-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.omnios-spotlight-row:hover,
+.omnios-spotlight-row.active {
+  background: rgba(56, 189, 248, 0.18);
+  color: #ffffff;
+}
+
+.omnios-spotlight-icon {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.omnios-spot-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.omnios-spot-app-img {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.omnios-spotlight-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omnios-spotlight-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.07);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.omnios-spotlight-empty {
+  text-align: center;
+  padding: 24px;
+  font-size: 12.5px;
+  color: #94a3b8;
+}
+
+/* ==========================================================================
+   Alt+Tab Window Switcher HUD & Snap Assist Picker
+   ========================================================================== */
+.omnios-alttab-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 98500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  background: rgba(2, 6, 23, 0.34);
+  backdrop-filter: blur(8px);
+}
+
+.omnios-alttab-panel {
+  max-width: 84%;
+  padding: 16px;
+  border-radius: 20px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.6);
+}
+
+.omnios-alttab-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.omnios-alttab-card {
+  width: 132px;
+  padding: 14px 10px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.omnios-alttab-card.active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.omnios-alttab-title {
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omnios-alttab-badge {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.omnios-snap-assist {
+  position: fixed;
+  z-index: 9400;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.5);
+}
+
+.omnios-snap-assist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.omnios-snap-assist-close {
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.omnios-snap-assist-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.omnios-snap-assist-card {
+  padding: 16px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.omnios-snap-assist-card:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: #38bdf8;
+}
+
+.omnios-snap-assist-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   Glass Right-Click Context Menu
+   ========================================================================== */
+.omnios-context-menu {
+  position: fixed;
+  z-index: 99200;
+  min-width: 204px;
+  padding: 6px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.omnios-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.omnios-ctx-item:hover:not(.disabled) {
+  background: rgba(56, 189, 248, 0.2);
+  color: #ffffff;
+}
+
+.omnios-ctx-item.active {
+  color: #38bdf8;
+  font-weight: 700;
+}
+
+.omnios-ctx-item.disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.omnios-ctx-icon {
+  width: 16px;
+  text-align: center;
+  opacity: 0.85;
+}
+
+.omnios-ctx-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* ==========================================================================
+   Android Notification Toast Stack & Notification Center Section
+   ========================================================================== */
+.omnios-android-toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 66px;
+  z-index: 96000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, 88vw);
+  pointer-events: none;
+}
+
+.omnios-android-toast {
+  pointer-events: auto;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52);
+  color: #f8fafc;
+  transition: opacity 220ms ease, transform 220ms ease;
+}
+
+.omnios-android-toast.fading {
+  opacity: 0;
+  transform: translate3d(16px, 0, 0);
+}
+
+.omnios-android-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.omnios-android-toast-app {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #38bdf8;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.omnios-android-toast-close {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.omnios-android-toast-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.omnios-android-toast-body {
+  font-size: 11.5px;
+  color: #cbd5e1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.omnios-phone-notif-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.omnios-phone-notif-heading {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.omnios-phone-notif-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.omnios-phone-notif-card {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.omnios-phone-notif-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #38bdf8;
+  margin-bottom: 3px;
+}
+
+.omnios-phone-notif-dismiss {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
+.omnios-phone-notif-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.omnios-phone-notif-text {
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+/* ==========================================================================
+   Launcher Category Tabs (OmniOS / Web Apps / Phone Apps) & Quick Panel Res
+   ========================================================================== */
+.omnios-launcher-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  margin: 0 auto 14px auto;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.omnios-ltab {
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.omnios-ltab.active {
+  background: #38bdf8;
+  color: #0b1120;
+}
+
+.omnios-webapp-tile-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.omnios-phone-tile-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.omnios-launcher-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 28px;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.omnios-qp-res-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.omnios-qp-res-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+
+.omnios-qp-res-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.omnios-qp-res-pill {
+  flex: 1 1 auto;
+  min-width: 46px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.omnios-qp-res-pill.active {
+  background: #38bdf8;
+  border-color: #38bdf8;
+  color: #0b1120;
+}
+
+/* Smooth Horizontal Virtual Desktop Transitions (Workspaces 1 / 2 / 3) */
+#window-container.ws-slide-from-right {
+  animation: omnios-ws-slide-right 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#window-container.ws-slide-from-left {
+  animation: omnios-ws-slide-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes omnios-ws-slide-right {
+  from { opacity: 0.72; transform: translate3d(34px, 0, 0); }
+  to   { opacity: 1;    transform: translate3d(0, 0, 0); }
+}
+
+@keyframes omnios-ws-slide-left {
+  from { opacity: 0.72; transform: translate3d(-34px, 0, 0); }
+  to   { opacity: 1;    transform: translate3d(0, 0, 0); }
+}
+
+/* Taskbar Hover Preview Pill */
+.omnios-dock-preview {
+  position: fixed;
+  z-index: 97000;
+  min-width: 190px;
+  max-width: 280px;
+  padding: 6px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.omnios-dock-prev-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.omnios-dock-prev-row:hover {
+  background: rgba(56, 189, 248, 0.18);
+  color: #ffffff;
+}
+
+.omnios-dock-prev-title {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omnios-dock-prev-ws {
+  font-size: 10px;
+  font-weight: 700;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.omnios-dock-prev-close {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.omnios-dock-prev-close:hover {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+
 
 
 
